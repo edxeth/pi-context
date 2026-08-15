@@ -41,15 +41,15 @@ describe('trace mode', () => {
     removeIsolatedAgentDir(agentDir);
   });
 
-  it("should show 't trace' hint when Base prompt is selected", () => {
-    navigateTo(harness, 'Base');
+  it("should show 't trace' hint when System prompt [SYSTEM.md] is selected", () => {
+    navigateTo(harness, 'System prompt');
 
     const text = harness.capture().join('\n');
     expect(text).toContain('trace');
   });
 
   it("should not show 't trace' hint on non-Base sections", () => {
-    navigateTo(harness, 'Skills');
+    navigateTo(harness, 'Agent skills');
 
     const text = harness.capture().join('\n');
     const footer = text.split('\n').filter((l) => l.includes('navigate'));
@@ -59,7 +59,7 @@ describe('trace mode', () => {
   });
 
   it("should enter trace view on 't' and show built-in bucket", () => {
-    navigateTo(harness, 'Base');
+    navigateTo(harness, 'System prompt');
     harness.sendKeys('t');
 
     // Wait for trace to complete
@@ -67,9 +67,9 @@ describe('trace mode', () => {
     const text = lines.join('\n');
 
     // Should show the trace view
-    expect(text).toContain('Base prompt');
+    expect(text).toContain('System prompt');
     expect(text).toContain('Trace complete');
-    // Base prompt is entirely built-in content from pi-core
+    // System prompt [SYSTEM.md] is entirely built-in content from pi-core
     expect(text).toContain('Built-in');
     // Footer should have trace-mode hints
     expect(text).toContain('details');
@@ -78,7 +78,7 @@ describe('trace mode', () => {
   });
 
   it('should show line count and token count in trace buckets', () => {
-    navigateTo(harness, 'Base');
+    navigateTo(harness, 'System prompt');
     harness.sendKeys('t');
 
     const lines = harness.waitFor('Trace complete', 15_000);
@@ -90,7 +90,7 @@ describe('trace mode', () => {
   });
 
   it('should drill into bucket details on enter', () => {
-    navigateTo(harness, 'Base');
+    navigateTo(harness, 'System prompt');
     harness.sendKeys('t');
     harness.waitFor('Trace complete', 15_000);
 
@@ -108,7 +108,7 @@ describe('trace mode', () => {
   });
 
   it('should return to trace view on esc from drilldown', () => {
-    navigateTo(harness, 'Base');
+    navigateTo(harness, 'System prompt');
     harness.sendKeys('t');
     harness.waitFor('Trace complete', 15_000);
 
@@ -126,7 +126,7 @@ describe('trace mode', () => {
   });
 
   it('should return to sections view on esc from trace view', () => {
-    navigateTo(harness, 'Base');
+    navigateTo(harness, 'System prompt');
     harness.sendKeys('t');
     harness.waitFor('Trace complete', 15_000);
 
@@ -139,7 +139,7 @@ describe('trace mode', () => {
   });
 
   it("should refresh trace on 'r'", () => {
-    navigateTo(harness, 'Base');
+    navigateTo(harness, 'System prompt');
     harness.sendKeys('t');
     harness.waitFor('Trace complete', 15_000);
 

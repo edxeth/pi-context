@@ -21,7 +21,7 @@ describe('budget section table rows', () => {
   it('marks Skills Budget Sections as drillable through the shared section predicate', () => {
     const parsed: ParsedPrompt = {
       sections: [
-        { label: 'Base prompt', chars: 100, tokens: 25 },
+        { label: 'System prompt [SYSTEM.md]', chars: 100, tokens: 25 },
         { label: 'Skills (0)', chars: 0, tokens: 0 },
       ],
       totalChars: 100,
@@ -34,30 +34,30 @@ describe('budget section table rows', () => {
     expect(skillsItem?.drillable).toBeTruthy();
   });
 
-  it('preserves table item sorting, percentages, content, and child rows', () => {
+  it('preserves prompt injection order, percentages, content, and child rows', () => {
     const parsed: ParsedPrompt = {
       sections: [
         {
-          label: 'Base prompt',
+          label: 'System prompt [SYSTEM.md]',
           chars: 5000,
-          tokens: 1200,
+          tokens: 200,
           content: 'base instructions',
         },
         {
-          label: 'AGENTS.md files',
+          label: 'Context files [AGENTS.md]',
           chars: 3000,
           tokens: 700,
           children: [
             {
               label: '/home/user/.pi/agent/AGENTS.md',
               chars: 1500,
-              tokens: 350,
+              tokens: 150,
               content: 'user agents',
             },
             {
               label: '/home/user/project/AGENTS.md',
               chars: 1500,
-              tokens: 350,
+              tokens: 550,
             },
           ],
         },
@@ -71,10 +71,10 @@ describe('budget section table rows', () => {
             { label: 'debugging', chars: 500, tokens: 125 },
           ],
         },
-        { label: 'Metadata (date/time, cwd)', chars: 200, tokens: 50 },
+        { label: 'Metadata [date/time, cwd]', chars: 200, tokens: 50 },
       ],
       totalChars: 10_200,
-      totalTokens: 2450,
+      totalTokens: 1450,
       skills: [],
     };
 
@@ -85,13 +85,13 @@ describe('budget section table rows', () => {
         {
           "childCount": 0,
           "drillable": false,
-          "label": "Base prompt",
-          "tokens": 1200,
+          "label": "System prompt [SYSTEM.md]",
+          "tokens": 200,
         },
         {
           "childCount": 2,
           "drillable": true,
-          "label": "AGENTS.md files",
+          "label": "Context files [AGENTS.md]",
           "tokens": 700,
         },
         {
@@ -103,17 +103,24 @@ describe('budget section table rows', () => {
         {
           "childCount": 0,
           "drillable": false,
-          "label": "Metadata (date/time, cwd)",
+          "label": "Metadata [date/time, cwd]",
           "tokens": 50,
         },
       ]
     `);
-    expect(items.find((item) => item.label === 'Base prompt')?.content).toBe('base instructions');
-    expect(items.find((item) => item.label === 'AGENTS.md files')?.children?.[0]?.content).toBe(
-      'user agents',
+    expect(items.find((item) => item.label === 'System prompt [SYSTEM.md]')?.content).toBe(
+      'base instructions',
     );
-    expect(items.find((item) => item.label === 'Base prompt')?.pct).toBeCloseTo(
-      (1200 / 2450) * 100,
+    expect(
+      items.find((item) => item.label === 'Context files [AGENTS.md]')?.children?.[0]?.content,
+    ).toBe('user agents');
+    expect(items.find((item) => item.label === 'System prompt [SYSTEM.md]')?.pct).toBeCloseTo(
+      (200 / 1450) * 100,
     );
+    expect(
+      items
+        .find((item) => item.label === 'Context files [AGENTS.md]')
+        ?.children?.map((child) => child.label),
+    ).toStrictEqual(['/home/user/.pi/agent/AGENTS.md', '/home/user/project/AGENTS.md']);
   });
 });

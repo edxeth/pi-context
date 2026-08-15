@@ -115,6 +115,7 @@ describe('parseSystemPrompt()', () => {
     '\nCurrent date and time: Thursday, February 26, 2026\nCurrent working directory: /home/user/project';
   const currentMetadata =
     '\nCurrent date: 2026-05-15\nCurrent working directory: /home/user/project';
+  const currentCwdMetadata = '\nCurrent working directory: /home/user/project';
 
   function sectionTokenSum(result: ParsedPrompt): number {
     return result.sections.reduce((sum, section) => sum + section.tokens, 0);
@@ -139,8 +140,8 @@ describe('parseSystemPrompt()', () => {
     expect(Number.isInteger(result.totalTokens)).toBeTruthy();
 
     const labels = result.sections.map((s) => s.label);
-    expect(labels).toContain('Base prompt');
-    expect(labels).toContain('Context files (AGENTS.md / CLAUDE.md)');
+    expect(labels).toContain('System prompt [SYSTEM.md]');
+    expect(labels).toContain('Context files [AGENTS.md]');
   });
 
   it('parses a full system prompt with correct section labels', () => {
@@ -148,8 +149,8 @@ describe('parseSystemPrompt()', () => {
     const result = parseSystemPrompt(prompt);
 
     const labels = result.sections.map((s) => s.label);
-    expect(labels).toContain('Skills (2)');
-    expect(labels).toContain('Metadata (date/time, cwd)');
+    expect(labels).toContain('Agent skills [2 total, 2 model-visible]');
+    expect(labels).toContain('Metadata [date/time, cwd]');
   });
 
   it('parses the current pi date footer as metadata', () => {
@@ -159,6 +160,38 @@ describe('parseSystemPrompt()', () => {
     const metadataSection = result.sections.find((s) => s.label.startsWith('Metadata'));
     expect(metadataSection?.content).toContain('Current date: 2026-05-15');
     expect(metadataSection?.content).toContain('Current working directory: /home/user/project');
+  });
+
+  it('parses the current pi cwd-only footer as metadata', () => {
+    const prompt = basePrompt + agentsBlock + skillsPreamble + skillsBlock + currentCwdMetadata;
+    const result = parseSystemPrompt(prompt);
+
+    const metadataSection = result.sections.find((s) => s.label.startsWith('Metadata'));
+    const skillsSection = result.sections.find((s) => s.label.startsWith('Agent skills'));
+
+    expect(metadataSection?.content).toBe(currentCwdMetadata);
+    expect(skillsSection?.content).not.toContain('Current working directory');
+    expect(result.skillsCatalogPresent).toBeTruthy();
+    expect(sectionTokenSum(result)).toBe(result.totalTokens);
+  });
+
+  it('reports when the Pi prompt contains no skill catalog', () => {
+    const prompt = basePrompt + agentsBlock + currentCwdMetadata;
+    const result = parseSystemPrompt(prompt, {
+      cwd: '/home/user/project',
+      skills: [
+        {
+          name: 'installed-but-not-in-prompt',
+          description: 'Installed skill',
+          filePath: '/skills/installed/SKILL.md',
+          disableModelInvocation: false,
+        },
+      ],
+    });
+
+    expect(result.skills).toStrictEqual([]);
+    expect(result.skillsCatalogPresent).toBeFalsy();
+    expect(result.sections.map((section) => section.label)).not.toContain('Skills (0)');
   });
 
   it('does not include current pi metadata in the final AGENTS.md child', () => {
@@ -200,7 +233,7 @@ describe('parseSystemPrompt()', () => {
     ].join('\n');
     const prompt = basePrompt + agentsWithPiLikeBullet + currentMetadata;
     const result = parseSystemPrompt(prompt);
-    const baseSection = result.sections.find((s) => s.label === 'Base prompt');
+    const baseSection = result.sections.find((s) => s.label === 'System prompt [SYSTEM.md]');
 
     expect(baseSection?.content).not.toContain('# Project Context');
     expect(baseSection?.content).not.toContain('custom agent rule');
@@ -262,6 +295,32 @@ describe('parseSystemPrompt()', () => {
     expect(childTokenSum(contextSection)).toBe(contextSection?.tokens);
   });
 
+  it('parses AGENTS.override.md into a context child', () => {
+    const overrideContext = [
+      '',
+      '',
+      '<project_context>',
+      '',
+      'Project-specific instructions and guidelines:',
+      '',
+      '<project_instructions path="/home/user/project/AGENTS.override.md">',
+      '# Override Rules',
+      '',
+      '- Use the override.',
+      '</project_instructions>',
+      '',
+      '</project_context>',
+    ].join('\n');
+    const prompt = basePrompt + overrideContext + currentCwdMetadata;
+    const result = parseSystemPrompt(prompt);
+    const contextSection = result.sections.find((s) => s.label.startsWith('Context files'));
+
+    expect(pathChildLabels(contextSection)).toStrictEqual([
+      '/home/user/project/AGENTS.override.md',
+    ]);
+    expect(childTokenSum(contextSection)).toBe(contextSection?.tokens);
+  });
+
   it('parses current pi project_context instructions into context children', () => {
     const prompt = basePrompt + currentProjectContextBlock + currentMetadata;
     const result = parseSystemPrompt(prompt);
@@ -273,7 +332,7 @@ describe('parseSystemPrompt()', () => {
       '/home/user/project/AGENTS.md',
     ]);
     expect(result.sections.map((section) => section.label)).not.toContain(
-      'SYSTEM.md / APPEND_SYSTEM.md',
+      'Extra system prompt [SYSTEM.md / APPEND_SYSTEM.md]',
     );
     expect(childTokenSum(contextSection)).toBe(contextSection?.tokens);
     expect(sectionTokenSum(result)).toBe(result.totalTokens);
@@ -339,7 +398,7 @@ describe('parseSystemPrompt()', () => {
     const prompt = basePrompt + skillsPreamble + skillsBlock + metadata;
     const result = parseSystemPrompt(prompt);
 
-    const skillsSection = result.sections.find((s) => s.label.startsWith('Skills'));
+    const skillsSection = result.sections.find((s) => s.label.startsWith('Agent skills'));
     expect(skillsSection?.children?.map((child) => child.label)).toStrictEqual(
       expect.arrayContaining(['brainstorming', 'tdd']),
     );
@@ -348,7 +407,7 @@ describe('parseSystemPrompt()', () => {
   it('reconciles skill child rows to the skills section total', () => {
     const prompt = basePrompt + skillsPreamble + skillsBlock + metadata;
     const result = parseSystemPrompt(prompt);
-    const skillsSection = result.sections.find((s) => s.label.startsWith('Skills'));
+    const skillsSection = result.sections.find((s) => s.label.startsWith('Agent skills'));
 
     expect(skillsSection).toBeDefined();
     expect(childTokenSum(skillsSection)).toBe(skillsSection?.tokens);
@@ -398,6 +457,121 @@ describe('parseSystemPrompt()', () => {
     const prompt = basePrompt + appendContent + agentsBlock + currentMetadata;
     const result = parseSystemPrompt(prompt);
 
+    expect(sectionTokenSum(result)).toBe(result.totalTokens);
+  });
+
+  it('uses structured prompt options to separate SYSTEM.md and APPEND_SYSTEM.md', () => {
+    const customPrompt = 'Custom SYSTEM.md instructions.';
+    const appendSystemPrompt = 'Appended APPEND_SYSTEM.md instructions.';
+    const prompt = `${customPrompt}\n\n${appendSystemPrompt}${currentCwdMetadata}`;
+    const result = parseSystemPrompt(prompt, {
+      customPrompt,
+      appendSystemPrompt,
+      cwd: '/home/user/project',
+      contextFiles: [],
+      skills: [],
+    });
+
+    const systemSection = result.sections.find((s) => s.label.startsWith('System prompt'));
+    const appendSection = result.sections.find((s) => s.label.includes('APPEND_SYSTEM.md'));
+    const metadataSection = result.sections.find((s) => s.label.startsWith('Metadata'));
+
+    expect(systemSection?.content).toBe(customPrompt);
+    expect(appendSection?.content).toBe(`\n\n${appendSystemPrompt}`);
+    expect(metadataSection?.content).toBe(currentCwdMetadata);
+    expect(sectionTokenSum(result)).toBe(result.totalTokens);
+  });
+
+  it('does not mislabel a rewritten prompt when customPrompt no longer prefixes it', () => {
+    const customPrompt = 'Custom SYSTEM.md content with a completely different length.';
+    const rewrittenPrompt = 'Rewritten by a before_agent_start handler.' + currentCwdMetadata;
+    const result = parseSystemPrompt(rewrittenPrompt, {
+      customPrompt,
+      cwd: '/home/user/project',
+      contextFiles: [],
+      skills: [],
+    });
+
+    const systemSection = result.sections.find((s) => s.label.startsWith('System prompt'));
+    const metadataSection = result.sections.find((s) => s.label.startsWith('Metadata'));
+
+    expect(systemSection?.content).toBe('Rewritten by a before_agent_start handler.');
+    expect(metadataSection?.content).toBe(currentCwdMetadata);
+    expect(sectionTokenSum(result)).toBe(result.totalTokens);
+  });
+
+  it('keeps extension-added trailing content out of Metadata', () => {
+    const trailing = [
+      '',
+      '<agent_skills>',
+      '  <path_policy>',
+      '    Relative file references resolve from the skill directory.',
+      '  </path_policy>',
+      '</agent_skills>',
+    ].join('\n');
+    const prompt = basePrompt + currentCwdMetadata + trailing;
+    const result = parseSystemPrompt(prompt);
+
+    const metadataSection = result.sections.find((s) => s.label.startsWith('Metadata'));
+    const systemSection = result.sections.find((s) => s.label.startsWith('System prompt'));
+
+    expect(metadataSection?.content).toBe(currentCwdMetadata);
+    expect(metadataSection?.content).not.toContain('agent_skills');
+    expect(systemSection?.content).toContain('<agent_skills>');
+    expect(
+      result.sections.some((s) => s.label.startsWith('Extension prompt additions')),
+    ).toBeFalsy();
+    expect(sectionTokenSum(result)).toBe(result.totalTokens);
+  });
+
+  it('splits multiple trailing blocks and ignores footer markers inside them', () => {
+    const trailing = [
+      '',
+      '<agent_skills>',
+      '  Current working directory: /fake/inside-block',
+      '</agent_skills>',
+      '<skills_instructions>',
+      'Second block content.',
+      '</skills_instructions>',
+      'Untagged trailing prose.',
+    ].join('\n');
+    const prompt = basePrompt + currentCwdMetadata + trailing;
+    const result = parseSystemPrompt(prompt);
+
+    const metadataSection = result.sections.find((s) => s.label.startsWith('Metadata'));
+    const systemSection = result.sections.find((s) => s.label.startsWith('System prompt'));
+
+    expect(metadataSection?.content).toBe(currentCwdMetadata);
+    expect(systemSection?.content).toContain('<agent_skills>');
+    expect(systemSection?.content).toContain('Current working directory: /fake/inside-block');
+    expect(systemSection?.content).toContain('<skills_instructions>');
+    expect(systemSection?.content).toContain('Untagged trailing prose.');
+    expect(
+      result.sections.some((s) => s.label.startsWith('Extension prompt additions')),
+    ).toBeFalsy();
+    expect(sectionTokenSum(result)).toBe(result.totalTokens);
+  });
+
+  it('includes the full legacy two-line footer in Metadata before trailing content', () => {
+    const trailing = '\n\n<block>\nTrailing legacy block.\n</block>';
+    const prompt = basePrompt + currentMetadata + trailing;
+    const result = parseSystemPrompt(prompt);
+
+    const metadataSection = result.sections.find((s) => s.label.startsWith('Metadata'));
+    const systemSection = result.sections.find((s) => s.label.startsWith('System prompt'));
+
+    expect(metadataSection?.content).toBe(currentMetadata);
+    expect(systemSection?.content).toContain('<block>');
+    expect(sectionTokenSum(result)).toBe(result.totalTokens);
+  });
+
+  it('does not emit a trailing section when nothing follows the footer', () => {
+    const prompt = basePrompt + currentCwdMetadata;
+    const result = parseSystemPrompt(prompt);
+
+    expect(
+      result.sections.some((s) => s.label.startsWith('Extension prompt additions')),
+    ).toBeFalsy();
     expect(sectionTokenSum(result)).toBe(result.totalTokens);
   });
 });
@@ -470,7 +644,7 @@ describe('buildToolDefinitionsSection()', () => {
     const section = buildToolDefinitionsSection(tools, ['read', 'write']);
 
     expect(section).not.toBeNull();
-    expect(section?.label).toBe('Tool definitions (2 active, 3 total)');
+    expect(section?.label).toBe('Tools [3 total, 2 active]');
     expect(section?.children?.map((child) => child.label)).toStrictEqual(
       expect.arrayContaining(['read', 'write', 'Tool envelope overhead']),
     );
@@ -691,7 +865,7 @@ describe('buildToolDefinitionsSection()', () => {
     ];
     const section = buildToolDefinitionsSection(tools);
     expect(section).not.toBeNull();
-    expect(section?.label).toContain('Tool definitions');
+    expect(section?.label).toContain('Tools');
     expect(section?.label).toContain('2');
     expect(section?.children?.map((child) => child.label)).toStrictEqual(
       expect.arrayContaining(['read', 'bash']),

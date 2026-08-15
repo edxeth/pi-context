@@ -11,8 +11,9 @@ import type {
   SkillEntry,
   SkillInfo,
   SkillManagementRow,
+  SystemPromptSkill,
 } from './types.js';
-import { fuzzyFilter } from './utils.js';
+import { fuzzyFilter, getRequiredItem } from './utils.js';
 
 function nextVisibilityState(mode: DisableMode): DisableMode {
   if (mode === DisableMode.ENABLED) {
@@ -24,12 +25,15 @@ function nextVisibilityState(mode: DisableMode): DisableMode {
   return DisableMode.ENABLED;
 }
 
-const SKILLS_BUDGET_SECTION_LABEL = 'Skills';
+const SKILLS_BUDGET_SECTION_LABEL = 'Agent skills';
 
 /** Return whether a Budget Section label identifies the skill catalog. */
 export function isSkillsBudgetSectionLabel(label: string): boolean {
   return (
-    label === SKILLS_BUDGET_SECTION_LABEL || label.startsWith(`${SKILLS_BUDGET_SECTION_LABEL} (`)
+    label === SKILLS_BUDGET_SECTION_LABEL ||
+    label.startsWith(`${SKILLS_BUDGET_SECTION_LABEL} [`) ||
+    label === 'Skills' ||
+    label.startsWith('Skills (')
   );
 }
 
@@ -46,7 +50,12 @@ function decodeXml(value: string): string {
 export function reconcileSkillsWithPrompt(
   discoveredSkills: SkillInfo[],
   promptSkills: SkillEntry[],
+  skillsCatalogPresent = true,
 ): SkillInfo[] {
+  if (!skillsCatalogPresent) {
+    return discoveredSkills.map((skill) => ({ ...skill }));
+  }
+
   const promptByName = new Map(promptSkills.map((skill) => [skill.name, skill]));
 
   return discoveredSkills.map((skill) => {
@@ -70,20 +79,53 @@ export function reconcileSkillsWithPrompt(
 /** Build the skill-catalog Budget Section for the current visibility states. */
 export function buildSkillsBudgetSection(skills: SkillInfo[]): PromptSection {
   const visibleSkills = skills.filter((skill) => skill.mode === DisableMode.ENABLED);
-  const content = formatSkillsPromptSection(skills);
+  return buildSkillSection(
+    `Agent skills [${String(skills.length)} total, ${String(visibleSkills.length)} model-visible]`,
+    skills,
+    visibleSkills,
+  );
+}
+
+/** Reconstruct Pi's model-visible skill catalog from structured skill metadata. */
+export function buildEstimatedSkillsBudgetSection(
+  skills: SystemPromptSkill[],
+): PromptSection | null {
+  const visibleSkills = skills
+    .filter((skill) => !skill.disableModelInvocation)
+    .map((skill) => ({ ...skill, mode: DisableMode.ENABLED }));
+  if (visibleSkills.length === 0) {
+    return null;
+  }
 
   return {
-    label: `Skills (${String(visibleSkills.length)})`,
+    ...buildSkillSection(
+      `Agent skills [${String(skills.length)} total, ${String(visibleSkills.length)} model-visible]`,
+      visibleSkills,
+      visibleSkills,
+    ),
+    counted: false,
+  };
+}
+
+function buildSkillSection(
+  label: string,
+  catalogSkills: { name: string; description: string; filePath: string; mode: DisableMode }[],
+  childSkills: { name: string; description: string; filePath: string }[],
+): PromptSection {
+  const content = formatSkillsPromptSection(catalogSkills);
+  return {
+    label,
     chars: content.length,
     tokens: estimateTokens(content),
     content,
-    children: visibleSkills.map((skill) => {
+    children: childSkills.map((skill) => {
       const childContent = formatSkillPromptEntry(skill);
       return {
         label: skill.name,
         chars: childContent.length,
         tokens: estimateTokens(childContent),
         content: childContent,
+        editPath: skill.filePath,
       };
     }),
   };
@@ -101,10 +143,7 @@ export function ensureSkillsSectionForManagement(
     return parsed;
   }
 
-  return {
-    ...parsed,
-    sections: [...parsed.sections, buildSkillsBudgetSection(discoveredSkills)],
-  };
+  return parsed;
 }
 
 /** Project pending Skill Management Session changes into parsed budget data. */
@@ -118,13 +157,19 @@ export function applySkillManagementToParsed(
   );
 
   if (skillsSectionIndex !== -1) {
-    sections[skillsSectionIndex] = buildSkillsBudgetSection(session.effectiveSkills());
+    const counterfactual = getRequiredItem(sections, skillsSectionIndex).counted === false;
+    const rebuilt = buildSkillsBudgetSection(session.effectiveSkills());
+    sections[skillsSectionIndex] = counterfactual ? { ...rebuilt, counted: false } : rebuilt;
   }
 
   return {
     sections,
     totalChars: originalParsed.totalChars,
-    totalTokens: session.adjustedTotalTokens(originalParsed.totalTokens),
+    totalTokens: sections.some(
+      (section) => isSkillsBudgetSectionLabel(section.label) && section.counted === false,
+    )
+      ? originalParsed.totalTokens
+      : session.adjustedTotalTokens(originalParsed.totalTokens),
     skills: originalParsed.skills,
   };
 }

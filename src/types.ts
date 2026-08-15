@@ -44,12 +44,17 @@ export interface PromptSection {
   tokens: number;
   /** Raw text of this section from the system prompt. */
   content?: string;
+  /** Exact source file to edit when this section is file-backed. */
+  editPath?: string;
+  /** False when these tokens are counterfactual and excluded from totals. */
+  counted?: boolean;
   tools?: ToolSectionData;
   children?: {
     label: string;
     chars: number;
     tokens: number;
     content?: string;
+    editPath?: string;
   }[];
 }
 
@@ -59,6 +64,26 @@ export interface ParsedPrompt {
   totalChars: number;
   totalTokens: number;
   skills: SkillEntry[];
+  /** Whether Pi's prompt string contains a measurable skill-catalog span. */
+  skillsCatalogPresent?: boolean;
+}
+
+/** Structured prompt inputs exposed by current Pi command contexts. */
+export interface SystemPromptOptions {
+  customPrompt?: string;
+  appendSystemPrompt?: string;
+  cwd: string;
+  contextFiles?: { path: string; content: string }[];
+  skills?: SystemPromptSkill[];
+  selectedTools?: string[];
+}
+
+/** Skill metadata returned by Pi's structured system-prompt options. */
+export interface SystemPromptSkill {
+  name: string;
+  description: string;
+  filePath: string;
+  disableModelInvocation: boolean;
 }
 
 /** Item displayed in the interactive table (section or child). */
@@ -72,9 +97,13 @@ export interface TableItem {
   drillable: boolean;
   /** Raw text of this section from the system prompt. */
   content?: string;
+  /** Exact source file to edit when this row is file-backed. */
+  editPath?: string;
   tools?: ToolSectionData;
   /** Children shown when drilling down. */
   children?: TableItem[];
+  /** False when these tokens are counterfactual and excluded from totals. */
+  counted?: boolean;
 }
 
 // ---------------------------------------------------------------------------

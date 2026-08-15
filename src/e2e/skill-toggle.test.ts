@@ -9,13 +9,13 @@ function sleepMs(ms: number): void {
 
 /**
  * Navigate to the Skills section and enter skill-toggle mode.
- * Searches downward through sections to find "Skills" regardless of sort order.
+ * Searches downward through sections to find the skill catalog regardless of sort order.
  */
 function navigateToSkillToggle(harness: TmuxHarness): void {
   for (let i = 0; i < 5; i++) {
     const lines = harness.capture();
     const cursorLine = lines.find((l) => l.includes('▸'));
-    if (cursorLine?.includes('Skills')) {
+    if (cursorLine?.includes('Agent skills')) {
       break;
     }
     harness.sendKeys('Down');

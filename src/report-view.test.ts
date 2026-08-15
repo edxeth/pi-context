@@ -1,3 +1,7 @@
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 import { fromPartial } from '@total-typescript/shoehorn';
 
 import { DisableMode } from './enums.js';
@@ -83,7 +87,7 @@ async function mountOverlay(
 describe('showReport — rendering', () => {
   it('renders over-budget context window usage without crashing', async () => {
     const parsed: ParsedPrompt = {
-      sections: [{ label: 'Base prompt', chars: 1000, tokens: 150 }],
+      sections: [{ label: 'System prompt [SYSTEM.md]', chars: 1000, tokens: 150 }],
       totalChars: 1000,
       totalTokens: 150,
       skills: [],
@@ -95,11 +99,11 @@ describe('showReport — rendering', () => {
     expect(overlay.render(120).join('\n')).toContain('150 / 100');
   });
 
-  it('keeps an empty Skills section visible for discovered hidden skills', async () => {
+  it('does not invent a zero-token Skills section from filesystem discovery alone', async () => {
     const parsed: ParsedPrompt = {
       sections: [
-        { label: 'Base prompt', chars: 100, tokens: 25 },
-        { label: 'Metadata (date/time, cwd)', chars: 30, tokens: 5 },
+        { label: 'System prompt [SYSTEM.md]', chars: 100, tokens: 25 },
+        { label: 'Metadata [date/time, cwd]', chars: 30, tokens: 5 },
       ],
       totalChars: 130,
       totalTokens: 30,
@@ -118,7 +122,213 @@ describe('showReport — rendering', () => {
     const overlay = await mountOverlay(parsed, [hiddenSkill]);
     const text = overlay.render(120).join('\n');
 
-    expect(text).toContain('Skills (0)');
+    expect(text).not.toContain('Skills (');
+  });
+
+  it('renders a counterfactual skills estimate without counting it in the total', async () => {
+    const parsed: ParsedPrompt = {
+      sections: [
+        { label: 'System prompt [SYSTEM.md]', chars: 100, tokens: 25 },
+        {
+          label: 'Agent skills [2 total, 1 model-visible]',
+          chars: 40,
+          tokens: 10,
+          counted: false,
+        },
+      ],
+      totalChars: 100,
+      totalTokens: 25,
+      skills: [],
+    };
+
+    const overlay = await mountOverlay(parsed, [], 100);
+    const text = overlay.render(120).join('\n');
+
+    expect(text).toContain('+10 tok if Pi rendered its catalog');
+    expect(text).not.toMatch(/■ Skills.*%/);
+    expect(text).toContain('25 /');
+  });
+});
+
+describe('showReport — editor targets', () => {
+  function withRecordingEditor(run: (openedPathFile: string) => void): void {
+    const root = mkdtempSync(join(tmpdir(), 'pi-token-burden-editor-'));
+    const editorPath = join(root, 'editor.sh');
+    const openedPathFile = join(root, 'opened-path');
+    writeFileSync(editorPath, `#!/bin/sh\nprintf '%s' "$1" > "${openedPathFile}"\n`);
+    chmodSync(editorPath, 0o755);
+    const savedVisual = process.env.VISUAL;
+    const savedEditor = process.env.EDITOR;
+    process.env.VISUAL = '';
+    process.env.EDITOR = editorPath;
+    try {
+      run(openedPathFile);
+    } finally {
+      process.env.VISUAL = savedVisual;
+      process.env.EDITOR = savedEditor;
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+
+  it('opens a file-backed system prompt section at its exact source path', async () => {
+    const sourcePath = '/tmp/project/.pi/SYSTEM.md';
+    const parsed: ParsedPrompt = {
+      sections: [
+        {
+          label: 'System prompt [SYSTEM.md]',
+          chars: 10,
+          tokens: 2,
+          content: 'system text',
+          editPath: sourcePath,
+        },
+      ],
+      totalChars: 10,
+      totalTokens: 2,
+      skills: [],
+    };
+    const overlay = await mountOverlay(parsed);
+
+    withRecordingEditor((openedPathFile) => {
+      overlay.handleInput('e');
+      expect(readFileSync(openedPathFile, 'utf8')).toBe(sourcePath);
+    });
+  });
+
+  it('opens generated default system prompt content as a read-only temporary view', async () => {
+    const parsed: ParsedPrompt = {
+      sections: [
+        {
+          label: 'System prompt [SYSTEM.md]',
+          chars: 12,
+          tokens: 3,
+          content: 'default text',
+        },
+      ],
+      totalChars: 12,
+      totalTokens: 3,
+      skills: [],
+    };
+    const overlay = await mountOverlay(parsed);
+
+    withRecordingEditor((openedPathFile) => {
+      overlay.handleInput('e');
+      const openedPath = readFileSync(openedPathFile, 'utf8');
+      expect(readFileSync(openedPath, 'utf8')).toContain('Read-only view');
+      expect(readFileSync(openedPath, 'utf8')).toContain('default text');
+    });
+  });
+
+  it('opens the exact context file selected in drill-down', async () => {
+    const sourcePath = '/repo/AGENTS.override.md';
+    const parsed: ParsedPrompt = {
+      sections: [
+        {
+          label: 'Context files [AGENTS.override.md]',
+          chars: 20,
+          tokens: 5,
+          children: [
+            {
+              label: sourcePath,
+              chars: 20,
+              tokens: 5,
+              content: 'rules',
+              editPath: sourcePath,
+            },
+          ],
+        },
+      ],
+      totalChars: 20,
+      totalTokens: 5,
+      skills: [],
+    };
+    const overlay = await mountOverlay(parsed);
+    overlay.handleInput('\r');
+
+    withRecordingEditor((openedPathFile) => {
+      overlay.handleInput('e');
+      expect(readFileSync(openedPathFile, 'utf8')).toBe(sourcePath);
+    });
+  });
+
+  it('opens the selected skill source file', async () => {
+    const sourcePath = '/skills/tdd/SKILL.md';
+    const skill: SkillInfo = {
+      name: 'tdd',
+      description: 'Test first',
+      filePath: sourcePath,
+      allPaths: [sourcePath],
+      mode: DisableMode.ENABLED,
+      tokens: 10,
+      hasDuplicates: false,
+    };
+    const parsed: ParsedPrompt = {
+      sections: [{ label: 'Agent skills [1 total, 1 model-visible]', chars: 20, tokens: 10 }],
+      totalChars: 20,
+      totalTokens: 10,
+      skills: [],
+    };
+    const overlay = await mountOverlay(parsed, [skill]);
+    overlay.handleInput('\r');
+
+    withRecordingEditor((openedPathFile) => {
+      overlay.handleInput('e');
+      expect(readFileSync(openedPathFile, 'utf8')).toBe(sourcePath);
+    });
+  });
+
+  it('opens a file-backed append system prompt section at its exact source path', async () => {
+    const sourcePath = '/tmp/project/.pi/APPEND_SYSTEM.md';
+    const parsed: ParsedPrompt = {
+      sections: [
+        { label: 'System prompt [SYSTEM.md]', chars: 10, tokens: 2, content: 'base' },
+        {
+          label: 'Extra system prompt [APPEND_SYSTEM.md]',
+          chars: 12,
+          tokens: 3,
+          content: '\n\nappended text',
+          editPath: sourcePath,
+        },
+      ],
+      totalChars: 22,
+      totalTokens: 5,
+      skills: [],
+    };
+    const overlay = await mountOverlay(parsed);
+    overlay.handleInput('\u001B[B');
+
+    withRecordingEditor((openedPathFile) => {
+      overlay.handleInput('e');
+      expect(readFileSync(openedPathFile, 'utf8')).toBe(sourcePath);
+    });
+  });
+
+  it('opens the selected tool definition as a temporary JSON file with exact contents', async () => {
+    const toolContent = '{"name":"read","description":"Read files"}';
+    const parsed: ParsedPrompt = {
+      sections: [
+        {
+          label: 'Tools [1 total, 1 active]',
+          chars: 40,
+          tokens: 8,
+          children: [{ label: 'read', chars: 40, tokens: 8 }],
+          tools: {
+            active: [{ name: 'read', chars: 40, tokens: 8, content: toolContent }],
+            inactive: [],
+          },
+        },
+      ],
+      totalChars: 40,
+      totalTokens: 8,
+      skills: [],
+    };
+    const overlay = await mountOverlay(parsed);
+    overlay.handleInput('\r');
+
+    withRecordingEditor((openedPathFile) => {
+      overlay.handleInput('e');
+      const openedPath = readFileSync(openedPathFile, 'utf8');
+      expect(readFileSync(openedPath, 'utf8')).toBe(toolContent);
+    });
   });
 });
 
@@ -127,7 +337,7 @@ describe('showReport — tools view', () => {
     const parsed: ParsedPrompt = {
       sections: [
         {
-          label: 'Tool definitions (1 active, 2 total)',
+          label: 'Tools [2 total, 1 active]',
           chars: 100,
           tokens: 10,
           children: [{ label: 'read', chars: 40, tokens: 10 }],
@@ -171,7 +381,7 @@ describe('showReport — tools view', () => {
     const parsed: ParsedPrompt = {
       sections: [
         {
-          label: 'Tool definitions (1 active, 2 total)',
+          label: 'Tools [2 total, 1 active]',
           chars: 100,
           tokens: 10,
           children: [{ label: 'read', chars: 40, tokens: 10 }],
@@ -213,7 +423,7 @@ describe('showReport — tools view', () => {
     const parsed: ParsedPrompt = {
       sections: [
         {
-          label: 'Tool definitions (1 active, 2 total)',
+          label: 'Tools [2 total, 1 active]',
           chars: 100,
           tokens: 10,
           children: [{ label: 'read', chars: 40, tokens: 10 }],
@@ -257,7 +467,7 @@ describe('showReport — tools view', () => {
     const parsed: ParsedPrompt = {
       sections: [
         {
-          label: 'Tool definitions (0 active, 1 total)',
+          label: 'Tools [1 total, 0 active]',
           chars: 50,
           tokens: 0,
           children: [],
@@ -293,7 +503,7 @@ describe('showReport — tools view', () => {
     const parsed: ParsedPrompt = {
       sections: [
         {
-          label: 'Tool definitions (0 active, 1 total)',
+          label: 'Tools [1 total, 0 active]',
           chars: 50,
           tokens: 0,
           children: [],
@@ -335,7 +545,7 @@ describe('showReport — tools view', () => {
       const parsed: ParsedPrompt = {
         sections: [
           {
-            label: 'Tool definitions (1 active, 2 total)',
+            label: 'Tools [2 total, 1 active]',
             chars: 100,
             tokens: 10,
             children: [{ label: 'read', chars: 40, tokens: 10 }],
@@ -381,7 +591,7 @@ describe('showReport — tools view', () => {
     const parsed: ParsedPrompt = {
       sections: [
         {
-          label: 'Tool definitions (1 active, 2 total)',
+          label: 'Tools [2 total, 1 active]',
           chars: 100,
           tokens: 10,
           children: [{ label: 'read', chars: 40, tokens: 10 }],
@@ -468,13 +678,13 @@ describe('getEditor — editor resolution', () => {
 
 describe('isReadOnlySection — read-only detection', () => {
   it('returns true for generated sections', () => {
-    expect(isReadOnlySection('Base prompt')).toBeTruthy();
-    expect(isReadOnlySection('Metadata (date/time, cwd)')).toBeTruthy();
-    expect(isReadOnlySection('SYSTEM.md / APPEND_SYSTEM.md')).toBeTruthy();
+    expect(isReadOnlySection('System prompt [SYSTEM.md]')).toBeTruthy();
+    expect(isReadOnlySection('Metadata [date/time, cwd]')).toBeTruthy();
+    expect(isReadOnlySection('Extra system prompt [APPEND_SYSTEM.md]')).toBeTruthy();
   });
 
   it('returns false for file-backed sections', () => {
-    expect(isReadOnlySection('AGENTS.md files')).toBeFalsy();
+    expect(isReadOnlySection('Context files [AGENTS.md]')).toBeFalsy();
     expect(isReadOnlySection('Skills (3)')).toBeFalsy();
   });
 });

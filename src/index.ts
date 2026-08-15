@@ -1,3 +1,4 @@
+import { existsSync, readFileSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
@@ -14,8 +15,10 @@ import {
 } from './parser.js';
 import { showReport } from './report-view.js';
 import { saveSkillToggleResult } from './saveSkillToggleResult.js';
+import { buildEstimatedSkillsBudgetSection } from './skill-management-session.js';
 import { SkillVisibilityStore, loadSettings } from './skill-visibility-store.js';
 import { loadAllSkills } from './skills.js';
+import type { SystemPromptOptions } from './types.js';
 import { isRecord } from './utils.js';
 
 /**
@@ -37,12 +40,108 @@ function getAgentDir(): string {
   return path.join(os.homedir(), '.pi', 'agent');
 }
 
+function getSystemPromptOptions(ctx: unknown): SystemPromptOptions | undefined {
+  if (!isRecord(ctx)) {
+    return undefined;
+  }
+
+  const getter = ctx.getSystemPromptOptions;
+  if (typeof getter !== 'function') {
+    return undefined;
+  }
+
+  const value: unknown = getter.call(ctx);
+  if (!isSystemPromptOptions(value)) {
+    return undefined;
+  }
+
+  return value;
+}
+
+function isSystemPromptOptions(value: unknown): value is SystemPromptOptions {
+  return isRecord(value) && typeof value.cwd === 'string';
+}
+
+function findMatchingPromptFile(
+  filename: 'SYSTEM.md' | 'APPEND_SYSTEM.md',
+  content: string | undefined,
+  cwd: string,
+  agentDir: string,
+): string | undefined {
+  if (content === undefined) {
+    return undefined;
+  }
+
+  const candidates = [path.join(cwd, '.pi', filename), path.join(agentDir, filename)];
+  return candidates.find((candidate) => {
+    if (!existsSync(candidate)) {
+      return false;
+    }
+    try {
+      return readFileSync(candidate, 'utf8') === content;
+    } catch {
+      return false;
+    }
+  });
+}
+
+function attachPromptEditPaths(
+  parsed: ReturnType<typeof parseSystemPrompt>,
+  options: SystemPromptOptions | undefined,
+  agentDir: string,
+): void {
+  if (!options) {
+    return;
+  }
+
+  const systemSection = parsed.sections.find((section) =>
+    section.label.startsWith('System prompt'),
+  );
+  if (systemSection) {
+    systemSection.editPath = findMatchingPromptFile(
+      'SYSTEM.md',
+      options.customPrompt,
+      options.cwd,
+      agentDir,
+    );
+  }
+
+  const appendSection = parsed.sections.find((section) =>
+    section.label.startsWith('Extra system prompt'),
+  );
+  if (appendSection) {
+    appendSection.editPath = findMatchingPromptFile(
+      'APPEND_SYSTEM.md',
+      options.appendSystemPrompt,
+      options.cwd,
+      agentDir,
+    );
+  }
+}
+
 const EXTENSION: ExtensionFactory = (pi) => {
   pi.registerCommand('token-burden', {
     description: 'Show token budget breakdown and manage skills',
     handler: async (args, ctx) => {
       const prompt = ctx.getSystemPrompt();
-      const parsed = parseSystemPrompt(prompt);
+      const promptOptions = getSystemPromptOptions(ctx);
+      const parsed = parseSystemPrompt(prompt, promptOptions);
+      const agentDir = getAgentDir();
+      attachPromptEditPaths(parsed, promptOptions, agentDir);
+
+      if (!parsed.skillsCatalogPresent && promptOptions?.skills) {
+        const estimatedSkillsSection = buildEstimatedSkillsBudgetSection(promptOptions.skills);
+        if (estimatedSkillsSection) {
+          const metadataIndex = parsed.sections.findIndex((section) =>
+            section.label.startsWith('Metadata'),
+          );
+          const insertionIndex = metadataIndex === -1 ? parsed.sections.length : metadataIndex;
+          parsed.sections.splice(insertionIndex, 0, estimatedSkillsSection);
+          // Counterfactual by design: Pi did not render its catalog in this
+          // prompt, so these tokens are shown as an estimate but never added
+          // to totals. Whatever the model actually sees is measured elsewhere.
+        }
+      }
 
       // Add tool definitions section (function schemas sent via tool-calling API)
       const allTools = pi.getAllTools();
@@ -69,7 +168,6 @@ const EXTENSION: ExtensionFactory = (pi) => {
         return;
       }
 
-      const agentDir = getAgentDir();
       const settingsPath = path.join(agentDir, 'settings.json');
       const visibilityStore = new SkillVisibilityStore(settingsPath, agentDir);
       const settings = loadSettings(settingsPath);
@@ -86,7 +184,7 @@ const EXTENSION: ExtensionFactory = (pi) => {
 
         const contributions = extractContributions(extensions);
 
-        const baseSection = parsed.sections.find((s) => s.label.startsWith('Base'));
+        const baseSection = parsed.sections.find((s) => s.label.startsWith('System prompt'));
         const baseText = baseSection?.content ?? '';
         const { toolLines, guidelineLines } = extractBaseLines(baseText);
         const baseTokens = estimateTokens(baseText);

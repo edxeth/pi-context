@@ -87,8 +87,8 @@ function rainbowDots(filled: number, total: number): string {
 }
 
 function shortenLabel(label: string): string {
-  if (label.startsWith('AGENTS')) {
-    return 'AGENTS';
+  if (label.startsWith('Context')) {
+    return 'Context';
   }
   if (isSkillsBudgetSectionLabel(label)) {
     return 'Skills';
@@ -96,11 +96,11 @@ function shortenLabel(label: string): string {
   if (label.startsWith('Metadata')) {
     return 'Meta';
   }
-  if (label.startsWith('Base')) {
-    return 'Base';
+  if (label.startsWith('System prompt')) {
+    return 'System';
   }
-  if (label.startsWith('SYSTEM')) {
-    return 'SYSTEM';
+  if (label.startsWith('Extra system')) {
+    return 'Extra';
   }
   if (label.startsWith('Tool')) {
     return 'Tools';
@@ -115,7 +115,11 @@ export function getEditor(): string {
 
 /** True for sections whose content is generated (not a user-editable file). */
 export function isReadOnlySection(label: string): boolean {
-  return label.startsWith('Base') || label.startsWith('Metadata') || label.startsWith('SYSTEM');
+  return (
+    label.startsWith('System prompt') ||
+    label.startsWith('Extra system prompt') ||
+    label.startsWith('Metadata')
+  );
 }
 
 /** Convert a section label to a safe filename slug. */
@@ -195,8 +199,9 @@ function renderStackedBar(
   row: (content: string) => string,
 ): void {
   const barWidth = innerW - 4;
+  const countedSections = parsed.sections.filter((section) => section.counted !== false);
   const segments = buildBarSegments(
-    parsed.sections.map((s) => ({ label: s.label, tokens: s.tokens })),
+    countedSections.map((s) => ({ label: s.label, tokens: s.tokens })),
     barWidth,
   );
 
@@ -214,7 +219,7 @@ function renderStackedBar(
   for (const [index] of segments.entries()) {
     const colorIndex = Math.min(index, SECTION_COLORS.length - 1);
     const color = getRequiredItem(SECTION_COLORS, colorIndex);
-    const section = getRequiredItem(parsed.sections, index);
+    const section = getRequiredItem(countedSections, index);
     const pct =
       parsed.totalTokens > 0 ? ((section.tokens / parsed.totalTokens) * 100).toFixed(1) : '0.0';
     const shortLabel = shortenLabel(section.label);
@@ -226,9 +231,12 @@ function renderStackedBar(
 function renderTableRow(item: TableItem, isSelected: boolean, innerW: number): string {
   const prefix = isSelected ? sgr('36', '▸') : dim('·');
 
-  const tokenStr = `${fmt(item.tokens)} tokens`;
+  const tokenStr =
+    item.counted === false
+      ? `+${fmt(item.tokens)} tok if Pi rendered its catalog`
+      : `${fmt(item.tokens)} tokens`;
   const pctStr = `${item.pct.toFixed(1)}%`;
-  const suffix = `${tokenStr}   ${pctStr}`;
+  const suffix = item.counted === false ? tokenStr : `${tokenStr}   ${pctStr}`;
 
   // Calculate available space for name
   const suffixWidth = visibleWidth(suffix);
@@ -325,6 +333,7 @@ class BudgetOverlay {
     const reconciledSkills = reconcileSkillsWithPrompt(
       options.discoveredSkills ?? [],
       parsed.skills,
+      parsed.skillsCatalogPresent ?? true,
     );
     const parsedWithSkillManagement = ensureSkillsSectionForManagement(parsed, reconciledSkills);
 
@@ -410,7 +419,7 @@ class BudgetOverlay {
       if (this.state.mode === 'sections') {
         const items = this.getVisibleItems();
         const selected = items[this.state.selectedIndex];
-        if (selected?.label.startsWith('Base')) {
+        if (selected?.label.startsWith('System prompt')) {
           void this.runTrace();
         }
       }
@@ -774,9 +783,8 @@ class BudgetOverlay {
       return;
     }
 
-    // If it's a path (AGENTS.md file), open it directly
-    if (item.label.startsWith('/')) {
-      this.launchEditor(item.label);
+    if (item.editPath) {
+      this.launchEditor(item.editPath);
       return;
     }
 
@@ -802,12 +810,15 @@ class BudgetOverlay {
       return;
     }
 
+    if (item.editPath) {
+      this.launchEditor(item.editPath);
+      return;
+    }
+
     const slug = sanitizeLabel(item.label);
     const tempPath = join(tmpdir(), `pi-token-burden-${slug}-${randomUUID().slice(0, 8)}.md`);
 
-    const header = isReadOnlySection(item.label)
-      ? '<!-- Read-only view. Edits here have no effect. -->\n\n'
-      : '';
+    const header = '<!-- Read-only view. Edits here have no effect. -->\n\n';
 
     writeFileSync(tempPath, `${header}${item.content}`, 'utf8');
 
@@ -938,7 +949,7 @@ class BudgetOverlay {
     }
 
     // Check cache first
-    const baseSection = this.parsed.sections.find((s) => s.label.startsWith('Base'));
+    const baseSection = this.parsed.sections.find((s) => s.label.startsWith('System prompt'));
     if (!baseSection?.content) {
       return;
     }
@@ -995,7 +1006,7 @@ class BudgetOverlay {
             `Trace partial (${report.errors.length} error${report.errors.length === 1 ? '' : 's'})`,
           )
         : sgr('32', 'Trace complete');
-    const breadcrumb = `${bold('Base prompt')} → ${status}  ${dim('← esc')}`;
+    const breadcrumb = `${bold('System prompt')} → ${status}  ${dim('← esc')}`;
     lines.push(row(breadcrumb));
     lines.push(emptyRow());
 
@@ -1381,7 +1392,7 @@ class BudgetOverlay {
       // sections mode
       const items = this.getVisibleItems();
       const selected = items[this.state.selectedIndex];
-      const isBase = selected?.label.startsWith('Base');
+      const isBase = selected?.label.startsWith('System prompt');
       const traceHint = isBase && this.onRunTrace ? `  ${italic('t')} trace` : '';
       hints = `${italic('↑↓')} navigate  ${italic('enter')} drill-in  ${italic('e')} view${traceHint}  ${italic('/')} search  ${italic('esc')} close`;
     }

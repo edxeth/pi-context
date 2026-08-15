@@ -6,14 +6,21 @@
  *   2. Optional SYSTEM.md / APPEND_SYSTEM.md content
  *   3. Project Context (AGENTS.md files, each under `## <path>` or
  *      `<project_instructions path="...">`)
- *   4. Skills preamble + <available_skills> block
- *   5. Date/time + cwd metadata
+ *   4. Skills preamble + available-skills block
+ *   5. Date/time + cwd metadata footer
+ *   6. Runtime-appended trailing text (absorbed into the System prompt row)
  */
 
 import { encode } from 'gpt-tokenizer/encoding/o200k_base';
 
 import { ToolEnvelope } from './enums.js';
-import type { ParsedPrompt, PromptSection, SkillEntry, ToolEntry } from './types.js';
+import type {
+  ParsedPrompt,
+  PromptSection,
+  SkillEntry,
+  SystemPromptOptions,
+  ToolEntry,
+} from './types.js';
 import { getRequiredItem, isRecord } from './utils.js';
 
 /** Public result shape returned by the Token Budget Pipeline parser. */
@@ -29,6 +36,7 @@ interface ChildRow {
   chars: number;
   tokens: number;
   content?: string;
+  editPath?: string;
 }
 
 interface ContextFileSpan {
@@ -99,7 +107,60 @@ function findBasePromptEnd(
 function findMetadataStart(prompt: string): number {
   const currentDateIdx = prompt.lastIndexOf('\nCurrent date:');
   const legacyDateTimeIdx = prompt.lastIndexOf('\nCurrent date and time:');
-  return Math.max(currentDateIdx, legacyDateTimeIdx);
+  const currentWorkingDirectoryIdx = prompt.lastIndexOf('\nCurrent working directory:');
+  return firstPositive(currentDateIdx, legacyDateTimeIdx, currentWorkingDirectoryIdx);
+}
+
+const FOOTER_LINE_PATTERN = /^Current (?:date(?: and time)?|working directory): /;
+const BLOCK_OPEN_LINE_PATTERN = /^<([A-Za-z][\w-]*)(?:\s[^>]*)?>\s*$/;
+const BLOCK_CLOSE_LINE_PATTERN = /^<\/([A-Za-z][\w-]*)\s*>$/;
+
+function lineSpans(text: string): { start: number; end: number }[] {
+  const spans: { start: number; end: number }[] = [];
+  let start = 0;
+  for (const line of text.split('\n')) {
+    spans.push({ start, end: start + line.length });
+    start += line.length + 1;
+  }
+  return spans;
+}
+
+/**
+ * Find the metadata footer span: the maximal run of consecutive footer lines
+ * ending at the last footer line outside any `<...>` block. Footer-format text
+ * quoted inside extension-added blocks cannot move the Metadata section.
+ * Returns null when no depth-0 footer line exists.
+ */
+function findMetadataFooter(prompt: string): { start: number; end: number } | null {
+  const lines = prompt.split('\n');
+  const spans = lineSpans(prompt);
+  let depth = 0;
+  const footerLines: number[] = [];
+  for (const [i, line] of lines.entries()) {
+    if (BLOCK_OPEN_LINE_PATTERN.test(line)) {
+      depth++;
+    }
+    if (BLOCK_CLOSE_LINE_PATTERN.test(line) && depth > 0) {
+      depth--;
+    }
+    if (depth === 0 && FOOTER_LINE_PATTERN.test(line)) {
+      footerLines.push(i);
+    }
+  }
+  if (footerLines.length === 0) {
+    return null;
+  }
+
+  let first = getRequiredItem(footerLines, footerLines.length - 1);
+  while (footerLines.includes(first - 1)) {
+    first--;
+  }
+  const last = getRequiredItem(footerLines, footerLines.length - 1);
+  const firstSpan = getRequiredItem(spans, first);
+  const lastSpan = getRequiredItem(spans, last);
+  // Keep the historical leading "\n" that `lastIndexOf('\nCurrent ...')` gave.
+  const start = first > 0 ? firstSpan.start - 1 : firstSpan.start;
+  return { start, end: lastSpan.end };
 }
 
 function findProjectContextStart(prompt: string): number {
@@ -110,14 +171,27 @@ function findProjectContextStart(prompt: string): number {
 }
 
 function isPiContextFilePath(filePath: string): boolean {
-  return /(?:^|\/)(?:AGENTS|CLAUDE)\.md$/i.test(filePath);
+  return /(?:^|\/)(?:AGENTS(?:\.override)?|CLAUDE)\.md$/i.test(filePath);
+}
+
+function contextFileSummary(paths: string[]): string {
+  const names = paths
+    .map((filePath) => filePath.split('/').at(-1))
+    .filter((name): name is string => Boolean(name));
+  const uniqueNames = [...new Set(names)];
+  return uniqueNames.length > 0 ? uniqueNames.join(', ') : 'AGENTS.md, CLAUDE.md';
 }
 
 /** Parse pi context-file entries inside the Project Context section. */
-function parseContextFileSpans(contextBlock: string): ContextFileSpan[] {
+function parseContextFileSpans(
+  contextBlock: string,
+  structuredContextPaths?: ReadonlySet<string>,
+): ContextFileSpan[] {
+  const isContextPath = (filePath: string): boolean =>
+    structuredContextPaths?.has(filePath) ?? isPiContextFilePath(filePath);
   const headingPattern = /^## (\/[^\r\n]+)$/gm;
   const headingMatches = [...contextBlock.matchAll(headingPattern)].filter((match) =>
-    isPiContextFilePath(getRequiredItem(match, 1)),
+    isContextPath(getRequiredItem(match, 1)),
   );
   const headingSpans = headingMatches.map((match, index) => ({
     path: getRequiredItem(match, 1),
@@ -131,7 +205,7 @@ function parseContextFileSpans(contextBlock: string): ContextFileSpan[] {
   const projectInstructionsPattern =
     /<project_instructions\s+path=(["'])([^"']+)\1>[\s\S]*?<\/project_instructions>/g;
   const projectInstructionSpans = [...contextBlock.matchAll(projectInstructionsPattern)]
-    .filter((match) => isPiContextFilePath(getRequiredItem(match, 2)))
+    .filter((match) => isContextPath(getRequiredItem(match, 2)))
     .map((match) => ({
       path: getRequiredItem(match, 2),
       start: match.index,
@@ -222,7 +296,7 @@ function findSkillsSectionEnd(
  *   - `<available_skills>` / `</available_skills>` XML block
  *   - `Current date:` / `Current date and time:` footer
  */
-export function parseSystemPrompt(prompt: string): ParsedPrompt {
+export function parseSystemPrompt(prompt: string, options?: SystemPromptOptions): ParsedPrompt {
   const sections: PromptSection[] = [];
   const skills: SkillEntry[] = [];
 
@@ -232,10 +306,20 @@ export function parseSystemPrompt(prompt: string): ParsedPrompt {
   );
   const availableSkillsStart = prompt.indexOf('<available_skills>');
   const availableSkillsEnd = prompt.indexOf('</available_skills>');
-  const dateLineIdx = findMetadataStart(prompt);
+  const metadataFooter = findMetadataFooter(prompt);
+  // Depth-aware footer start keeps extension blocks from shifting boundaries;
+  // the marker fallback preserves legacy behavior when no footer line exists.
+  const dateLineIdx = metadataFooter ? metadataFooter.start : findMetadataStart(prompt);
 
   // 1. Base system prompt
-  const baseEnd = findBasePromptEnd(prompt, projectCtxIdx, skillsPreambleIdx, dateLineIdx);
+  // `customPrompt` positions the span only when the prompt still starts with
+  // it; a `before_agent_start` rewrite can replace the whole string while the
+  // structured options still report the base inputs.
+  const customPrompt = options?.customPrompt;
+  const baseEnd =
+    customPrompt && prompt.startsWith(customPrompt)
+      ? customPrompt.length
+      : findBasePromptEnd(prompt, projectCtxIdx, skillsPreambleIdx, dateLineIdx);
   const nextSectionStart =
     projectCtxIdx === -1 ? firstPositive(skillsPreambleIdx, dateLineIdx) : projectCtxIdx;
 
@@ -253,11 +337,19 @@ export function parseSystemPrompt(prompt: string): ParsedPrompt {
     }
   }
 
-  sections.push(measureSpan('Base prompt', prompt, 0, baseSectionEnd));
+  const systemSection = measureSpan('System prompt [SYSTEM.md]', prompt, 0, baseSectionEnd);
+  sections.push(systemSection);
 
   if (systemGapStart >= 0 && systemGapEnd >= 0) {
     sections.push(
-      measureSpan('SYSTEM.md / APPEND_SYSTEM.md', prompt, systemGapStart, systemGapEnd),
+      measureSpan(
+        options?.appendSystemPrompt
+          ? 'Extra system prompt [APPEND_SYSTEM.md]'
+          : 'Extra system prompt [SYSTEM.md / APPEND_SYSTEM.md]',
+        prompt,
+        systemGapStart,
+        systemGapEnd,
+      ),
     );
   }
 
@@ -267,14 +359,16 @@ export function parseSystemPrompt(prompt: string): ParsedPrompt {
     const contextEndBoundary = firstPositive(skillsPreambleIdx, dateLineIdx);
     const contextEnd = contextEndBoundary >= 0 ? contextEndBoundary : prompt.length;
     const contextBlock = prompt.slice(contextStart, contextEnd);
+    const structuredContextPaths = options?.contextFiles
+      ? new Set(options.contextFiles.map((file) => file.path))
+      : undefined;
+    const contextFiles = parseContextFileSpans(contextBlock, structuredContextPaths);
     const contextSection = measureSpan(
-      'Context files (AGENTS.md / CLAUDE.md)',
+      `Context files [${contextFileSummary(contextFiles.map((file) => file.path))}]`,
       prompt,
       contextStart,
       contextEnd,
     );
-
-    const contextFiles = parseContextFileSpans(contextBlock);
     const children = contextFiles.map((file): ChildRow => {
       const child = measureSpan(
         file.path,
@@ -287,6 +381,7 @@ export function parseSystemPrompt(prompt: string): ParsedPrompt {
         chars: child.chars,
         tokens: child.tokens,
         content: child.content,
+        editPath: file.path,
       };
     });
 
@@ -319,7 +414,7 @@ export function parseSystemPrompt(prompt: string): ParsedPrompt {
     }
 
     const skillsSection = measureSpan(
-      `Skills (${String(skills.length)})`,
+      `Agent skills [${String(options?.skills?.length ?? skills.length)} total, ${String(skills.length)} model-visible]`,
       prompt,
       skillsSectionStart,
       skillsSectionEnd,
@@ -340,6 +435,7 @@ export function parseSystemPrompt(prompt: string): ParsedPrompt {
         chars: child.chars,
         tokens: child.tokens,
         content: child.content,
+        editPath: entry.location,
       };
     });
 
@@ -355,13 +451,31 @@ export function parseSystemPrompt(prompt: string): ParsedPrompt {
 
   // 4. Metadata footer
   if (dateLineIdx !== -1) {
-    sections.push(measureSpan('Metadata (date/time, cwd)', prompt, dateLineIdx, prompt.length));
+    const metadataEnd = metadataFooter ? metadataFooter.end : prompt.length;
+    sections.push(measureSpan('Metadata [date/time, cwd]', prompt, dateLineIdx, metadataEnd));
+
+    // 5. Content appended after the footer by runtime prompt rewrites.
+    // Absorbed into the System prompt row: it is part of the effective
+    // system-prompt text the model sees, and totals keep reconciling.
+    const remainder = prompt.slice(metadataEnd);
+    if (remainder.trim().length > 0 && systemSection) {
+      const trailing = measureSpan('System prompt [SYSTEM.md]', prompt, metadataEnd, prompt.length);
+      systemSection.tokens += trailing.tokens;
+      systemSection.chars += trailing.chars;
+      systemSection.content = (systemSection.content ?? '') + trailing.content;
+    }
   }
 
   const totalChars = prompt.length;
   const totalTokens = estimateTokens(prompt);
 
-  return { sections, totalChars, totalTokens, skills };
+  return {
+    sections,
+    totalChars,
+    totalTokens,
+    skills,
+    skillsCatalogPresent: skillsPreambleIdx !== -1,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -620,8 +734,8 @@ export function buildToolDefinitionsSection(
   );
 
   const label = activeSet
-    ? `Tool definitions (${String(countedTools.length)} active, ${String(tools.length)} total)`
-    : `Tool definitions (${String(tools.length)})`;
+    ? `Tools [${String(tools.length)} total, ${String(countedTools.length)} active]`
+    : `Tools [${String(tools.length)} total]`;
 
   return {
     label,

@@ -12,8 +12,8 @@ See where your system prompt tokens go.
 
 A [pi](https://github.com/mariozechner/pi) extension that parses the assembled
 system prompt and shows a token-budget breakdown by section. Run `/token-burden`
-to see how much of your context window is consumed by the base prompt, context
-files (AGENTS.md / CLAUDE.md), skills, SYSTEM.md overrides, and metadata.
+to see how much of your context window is consumed by the system prompt,
+extra system prompt (APPEND_SYSTEM.md), context files, agent skills, and tools.
 
 ## Install
 
@@ -60,33 +60,32 @@ and `/` to fuzzy-search items.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/Whamp/pi-token-burden/main/screenshot-trace.png" alt="Base prompt trace view" width="720" />
-  <br/><em>Base prompt source attribution (press <code>t</code> on Base prompt)</em>
+  <br/><em>System prompt source attribution (press <code>t</code> on the System prompt row)</em>
 </p>
 
 ### Keyboard shortcuts
 
-| Key       | Context           | Action                                       |
-| --------- | ----------------- | -------------------------------------------- |
-| `↑` / `↓` | All modes         | Navigate rows                                |
-| `Enter`   | Sections          | Drill into children or enter skill-toggle    |
-| `/`       | Sections/skills   | Fuzzy search                                 |
-| `e`       | Sections          | Open the selected section in `$EDITOR`       |
-| `e`       | Context drilldown | Open the context file in `$EDITOR`           |
-| `Enter`   | Tools view        | Expand/collapse the Inactive group           |
-| `e`       | Tools view        | Open tool JSON definition in `$EDITOR`       |
-| `t`       | Sections          | Trace Base prompt sources (attribution view) |
-| `s`       | Sections          | Enter skill-toggle mode                      |
-| `Enter`   | Skill-toggle      | Cycle skill state (on → hidden → disabled)   |
-| `Ctrl+S`  | Skill-toggle      | Save pending skill changes                   |
-| `Enter`   | Trace view        | Drill into bucket (line-level evidence)      |
-| `r`       | Trace view        | Refresh trace                                |
-| `Esc`     | Any               | Go back / close overlay                      |
+| Key       | Context           | Action                                         |
+| --------- | ----------------- | ---------------------------------------------- |
+| `↑` / `↓` | All modes         | Navigate rows                                  |
+| `Enter`   | Sections          | Drill into children or enter skill-toggle      |
+| `/`       | Sections/skills   | Fuzzy search                                   |
+| `e`       | Sections          | Open the selected section in `$EDITOR`         |
+| `e`       | Context drilldown | Open the context file in `$EDITOR`             |
+| `Enter`   | Tools view        | Expand/collapse the Inactive group             |
+| `e`       | Tools view        | Open tool JSON definition in `$EDITOR`         |
+| `t`       | Sections          | Trace System prompt sources (attribution view) |
+| `Enter`   | Skill-toggle      | Cycle skill state (on → hidden → disabled)     |
+| `Ctrl+S`  | Skill-toggle      | Save pending skill changes                     |
+| `Enter`   | Trace view        | Drill into bucket (line-level evidence)        |
+| `r`       | Trace view        | Refresh trace                                  |
+| `Esc`     | Any               | Go back / close overlay                        |
 
-### Base prompt source tracing
+### System prompt source tracing
 
-Press `t` when the cursor is on the **Base prompt** row to run an on-demand
+Press `t` when the cursor is on the **System prompt** row to run an on-demand
 attribution trace. This analyzes extension tool registrations and matches their
-prompt snippets and guidelines against the lines in the Base prompt, showing:
+prompt snippets and guidelines against the lines in the System prompt, showing:
 
 - **Built-in/core** — tools and guidelines hardcoded in pi
 - **Extension buckets** — lines contributed by specific extensions
@@ -101,24 +100,26 @@ Tool definitions are the function schemas sent to the LLM alongside the system p
 
 `/token-burden` compares Pi's full registered tool catalog with the current active tool set:
 
-- The top-level Tool definitions row counts only active tool schemas and shows active/total inventory, for example `Tool definitions (4 active, 11 total)`.
-- Selecting Tool definitions opens a dedicated read-only Tools view.
+- The top-level Tools row counts only active tool schemas and shows total/active inventory, for example `Tools [11 total, 4 active]`.
+- Selecting the Tools row opens a dedicated read-only Tools view.
 - `Active` is expanded by default. Active rows show plain token costs such as `182 tok`, sorted by token cost descending.
 - `Inactive` is collapsed by default. Inactive tools remain visible as counterfactual costs such as `+182 tok if enabled`, but they do not affect the stacked bar, section totals, or percentages.
 - Press `e` on any tool row to see its full JSON definition in your editor.
 
-Tool-related guideline text remains accounted under **Base prompt**. The **Tool definitions** section is limited to schema payload.
+Tool-related guideline text remains accounted under **System prompt**. The **Tools** section is limited to schema payload.
 
 ### What each section measures
 
-| Section                          | Content                                                                                  |
-| -------------------------------- | ---------------------------------------------------------------------------------------- |
-| **Base prompt**                  | pi's built-in instructions, tool descriptions, guidelines                                |
-| **SYSTEM.md / APPEND_SYSTEM.md** | Your custom system prompt overrides                                                      |
-| **Context files**                | Each AGENTS.md / CLAUDE.md file, listed individually                                     |
-| **Skills**                       | The `<available_skills>` block, with per-skill breakdown                                 |
-| **Tool definitions**             | Active LLM function schemas; inactive schemas shown as counterfactual `if enabled` costs |
-| **Metadata**                     | The `Current date and time` / `Current working directory` footer                         |
+Sections render in model-facing injection order.
+
+| Section                                     | Content                                                                                                                                                                                       |
+| ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **System prompt [SYSTEM.md]**               | Pi's built-in prompt, or your `SYSTEM.md` when it replaces the default; also absorbs runtime-appended prompt text (for example blocks added by extensions)                                    |
+| **Extra system prompt [APPEND_SYSTEM.md]**  | Your appended system prompt text                                                                                                                                                              |
+| **Context files [AGENTS.md]**               | Each loaded instruction file (`AGENTS.override.md` / `AGENTS.md` / `CLAUDE.md`), in Pi's load order                                                                                           |
+| **Agent skills [N total, M model-visible]** | Pi's skill catalog with per-skill breakdown; when Pi does not render its catalog (no `read` tool active) the row is counterfactual: `+N tok if Pi rendered its catalog`, excluded from totals |
+| **Metadata [date/time, cwd]**               | The footer lines (`Current working directory:`, date lines on older Pi)                                                                                                                       |
+| **Tools [N total, M active]**               | Active LLM function schemas; inactive schemas shown as counterfactual `if enabled` costs                                                                                                      |
 
 ### Token estimation
 

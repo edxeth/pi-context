@@ -3,6 +3,7 @@ import { estimateTokens } from './parser.js';
 import {
   applySkillManagementToParsed,
   buildSkillsBudgetSection,
+  buildEstimatedSkillsBudgetSection,
   isSkillsBudgetSectionLabel,
   reconcileSkillsWithPrompt,
   SkillManagementSession,
@@ -272,7 +273,7 @@ describe('skill management session', () => {
     const expectedContent = formatSkillsPromptSection([enabledSkill, hiddenSkill]);
 
     expect(section).toMatchObject({
-      label: 'Skills (1)',
+      label: 'Agent skills [2 total, 1 model-visible]',
       chars: expectedContent.length,
       tokens: estimateTokens(expectedContent),
       content: expectedContent,
@@ -280,10 +281,33 @@ describe('skill management session', () => {
     expect(section.children?.map((child) => child.label)).toStrictEqual(['tdd']);
   });
 
+  it('estimates only skills eligible for model invocation', () => {
+    const section = buildEstimatedSkillsBudgetSection([
+      {
+        name: 'visible',
+        description: 'Visible skill',
+        filePath: '/skills/visible/SKILL.md',
+        disableModelInvocation: false,
+      },
+      {
+        name: 'manual-only',
+        description: 'Manual-only skill',
+        filePath: '/skills/manual-only/SKILL.md',
+        disableModelInvocation: true,
+      },
+    ]);
+
+    expect(section?.label).toBe('Agent skills [2 total, 1 model-visible]');
+    expect(section?.tokens).toBeGreaterThan(0);
+    expect(section?.children?.map((child) => child.label)).toStrictEqual(['visible']);
+    expect(section?.content).not.toContain('manual-only');
+  });
+
   it('recognizes Skills Budget Section labels through a shared predicate', () => {
     expect(isSkillsBudgetSectionLabel('Skills (2)')).toBeTruthy();
+    expect(isSkillsBudgetSectionLabel('Agent skills [2 total, 1 model-visible]')).toBeTruthy();
     expect(isSkillsBudgetSectionLabel('Skills')).toBeTruthy();
-    expect(isSkillsBudgetSectionLabel('Base prompt')).toBeFalsy();
+    expect(isSkillsBudgetSectionLabel('System prompt [SYSTEM.md]')).toBeFalsy();
     expect(isSkillsBudgetSectionLabel('Skill Visibility Store')).toBeFalsy();
   });
 
@@ -292,7 +316,7 @@ describe('skill management session', () => {
     const emptySession = new SkillManagementSession([]);
 
     expect(session.canManageSection('Skills (1)')).toBeTruthy();
-    expect(session.canManageSection('Base prompt')).toBeFalsy();
+    expect(session.canManageSection('System prompt [SYSTEM.md]')).toBeFalsy();
     expect(emptySession.canManageSection('Skills (0)')).toBeFalsy();
   });
 
@@ -357,7 +381,10 @@ describe('skill management session', () => {
     });
     const originalSkillsSection = buildSkillsBudgetSection([tddSkill]);
     const original: ParsedPrompt = {
-      sections: [{ label: 'Base prompt', chars: 20, tokens: 5 }, originalSkillsSection],
+      sections: [
+        { label: 'System prompt [SYSTEM.md]', chars: 20, tokens: 5 },
+        originalSkillsSection,
+      ],
       totalChars: 20 + originalSkillsSection.chars,
       totalTokens: 5 + originalSkillsSection.tokens,
       skills: [],
@@ -371,13 +398,44 @@ describe('skill management session', () => {
     expect(adjusted.totalTokens).toBe(session.adjustedTotalTokens(original.totalTokens));
     expect(adjusted.totalChars).toBe(original.totalChars);
     expect(adjusted.sections.map((section) => section.label)).toStrictEqual([
-      'Base prompt',
-      'Skills (2)',
+      'System prompt [SYSTEM.md]',
+      'Agent skills [2 total, 2 model-visible]',
     ]);
     expect(
       adjusted.sections
         .find((section) => isSkillsBudgetSectionLabel(section.label))
         ?.children?.map((child) => child.label),
     ).toStrictEqual(['tdd', 'hidden-helper']);
+  });
+
+  it('keeps counterfactual skill sections out of totals when projecting pending edits', () => {
+    const tddSkill = skill({ name: 'tdd', mode: DisableMode.ENABLED });
+    const estimatedSkills = buildEstimatedSkillsBudgetSection([
+      {
+        name: 'tdd',
+        description: 'Test first',
+        filePath: '/skills/tdd/SKILL.md',
+        disableModelInvocation: false,
+      },
+    ]);
+    if (!estimatedSkills) {
+      throw new Error('expected an estimated skills section');
+    }
+    const estimated: ParsedPrompt = {
+      sections: [{ label: 'System prompt [SYSTEM.md]', chars: 20, tokens: 5 }, estimatedSkills],
+      totalChars: 20,
+      totalTokens: 5,
+      skills: [],
+    };
+    const session = new SkillManagementSession([tddSkill]);
+
+    session.cycle('tdd');
+    const adjusted = applySkillManagementToParsed(estimated, session);
+
+    const skillsSection = adjusted.sections.find((section) =>
+      isSkillsBudgetSectionLabel(section.label),
+    );
+    expect(skillsSection?.counted).toBe(false);
+    expect(adjusted.totalTokens).toBe(5);
   });
 });

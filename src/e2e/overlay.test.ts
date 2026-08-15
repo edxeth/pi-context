@@ -11,7 +11,7 @@ function navigateToToolsView(harness: TmuxHarness): void {
   for (let i = 0; i < 8; i++) {
     const lines = harness.capture();
     const cursorLine = lines.find((l) => l.includes('▸'));
-    if (cursorLine?.includes('Tool definitions')) {
+    if (cursorLine?.includes('Tools [')) {
       break;
     }
     harness.sendKeys('Down');
@@ -46,7 +46,7 @@ describe('overlay rendering', () => {
     expect(text).toContain('Token Burden');
     expect(text).toContain('tokens');
     // Stacked bar legend
-    expect(text).toMatch(/Base.*%/);
+    expect(text).toMatch(/System.*%/);
     expect(text).toMatch(/Skills.*%/);
     // Footer hints
     expect(text).toContain('navigate');
@@ -196,7 +196,7 @@ describe('overlay — open in editor', () => {
     removeIsolatedAgentDir(agentDir);
   });
 
-  it("should show 'e edit' hint when drilled into AGENTS.md files", () => {
+  it("should show 'e edit' hint when drilled into Context files [AGENTS.md]", () => {
     // Navigate to AGENTS.md section and drill in
     for (let i = 0; i < 5; i++) {
       const lines = harness.capture();
@@ -244,11 +244,11 @@ describe('overlay — open in editor', () => {
   });
 
   it("should open editor on 'e' in sections mode and recover overlay", () => {
-    // Navigate to "Base prompt" row using loop-and-check pattern
+    // Navigate to "System prompt [SYSTEM.md]" row using loop-and-check pattern
     for (let i = 0; i < 5; i++) {
       const lines = harness.capture();
       const cursorLine = lines.find((l) => l.includes('▸'));
-      if (cursorLine?.includes('Base')) {
+      if (cursorLine?.includes('System prompt')) {
         break;
       }
       harness.sendKeys('Down');
