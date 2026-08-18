@@ -125,7 +125,7 @@ describe('showReport — rendering', () => {
     expect(text).not.toContain('Skills (');
   });
 
-  it('notes the uncounted estimate inside the skill management view', async () => {
+  it('renders the skills row as a fully counted section in the management view', async () => {
     const skill: SkillInfo = {
       name: 'tdd',
       description: 'Test first',
@@ -142,11 +142,10 @@ describe('showReport — rendering', () => {
           label: 'Agent skills [2 total, 1 model-visible]',
           chars: 40,
           tokens: 10,
-          counted: false,
         },
       ],
-      totalChars: 100,
-      totalTokens: 25,
+      totalChars: 140,
+      totalTokens: 35,
       skills: [],
     };
 
@@ -156,10 +155,10 @@ describe('showReport — rendering', () => {
 
     const text = overlay.render(120).join('\n');
 
-    expect(text).toContain('Estimate — not counted');
+    expect(text).not.toContain('Estimate — not counted');
   });
 
-  it('renders a counterfactual skills estimate without counting it in the total', async () => {
+  it('renders an estimated skills row counted like any other section', async () => {
     const parsed: ParsedPrompt = {
       sections: [
         { label: 'System prompt [SYSTEM.md]', chars: 100, tokens: 25 },
@@ -167,11 +166,10 @@ describe('showReport — rendering', () => {
           label: 'Agent skills [2 total, 1 model-visible]',
           chars: 40,
           tokens: 10,
-          counted: false,
         },
       ],
-      totalChars: 100,
-      totalTokens: 25,
+      totalChars: 140,
+      totalTokens: 35,
       skills: [],
     };
 
@@ -180,8 +178,7 @@ describe('showReport — rendering', () => {
 
     expect(text).toContain('10 tokens');
     expect(text).toContain('28.6%');
-    expect(text).not.toMatch(/■ Skills.*%/);
-    expect(text).toContain('25 /');
+    expect(text).toContain('35 /');
   });
 });
 

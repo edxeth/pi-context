@@ -203,9 +203,11 @@ describe('extension', () => {
     const estimated = reportParsed?.sections.find((section) =>
       section.label.startsWith('Agent skills'),
     );
-    expect(estimated?.counted).toBe(false);
-    expect(reportParsed?.totalTokens).toBe(3);
-    expect(reportParsed?.totalChars).toBe(15);
+    expect(estimated).toBeDefined();
+    // Base mock total (3) plus the estimated skills section the handler adds.
+    expect(reportParsed?.totalTokens).toBe(3 + (estimated?.tokens ?? 0));
+    expect(reportParsed?.totalChars).toBe(15 + (estimated?.chars ?? 0));
+    expect(estimated?.tokens ?? 0).toBeGreaterThan(0);
     expect(FORMAT_SKILLS_PROMPT_SECTION_MOCK).toHaveBeenCalledWith([
       expect.objectContaining({ name: 'visible' }),
     ]);

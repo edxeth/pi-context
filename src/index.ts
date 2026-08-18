@@ -137,9 +137,8 @@ const EXTENSION: ExtensionFactory = (pi) => {
           );
           const insertionIndex = metadataIndex === -1 ? parsed.sections.length : metadataIndex;
           parsed.sections.splice(insertionIndex, 0, estimatedSkillsSection);
-          // Counterfactual by design: Pi did not render its catalog in this
-          // prompt, so these tokens are shown as an estimate but never added
-          // to totals. Whatever the model actually sees is measured elsewhere.
+          parsed.totalChars += estimatedSkillsSection.chars;
+          parsed.totalTokens += estimatedSkillsSection.tokens;
         }
       }
 

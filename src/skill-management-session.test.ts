@@ -408,7 +408,7 @@ describe('skill management session', () => {
     ).toStrictEqual(['tdd', 'hidden-helper']);
   });
 
-  it('keeps counterfactual skill sections out of totals when projecting pending edits', () => {
+  it('projects pending edits against totals that include the skills section', () => {
     const tddSkill = skill({ name: 'tdd', mode: DisableMode.ENABLED });
     const estimatedSkills = buildEstimatedSkillsBudgetSection([
       {
@@ -423,8 +423,8 @@ describe('skill management session', () => {
     }
     const estimated: ParsedPrompt = {
       sections: [{ label: 'System prompt [SYSTEM.md]', chars: 20, tokens: 5 }, estimatedSkills],
-      totalChars: 20,
-      totalTokens: 5,
+      totalChars: 20 + estimatedSkills.chars,
+      totalTokens: 5 + estimatedSkills.tokens,
       skills: [],
     };
     const session = new SkillManagementSession([tddSkill]);
@@ -435,7 +435,12 @@ describe('skill management session', () => {
     const skillsSection = adjusted.sections.find((section) =>
       isSkillsBudgetSectionLabel(section.label),
     );
-    expect(skillsSection?.counted).toBe(false);
-    expect(adjusted.totalTokens).toBe(5);
+    expect(skillsSection).toBeDefined();
+    // hiding the only model-visible skill removes its catalog cost from the
+    // projected total (within a +/-1 BPE boundary artifact between the two
+    // measurement passes)
+    const projected = estimated.totalTokens - estimatedSkills.tokens;
+    expect(adjusted.totalTokens).toBeGreaterThanOrEqual(projected - 1);
+    expect(adjusted.totalTokens).toBeLessThanOrEqual(projected + 1);
   });
 });

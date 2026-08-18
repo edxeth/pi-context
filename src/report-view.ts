@@ -199,9 +199,8 @@ function renderStackedBar(
   row: (content: string) => string,
 ): void {
   const barWidth = innerW - 4;
-  const countedSections = parsed.sections.filter((section) => section.counted !== false);
   const segments = buildBarSegments(
-    countedSections.map((s) => ({ label: s.label, tokens: s.tokens })),
+    parsed.sections.map((s) => ({ label: s.label, tokens: s.tokens })),
     barWidth,
   );
 
@@ -219,7 +218,7 @@ function renderStackedBar(
   for (const [index] of segments.entries()) {
     const colorIndex = Math.min(index, SECTION_COLORS.length - 1);
     const color = getRequiredItem(SECTION_COLORS, colorIndex);
-    const section = getRequiredItem(countedSections, index);
+    const section = getRequiredItem(parsed.sections, index);
     const pct =
       parsed.totalTokens > 0 ? ((section.tokens / parsed.totalTokens) * 100).toFixed(1) : '0.0';
     const shortLabel = shortenLabel(section.label);
@@ -852,12 +851,6 @@ class BudgetOverlay {
     this.launchEditor(tempPath);
   }
 
-  private skillsEstimateUncounted(): boolean {
-    return this.parsed.sections.some(
-      (section) => isSkillsBudgetSectionLabel(section.label) && section.counted === false,
-    );
-  }
-
   private getFilteredSkillRows() {
     return this.skillSession.skillRows(this.state.searchActive ? this.state.searchQuery : '');
   }
@@ -1167,10 +1160,6 @@ class BudgetOverlay {
 
     const breadcrumb = `${bold('Skills')}  ${dim('← esc to go back')}`;
     lines.push(row(breadcrumb));
-
-    if (this.skillsEstimateUncounted()) {
-      lines.push(row(dim('Estimate — not counted: no read tool, so Pi renders no catalog')));
-    }
 
     // Search bar
     if (this.state.searchActive) {

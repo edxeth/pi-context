@@ -13,7 +13,7 @@ import type {
   SkillManagementRow,
   SystemPromptSkill,
 } from './types.js';
-import { fuzzyFilter, getRequiredItem } from './utils.js';
+import { fuzzyFilter } from './utils.js';
 
 function nextVisibilityState(mode: DisableMode): DisableMode {
   if (mode === DisableMode.ENABLED) {
@@ -97,14 +97,11 @@ export function buildEstimatedSkillsBudgetSection(
     return null;
   }
 
-  return {
-    ...buildSkillSection(
-      `Agent skills [${String(skills.length)} total, ${String(visibleSkills.length)} model-visible]`,
-      visibleSkills,
-      visibleSkills,
-    ),
-    counted: false,
-  };
+  return buildSkillSection(
+    `Agent skills [${String(skills.length)} total, ${String(visibleSkills.length)} model-visible]`,
+    visibleSkills,
+    visibleSkills,
+  );
 }
 
 function buildSkillSection(
@@ -157,19 +154,13 @@ export function applySkillManagementToParsed(
   );
 
   if (skillsSectionIndex !== -1) {
-    const counterfactual = getRequiredItem(sections, skillsSectionIndex).counted === false;
-    const rebuilt = buildSkillsBudgetSection(session.effectiveSkills());
-    sections[skillsSectionIndex] = counterfactual ? { ...rebuilt, counted: false } : rebuilt;
+    sections[skillsSectionIndex] = buildSkillsBudgetSection(session.effectiveSkills());
   }
 
   return {
     sections,
     totalChars: originalParsed.totalChars,
-    totalTokens: sections.some(
-      (section) => isSkillsBudgetSectionLabel(section.label) && section.counted === false,
-    )
-      ? originalParsed.totalTokens
-      : session.adjustedTotalTokens(originalParsed.totalTokens),
+    totalTokens: session.adjustedTotalTokens(originalParsed.totalTokens),
     skills: originalParsed.skills,
   };
 }

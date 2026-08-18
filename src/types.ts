@@ -46,8 +46,6 @@ export interface PromptSection {
   content?: string;
   /** Exact source file to edit when this section is file-backed. */
   editPath?: string;
-  /** False when these tokens are counterfactual and excluded from totals. */
-  counted?: boolean;
   tools?: ToolSectionData;
   children?: {
     label: string;
@@ -102,8 +100,6 @@ export interface TableItem {
   tools?: ToolSectionData;
   /** Children shown when drilling down. */
   children?: TableItem[];
-  /** False when these tokens are counterfactual and excluded from totals. */
-  counted?: boolean;
 }
 
 // ---------------------------------------------------------------------------
