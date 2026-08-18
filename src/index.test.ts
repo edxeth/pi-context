@@ -216,6 +216,60 @@ describe('extension', () => {
     ]);
   });
 
+  it('omits the skills estimate when runtime rewrites injected prompt content', async () => {
+    PARSE_SYSTEM_PROMPT_MOCK.mockReturnValue({
+      sections: [
+        { label: 'System prompt [SYSTEM.md]', chars: 7498, tokens: 1900, content: 'x' },
+        { label: 'Metadata [date/time, cwd]', chars: 5, tokens: 1 },
+      ],
+      totalChars: 7503,
+      totalTokens: 1901,
+      skills: [],
+      skillsCatalogPresent: false,
+      runtimePromptRewrites: true,
+    });
+    BUILD_TOOL_DEFINITIONS_SECTION_MOCK.mockReturnValue(null);
+    FORMAT_SKILL_PROMPT_ENTRY_MOCK.mockReturnValue('entry');
+    FORMAT_SKILLS_PROMPT_SECTION_MOCK.mockReturnValue('estimated');
+
+    let handler: CommandHandler | null = null;
+    const pi = {
+      registerCommand: vi.fn(
+        (name: string, { handler: registeredHandler }: { handler: CommandHandler }) => {
+          handler = registeredHandler;
+        },
+      ),
+      getAllTools: vi.fn(() => []),
+      getActiveTools: vi.fn(() => ['exec_command']),
+    };
+
+    const { default: extension } = await import('./index.js');
+    await extension(fromPartial(pi));
+    await requireHandler(handler)([], {
+      getSystemPrompt: () => 'prompt',
+      getSystemPromptOptions: () => ({
+        cwd: '/repo',
+        skills: [
+          {
+            name: 'visible',
+            description: 'Visible',
+            filePath: '/visible/SKILL.md',
+            disableModelInvocation: false,
+          },
+        ],
+      }),
+      getContextUsage: () => null,
+      hasUI: true,
+    });
+
+    const reportCall = SHOW_REPORT_MOCK.mock.calls.at(-1);
+    const reportParsed: ParsedPrompt | undefined = reportCall?.[0];
+    expect(
+      reportParsed?.sections.some((section) => section.label.startsWith('Agent skills')),
+    ).toBeFalsy();
+    expect(reportParsed?.totalTokens).toBe(1901);
+  });
+
   it('attaches matching SYSTEM.md and APPEND_SYSTEM.md edit paths', async () => {
     const root = mkdtempSync(join(tmpdir(), 'pi-token-burden-prompts-'));
     const agentDir = join(root, 'agent');

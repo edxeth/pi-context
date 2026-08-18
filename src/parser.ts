@@ -450,6 +450,7 @@ export function parseSystemPrompt(prompt: string, options?: SystemPromptOptions)
   }
 
   // 4. Metadata footer
+  let runtimePromptRewrites = false;
   if (dateLineIdx !== -1) {
     const metadataEnd = metadataFooter ? metadataFooter.end : prompt.length;
     sections.push(measureSpan('Metadata [date/time, cwd]', prompt, dateLineIdx, metadataEnd));
@@ -458,7 +459,8 @@ export function parseSystemPrompt(prompt: string, options?: SystemPromptOptions)
     // Absorbed into the System prompt row: it is part of the effective
     // system-prompt text the model sees, and totals keep reconciling.
     const remainder = prompt.slice(metadataEnd);
-    if (remainder.trim().length > 0 && systemSection) {
+    runtimePromptRewrites = remainder.trim().length > 0;
+    if (runtimePromptRewrites && systemSection) {
       const trailing = measureSpan('System prompt [SYSTEM.md]', prompt, metadataEnd, prompt.length);
       systemSection.tokens += trailing.tokens;
       systemSection.chars += trailing.chars;
@@ -475,6 +477,7 @@ export function parseSystemPrompt(prompt: string, options?: SystemPromptOptions)
     totalTokens,
     skills,
     skillsCatalogPresent: skillsPreambleIdx !== -1,
+    runtimePromptRewrites,
   };
 }
 

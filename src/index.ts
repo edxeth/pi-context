@@ -129,7 +129,12 @@ const EXTENSION: ExtensionFactory = (pi) => {
       const agentDir = getAgentDir();
       attachPromptEditPaths(parsed, promptOptions, agentDir);
 
-      if (!parsed.skillsCatalogPresent && promptOptions?.skills) {
+      // Skip the native-catalog estimate when runtime rewrites appended
+      // prompt content: another mechanism (for example an extension that
+      // injects its own catalog) already delivers skill awareness inside
+      // the measured System prompt row, and estimating on top would
+      // double-count the same skills.
+      if (!parsed.skillsCatalogPresent && !parsed.runtimePromptRewrites && promptOptions?.skills) {
         const estimatedSkillsSection = buildEstimatedSkillsBudgetSection(promptOptions.skills);
         if (estimatedSkillsSection) {
           const metadataIndex = parsed.sections.findIndex((section) =>

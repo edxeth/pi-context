@@ -64,6 +64,8 @@ export interface ParsedPrompt {
   skills: SkillEntry[];
   /** Whether Pi's prompt string contains a measurable skill-catalog span. */
   skillsCatalogPresent?: boolean;
+  /** Whether runtime prompt rewrites appended content after Pi's footer. */
+  runtimePromptRewrites?: boolean;
 }
 
 /** Structured prompt inputs exposed by current Pi command contexts. */

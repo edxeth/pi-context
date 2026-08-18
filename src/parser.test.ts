@@ -521,6 +521,7 @@ describe('parseSystemPrompt()', () => {
     expect(
       result.sections.some((s) => s.label.startsWith('Extension prompt additions')),
     ).toBeFalsy();
+    expect(result.runtimePromptRewrites).toBeTruthy();
     expect(sectionTokenSum(result)).toBe(result.totalTokens);
   });
 
@@ -572,6 +573,7 @@ describe('parseSystemPrompt()', () => {
     expect(
       result.sections.some((s) => s.label.startsWith('Extension prompt additions')),
     ).toBeFalsy();
+    expect(result.runtimePromptRewrites).toBeFalsy();
     expect(sectionTokenSum(result)).toBe(result.totalTokens);
   });
 });
