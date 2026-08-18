@@ -590,6 +590,36 @@ describe('loadAllSkills()', () => {
     }
   });
 
+  it('should discover skills from npm: package specs via Pi install layout', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'skill-npm-package-'));
+
+    try {
+      const agentDir = path.join(tmpDir, 'agent');
+      const skillDir = path.join(
+        agentDir,
+        'npm',
+        'node_modules',
+        'test-npm-pkg',
+        'skills',
+        'npm-skill',
+      );
+      fs.mkdirSync(skillDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(skillDir, 'SKILL.md'),
+        '---\nname: npm-skill\ndescription: npm package skill\n---\n',
+      );
+
+      const settings: Settings = {
+        packages: ['npm:test-npm-pkg'],
+      };
+
+      const { byName } = loadAllSkills(settings, [], agentDir);
+      expect(byName.get('npm-skill')).toBeDefined();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   it('should apply configured package skill filters', () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'skill-package-filter-'));
 

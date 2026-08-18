@@ -6,7 +6,6 @@
  * skill's disable state from settings.json + frontmatter.
  */
 
-import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -16,7 +15,7 @@ import { parse as parseYaml } from 'yaml';
 import { DisableMode } from './enums.js';
 import { estimateTokens } from './parser.js';
 import type { Settings, SkillInfo } from './types.js';
-import { isRecord } from './utils.js';
+import { getRequiredItem, isRecord } from './utils.js';
 
 // ---------------------------------------------------------------------------
 // Frontmatter parsing
@@ -658,21 +657,16 @@ function parseNpmPackageName(spec: string): string {
   return match[1] ?? spec;
 }
 
-function getGlobalNpmRoot(): string | null {
-  const result = spawnSync('npm', ['root', '-g'], {
-    encoding: 'utf8',
-  });
-
-  if (result.status !== 0) {
-    return null;
-  }
-
-  const value = result.stdout.trim();
-  if (!value) {
-    return null;
-  }
-
-  return value;
+/**
+ * Candidate roots where Pi installs npm packages, mirroring
+ * DefaultPackageManager: <agentDir>/npm/node_modules globally and
+ * <cwd>/.pi/npm/node_modules for project-local installs.
+ */
+function getPiNpmRoots(settingsBaseDir: string): string[] {
+  return [
+    path.join(settingsBaseDir, 'npm', 'node_modules'),
+    path.join(process.cwd(), '.pi', 'npm', 'node_modules'),
+  ];
 }
 
 function looksLikeGitSource(source: string): boolean {
@@ -745,20 +739,15 @@ function parseGitSource(source: string): { host: string; repoPath: string } | nu
   return { host, repoPath };
 }
 
-function resolvePackageRoot(
-  source: string,
-  settingsBaseDir: string,
-  npmRoot: string | null,
-): string | null {
+function resolvePackageRoot(source: string, settingsBaseDir: string): string | null {
   const trimmed = source.trim();
 
   if (trimmed.startsWith('npm:')) {
-    if (!npmRoot) {
-      return null;
-    }
     const spec = trimmed.slice('npm:'.length).trim();
     const packageName = parseNpmPackageName(spec);
-    return path.join(npmRoot, packageName);
+    const roots = getPiNpmRoots(settingsBaseDir);
+    const existing = roots.find((root) => fs.existsSync(path.join(root, packageName)));
+    return path.join(existing ?? getRequiredItem(roots, 0), packageName);
   }
 
   if (looksLikeGitSource(trimmed)) {
@@ -833,11 +822,6 @@ function collectConfiguredSkillSources(
   }
 
   const packageEntries = settings.packages ?? [];
-  const hasNpmPackage = packageEntries.some((entry) => {
-    const source = getPackageSource(entry);
-    return source?.startsWith('npm:') ?? false;
-  });
-  const npmRoot = hasNpmPackage ? getGlobalNpmRoot() : null;
 
   for (const entry of packageEntries) {
     const source = getPackageSource(entry);
@@ -845,7 +829,7 @@ function collectConfiguredSkillSources(
       continue;
     }
 
-    const packageRoot = resolvePackageRoot(source, settingsBaseDir, npmRoot);
+    const packageRoot = resolvePackageRoot(source, settingsBaseDir);
     if (!packageRoot) {
       continue;
     }
