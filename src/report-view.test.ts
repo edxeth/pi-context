@@ -125,6 +125,40 @@ describe('showReport — rendering', () => {
     expect(text).not.toContain('Skills (');
   });
 
+  it('notes the uncounted estimate inside the skill management view', async () => {
+    const skill: SkillInfo = {
+      name: 'tdd',
+      description: 'Test first',
+      filePath: '/skills/tdd/SKILL.md',
+      allPaths: ['/skills/tdd/SKILL.md'],
+      mode: DisableMode.ENABLED,
+      tokens: 10,
+      hasDuplicates: false,
+    };
+    const parsed: ParsedPrompt = {
+      sections: [
+        { label: 'System prompt [SYSTEM.md]', chars: 100, tokens: 25 },
+        {
+          label: 'Agent skills [2 total, 1 model-visible]',
+          chars: 40,
+          tokens: 10,
+          counted: false,
+        },
+      ],
+      totalChars: 100,
+      totalTokens: 25,
+      skills: [],
+    };
+
+    const overlay = await mountOverlay(parsed, [skill]);
+    overlay.handleInput('\u001B[B');
+    overlay.handleInput('\r');
+
+    const text = overlay.render(120).join('\n');
+
+    expect(text).toContain('Estimate — not counted');
+  });
+
   it('renders a counterfactual skills estimate without counting it in the total', async () => {
     const parsed: ParsedPrompt = {
       sections: [
@@ -144,7 +178,8 @@ describe('showReport — rendering', () => {
     const overlay = await mountOverlay(parsed, [], 100);
     const text = overlay.render(120).join('\n');
 
-    expect(text).toContain('+10 tok if Pi rendered its catalog');
+    expect(text).toContain('10 tokens');
+    expect(text).toContain('28.6%');
     expect(text).not.toMatch(/■ Skills.*%/);
     expect(text).toContain('25 /');
   });

@@ -112,14 +112,14 @@ Tool-related guideline text remains accounted under **System prompt**. The **Too
 
 Sections render in model-facing injection order.
 
-| Section                                     | Content                                                                                                                                                                                       |
-| ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **System prompt [SYSTEM.md]**               | Pi's built-in prompt, or your `SYSTEM.md` when it replaces the default; also absorbs runtime-appended prompt text (for example blocks added by extensions)                                    |
-| **Extra system prompt [APPEND_SYSTEM.md]**  | Your appended system prompt text                                                                                                                                                              |
-| **Context files [AGENTS.md]**               | Each loaded instruction file (`AGENTS.override.md` / `AGENTS.md` / `CLAUDE.md`), in Pi's load order                                                                                           |
-| **Agent skills [N total, M model-visible]** | Pi's skill catalog with per-skill breakdown; when Pi does not render its catalog (no `read` tool active) the row is counterfactual: `+N tok if Pi rendered its catalog`, excluded from totals |
-| **Metadata [date/time, cwd]**               | The footer lines (`Current working directory:`, date lines on older Pi)                                                                                                                       |
-| **Tools [N total, M active]**               | Active LLM function schemas; inactive schemas shown as counterfactual `if enabled` costs                                                                                                      |
+| Section                                     | Content                                                                                                                                                                                                                  |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **System prompt [SYSTEM.md]**               | Pi's built-in prompt, or your `SYSTEM.md` when it replaces the default; also absorbs runtime-appended prompt text (for example blocks added by extensions)                                                               |
+| **Extra system prompt [APPEND_SYSTEM.md]**  | Your appended system prompt text                                                                                                                                                                                         |
+| **Context files [AGENTS.md]**               | Each loaded instruction file (`AGENTS.override.md` / `AGENTS.md` / `CLAUDE.md`), in Pi's load order                                                                                                                      |
+| **Agent skills [N total, M model-visible]** | Pi's skill catalog with per-skill breakdown; when Pi does not render its catalog (no `read` tool active) the row shows the plain estimate with its percentage, excluded from totals; the skill management view notes why |
+| **Metadata [date/time, cwd]**               | The footer lines (`Current working directory:`, date lines on older Pi)                                                                                                                                                  |
+| **Tools [N total, M active]**               | Active LLM function schemas; inactive schemas shown as counterfactual `if enabled` costs                                                                                                                                 |
 
 ### Token estimation
 

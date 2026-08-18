@@ -231,12 +231,9 @@ function renderStackedBar(
 function renderTableRow(item: TableItem, isSelected: boolean, innerW: number): string {
   const prefix = isSelected ? sgr('36', '▸') : dim('·');
 
-  const tokenStr =
-    item.counted === false
-      ? `+${fmt(item.tokens)} tok if Pi rendered its catalog`
-      : `${fmt(item.tokens)} tokens`;
+  const tokenStr = `${fmt(item.tokens)} tokens`;
   const pctStr = `${item.pct.toFixed(1)}%`;
-  const suffix = item.counted === false ? tokenStr : `${tokenStr}   ${pctStr}`;
+  const suffix = `${tokenStr}   ${pctStr}`;
 
   // Calculate available space for name
   const suffixWidth = visibleWidth(suffix);
@@ -855,6 +852,12 @@ class BudgetOverlay {
     this.launchEditor(tempPath);
   }
 
+  private skillsEstimateUncounted(): boolean {
+    return this.parsed.sections.some(
+      (section) => isSkillsBudgetSectionLabel(section.label) && section.counted === false,
+    );
+  }
+
   private getFilteredSkillRows() {
     return this.skillSession.skillRows(this.state.searchActive ? this.state.searchQuery : '');
   }
@@ -1164,6 +1167,10 @@ class BudgetOverlay {
 
     const breadcrumb = `${bold('Skills')}  ${dim('← esc to go back')}`;
     lines.push(row(breadcrumb));
+
+    if (this.skillsEstimateUncounted()) {
+      lines.push(row(dim('Estimate — not counted: no read tool, so Pi renders no catalog')));
+    }
 
     // Search bar
     if (this.state.searchActive) {
