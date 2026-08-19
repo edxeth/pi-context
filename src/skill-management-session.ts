@@ -17,9 +17,9 @@ import { fuzzyFilter } from './utils.js';
 
 function nextVisibilityState(mode: DisableMode): DisableMode {
   if (mode === DisableMode.ENABLED) {
-    return DisableMode.HIDDEN;
+    return DisableMode.MANUAL;
   }
-  if (mode === DisableMode.HIDDEN) {
+  if (mode === DisableMode.MANUAL) {
     return DisableMode.DISABLED;
   }
   return DisableMode.ENABLED;
@@ -62,7 +62,7 @@ export function reconcileSkillsWithPrompt(
     const promptSkill = promptByName.get(skill.name);
     if (!promptSkill) {
       return skill.mode === DisableMode.ENABLED
-        ? { ...skill, mode: DisableMode.HIDDEN }
+        ? { ...skill, mode: DisableMode.MANUAL }
         : { ...skill };
     }
 
@@ -128,7 +128,7 @@ function buildSkillSection(
   };
 }
 
-/** Add a manageable skill Budget Section when discovery found hidden skills. */
+/** Add a manageable skill Budget Section when discovery found manual skills. */
 export function ensureSkillsSectionForManagement(
   parsed: ParsedPrompt,
   discoveredSkills: SkillInfo[],

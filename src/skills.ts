@@ -923,6 +923,7 @@ export function loadAllSkills(
   const defaultScanDirs = [
     path.join(process.cwd(), '.pi', 'skills'),
     ...collectAncestorAgentsSkillDirs(process.cwd()),
+    ...(settingsBaseDir ? [path.join(settingsBaseDir, 'skills')] : []),
     path.join(os.homedir(), '.pi', 'agent', 'skills'),
     path.join(os.homedir(), '.agents', 'skills'),
   ];
@@ -975,7 +976,7 @@ export function loadAllSkills(
     if (allDisabled) {
       skill.mode = DisableMode.DISABLED;
     } else if (rawSkills.find((r) => r.name === name)?.disableModelInvocation) {
-      skill.mode = DisableMode.HIDDEN;
+      skill.mode = DisableMode.MANUAL;
     }
   }
 

@@ -251,7 +251,7 @@ describe('applyChanges()', () => {
 
       const skill = makeSkill('hide-skill', skillPath);
       const byName = new Map([['hide-skill', skill]]);
-      const changes = new Map<string, DisableMode>([['hide-skill', DisableMode.HIDDEN]]);
+      const changes = new Map<string, DisableMode>([['hide-skill', DisableMode.MANUAL]]);
 
       applyChanges(changes, byName, settingsPath);
 
@@ -262,7 +262,7 @@ describe('applyChanges()', () => {
     }
   });
 
-  it('should remove disable-model-invocation from frontmatter when enabling a hidden skill', () => {
+  it('should remove disable-model-invocation from frontmatter when enabling a manual skill', () => {
     const { tmpDir, settingsPath } = makeTmpSettings();
     try {
       const skillDir = path.join(tmpDir, 'unhide-skill');
@@ -295,7 +295,7 @@ describe('applyChanges()', () => {
       const missingSkillPath = path.join(tmpDir, 'missing', 'SKILL.md');
       const skill = makeSkill('missing-skill', missingSkillPath);
       const byName = new Map([['missing-skill', skill]]);
-      const changes = new Map<string, DisableMode>([['missing-skill', DisableMode.HIDDEN]]);
+      const changes = new Map<string, DisableMode>([['missing-skill', DisableMode.MANUAL]]);
 
       expect(() => applyChanges(changes, byName, settingsPath)).toThrow(
         /Failed to update skill frontmatter/,

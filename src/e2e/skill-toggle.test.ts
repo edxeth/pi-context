@@ -56,7 +56,7 @@ describe('skill-toggle mode', () => {
 
     // Should show the legend
     expect(text).toContain('on');
-    expect(text).toContain('hidden');
+    expect(text).toContain('manual');
     expect(text).toContain('disabled');
     // Footer should show skill-toggle hints
     expect(text).toContain('cycle state');

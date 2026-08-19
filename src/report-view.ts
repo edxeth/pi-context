@@ -20,7 +20,14 @@ import {
 } from './skill-management-session.js';
 import { SourceTraceReportCache } from './source-trace-report-cache.js';
 import type { SourceTraceReport } from './source-trace-report.js';
-import type { ParsedPrompt, SkillInfo, SkillToggleResult, TableItem, ToolEntry } from './types.js';
+import type {
+  ParsedPrompt,
+  PromptSection,
+  SkillInfo,
+  SkillToggleResult,
+  TableItem,
+  ToolEntry,
+} from './types.js';
 import { buildBarSegments, fuzzyFilter, getRequiredItem } from './utils.js';
 
 // ---------------------------------------------------------------------------
@@ -286,6 +293,12 @@ interface ShowReportOptions {
   discoveredSkills?: SkillInfo[];
   onToggleResult?: (result: SkillToggleResult) => boolean;
   onRunTrace?: () => Promise<BasePromptTraceResult>;
+  /**
+   * Apply a new active-tool set for the toggled tool and return the rebuilt
+   * Tools Budget Section.
+   * Return null to leave the overlay unchanged.
+   */
+  onToolToggle?: (toolName: string, activeToolNames: string[]) => PromptSection | null;
 }
 
 class BudgetOverlay {
@@ -314,8 +327,13 @@ class BudgetOverlay {
   private readonly tui: TUI;
   private readonly done: (value: null) => void;
   private readonly onToggleResult?: (result: SkillToggleResult) => boolean;
+  private readonly onToolToggle?: (
+    toolName: string,
+    activeToolNames: string[],
+  ) => PromptSection | null;
   private readonly traceCache = new SourceTraceReportCache();
   private readonly onRunTrace?: () => Promise<BasePromptTraceResult>;
+  private activeToolNames: string[] = [];
 
   private cachedWidth?: number;
   private cachedLines?: string[];
@@ -346,7 +364,12 @@ class BudgetOverlay {
     this.tableItems = buildTableItems(parsedWithSkillManagement);
     this.done = done;
     this.onToggleResult = options.onToggleResult;
+    this.onToolToggle = options.onToolToggle;
     this.onRunTrace = options.onRunTrace;
+    this.activeToolNames =
+      parsedWithSkillManagement.sections
+        .find((section) => section.tools)
+        ?.tools?.active.map((tool) => tool.name) ?? [];
   }
 
   // -----------------------------------------------------------------------
@@ -582,10 +605,18 @@ class BudgetOverlay {
 
     if (matchesKey(data, 'enter') || data === ' ') {
       const row = this.getToolsRows()[this.state.selectedIndex];
-      if (row?.kind === 'inactive-header') {
+      if (!row) {
+        return;
+      }
+      if (row.kind === 'inactive-header') {
         this.state.toolsInactiveExpanded = !this.state.toolsInactiveExpanded;
         this.invalidate();
+        return;
       }
+      if (!this.onToolToggle) {
+        return;
+      }
+      this.toggleSelectedTool();
       return;
     }
 
@@ -600,6 +631,50 @@ class BudgetOverlay {
 
   private getInactiveTools(): ToolEntry[] {
     return (this.state.toolsSection?.tools?.inactive ?? []).toSorted((a, b) => b.tokens - a.tokens);
+  }
+
+  private toggleSelectedTool(): void {
+    const rows = this.getToolsRows();
+    const row = rows[this.state.selectedIndex];
+    if (!row || row.kind === 'inactive-header' || !this.onToolToggle) {
+      return;
+    }
+
+    const nextActive = new Set(this.activeToolNames);
+    if (row.kind === 'active-tool') {
+      nextActive.delete(row.label);
+    } else {
+      nextActive.add(row.label);
+    }
+
+    const nextActiveNames = [...nextActive];
+    const nextSection = this.onToolToggle(row.label, nextActiveNames);
+    if (!nextSection) {
+      return;
+    }
+    this.activeToolNames = nextActiveNames;
+    this.applyToolsSection(nextSection);
+  }
+
+  private applyToolsSection(nextSection: PromptSection): void {
+    const toolsIndex = this.originalParsed.sections.findIndex((section) => section.tools);
+    if (toolsIndex !== -1) {
+      const previous = getRequiredItem(this.originalParsed.sections, toolsIndex);
+      const sections = this.originalParsed.sections.toSpliced(toolsIndex, 1, nextSection);
+      const tokenDelta = nextSection.tokens - previous.tokens;
+      const charDelta = nextSection.chars - previous.chars;
+      this.originalParsed = {
+        ...this.originalParsed,
+        sections,
+        totalTokens: this.originalParsed.totalTokens + tokenDelta,
+        totalChars: this.originalParsed.totalChars + charDelta,
+      };
+      this.originalTotalTokens += tokenDelta;
+    }
+    this.recalculateTokens();
+    if (this.state.mode === 'tools') {
+      this.state.toolsSection = this.tableItems.find((item) => item.tools) ?? null;
+    }
   }
 
   private getToolsRows(): ToolsRow[] {
@@ -1194,7 +1269,7 @@ class BudgetOverlay {
       let statusIcon: string;
       if (mode === DisableMode.ENABLED) {
         statusIcon = sgr('32', '●');
-      } else if (mode === DisableMode.HIDDEN) {
+      } else if (mode === DisableMode.MANUAL) {
         statusIcon = sgr('33', '◐');
       } else {
         statusIcon = sgr('31', '○');
@@ -1223,7 +1298,7 @@ class BudgetOverlay {
     lines.push(
       row(
         dim(
-          `${sgr('32', '●')} on  ${sgr('33', '◐')} hidden  ${sgr('31', '○')} disabled  ${sgr('35', '²')} duplicates`,
+          `${sgr('32', '●')} on  ${sgr('33', '◐')} manual  ${sgr('31', '○')} disabled  ${sgr('35', '²')} duplicates`,
         ),
       ),
     );
@@ -1372,7 +1447,11 @@ class BudgetOverlay {
     } else if (this.state.mode === 'tools') {
       const selectedTool = this.getToolsRows()[this.state.selectedIndex];
       const viewHint = selectedTool?.content ? `  ${italic('e')} view` : '';
-      hints = `${italic('↑↓')} navigate  ${italic('enter')} toggle${viewHint}  ${italic('esc')} back`;
+      const enterHint =
+        selectedTool?.kind === 'inactive-header' || !this.onToolToggle
+          ? `  ${italic('enter')} expand/collapse`
+          : `  ${italic('enter')} enable/disable`;
+      hints = `${italic('↑↓')} navigate${enterHint}${viewHint}  ${italic('esc')} back`;
     } else if (this.state.mode === 'trace') {
       hints = `${italic('↑↓')} navigate  ${italic('enter')} details  ${italic('e')} open  ${italic('r')} refresh  ${italic('esc')} back`;
     } else if (this.state.mode === 'trace-drilldown') {

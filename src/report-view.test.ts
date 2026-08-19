@@ -6,7 +6,7 @@ import { fromPartial } from '@total-typescript/shoehorn';
 
 import { DisableMode } from './enums.js';
 import { getEditor, isReadOnlySection, showReport } from './report-view.js';
-import type { ParsedPrompt, SkillInfo } from './types.js';
+import type { ParsedPrompt, PromptSection, SkillInfo } from './types.js';
 
 describe('report-view', () => {
   it('exports showReport function', () => {
@@ -42,6 +42,7 @@ async function mountOverlayWithTui(
   parsed: ParsedPrompt,
   discoveredSkills: SkillInfo[] = [],
   contextWindow?: number,
+  onToolToggle?: (toolName: string, activeToolNames: string[]) => PromptSection | null,
 ): Promise<MountedOverlay> {
   let component: OverlayComponent | undefined;
   let tui: MockTui | undefined;
@@ -62,6 +63,7 @@ async function mountOverlayWithTui(
   await showReport(parsed, fromPartial(ctx), {
     contextWindow,
     discoveredSkills,
+    onToolToggle,
   });
 
   if (!component) {
@@ -79,8 +81,14 @@ async function mountOverlay(
   parsed: ParsedPrompt,
   discoveredSkills: SkillInfo[] = [],
   contextWindow?: number,
+  onToolToggle?: (toolName: string, activeToolNames: string[]) => PromptSection | null,
 ): Promise<OverlayComponent> {
-  const { overlay } = await mountOverlayWithTui(parsed, discoveredSkills, contextWindow);
+  const { overlay } = await mountOverlayWithTui(
+    parsed,
+    discoveredSkills,
+    contextWindow,
+    onToolToggle,
+  );
   return overlay;
 }
 
@@ -109,17 +117,17 @@ describe('showReport — rendering', () => {
       totalTokens: 30,
       skills: [],
     };
-    const hiddenSkill: SkillInfo = {
-      name: 'hidden-skill',
-      description: 'Hidden skill',
-      filePath: '/skills/hidden-skill/SKILL.md',
-      allPaths: ['/skills/hidden-skill/SKILL.md'],
-      mode: DisableMode.HIDDEN,
+    const manualSkill: SkillInfo = {
+      name: 'manual-skill',
+      description: 'Manual skill',
+      filePath: '/skills/manual-skill/SKILL.md',
+      allPaths: ['/skills/manual-skill/SKILL.md'],
+      mode: DisableMode.MANUAL,
       tokens: 10,
       hasDuplicates: false,
     };
 
-    const overlay = await mountOverlay(parsed, [hiddenSkill]);
+    const overlay = await mountOverlay(parsed, [manualSkill]);
     const text = overlay.render(120).join('\n');
 
     expect(text).not.toContain('Skills (');
@@ -658,6 +666,176 @@ describe('showReport — tools view', () => {
     const text = overlay.render(120).join('\n');
 
     expect(text).toContain('view');
+  });
+});
+
+describe('showReport — tool activation', () => {
+  function buildParsed(toolsSection: PromptSection, extraSections = false): ParsedPrompt {
+    const sections: PromptSection[] = extraSections
+      ? [
+          { label: 'System prompt [SYSTEM.md]', chars: 100, tokens: 100 },
+          { label: 'Agent skills [1 total, 1 model-visible]', chars: 40, tokens: 10 },
+          toolsSection,
+        ]
+      : [toolsSection];
+
+    return {
+      sections,
+      totalChars: sections.reduce((sum, section) => sum + section.chars, 0),
+      totalTokens: sections.reduce((sum, section) => sum + section.tokens, 0),
+      skills: [],
+    };
+  }
+
+  function activeToolsSection(): PromptSection {
+    return {
+      label: 'Tools [2 total, 1 active]',
+      chars: 100,
+      tokens: 10,
+      children: [{ label: 'read', chars: 40, tokens: 10 }],
+      tools: {
+        active: [{ name: 'read', chars: 40, tokens: 10, content: '{"name":"read"}' }],
+        inactive: [{ name: 'bash', chars: 50, tokens: 12, content: '{"name":"bash"}' }],
+      },
+    };
+  }
+
+  function noActiveToolsSection(): PromptSection {
+    return {
+      label: 'Tools [2 total, 0 active]',
+      chars: 90,
+      tokens: 0,
+      children: [],
+      tools: {
+        active: [],
+        inactive: [
+          { name: 'bash', chars: 50, tokens: 12, content: '{"name":"bash"}' },
+          { name: 'read', chars: 40, tokens: 10, content: '{"name":"read"}' },
+        ],
+      },
+    };
+  }
+
+  it('disables the selected active tool and swaps in the rebuilt section', async () => {
+    const activeCalls: string[][] = [];
+    const overlay = await mountOverlay(
+      buildParsed(activeToolsSection()),
+      [],
+      undefined,
+      (_toolName, activeToolNames) => {
+        activeCalls.push(activeToolNames);
+        return noActiveToolsSection();
+      },
+    );
+    overlay.handleInput('\r');
+
+    overlay.handleInput('\r');
+
+    expect(activeCalls).toEqual([[]]);
+    const text = overlay.render(120).join('\n');
+    expect(text).toContain('Active (0)');
+    expect(text).toContain('Inactive (2, +22 tok if enabled)');
+  });
+
+  it('enables the selected inactive tool', async () => {
+    const activeCalls: string[][] = [];
+    const overlay = await mountOverlay(
+      buildParsed(noActiveToolsSection()),
+      [],
+      undefined,
+      (_toolName, activeToolNames) => {
+        activeCalls.push(activeToolNames);
+        return activeToolsSection();
+      },
+    );
+    overlay.handleInput('\r');
+    overlay.handleInput('\r'); // expand Inactive group
+    overlay.handleInput('\u001B[B'); // select bash
+
+    overlay.handleInput('\r');
+
+    expect(activeCalls).toEqual([['bash']]);
+    const text = overlay.render(120).join('\n');
+    expect(text).toContain('Active (1)');
+    expect(text).toContain('read');
+    expect(text).not.toContain('bash                       +12 tok if enabled');
+  });
+
+  it('keeps expand/collapse on the Inactive header without toggling tools', async () => {
+    const activeCalls: string[][] = [];
+    const overlay = await mountOverlay(
+      buildParsed(activeToolsSection()),
+      [],
+      undefined,
+      (_toolName, activeToolNames) => {
+        activeCalls.push(activeToolNames);
+        return noActiveToolsSection();
+      },
+    );
+    overlay.handleInput('\r');
+    overlay.handleInput('\u001B[B'); // select Inactive header
+
+    overlay.handleInput('\r');
+
+    expect(activeCalls).toEqual([]);
+    const text = overlay.render(120).join('\n');
+    expect(text).toContain('bash');
+    expect(text).toContain('+12 tok if enabled');
+  });
+
+  it('does nothing on tool rows when no toggle handler is wired', async () => {
+    const overlay = await mountOverlay(buildParsed(activeToolsSection()));
+    overlay.handleInput('\r');
+
+    overlay.handleInput('\r');
+
+    const text = overlay.render(120).join('\n');
+    expect(text).toContain('Active (1)');
+    expect(text).toContain('Inactive (1, +12 tok if enabled)');
+  });
+
+  it('updates the Tools Budget Section totals after a toggle', async () => {
+    const overlay = await mountOverlay(buildParsed(activeToolsSection()), [], undefined, () =>
+      noActiveToolsSection(),
+    );
+    overlay.handleInput('\r');
+    overlay.handleInput('\r'); // disable read
+    overlay.handleInput('\u001B'); // back to sections
+
+    const text = overlay.render(120).join('\n');
+    expect(text).toContain('Tools [2 total, 0 active]');
+    expect(text).toContain('0 tokens');
+  });
+
+  it('preserves tool activation changes when skill states are recalculated', async () => {
+    const skill: SkillInfo = {
+      name: 'tdd',
+      description: 'Test first',
+      filePath: '/skills/tdd/SKILL.md',
+      allPaths: ['/skills/tdd/SKILL.md'],
+      mode: DisableMode.ENABLED,
+      tokens: 10,
+      hasDuplicates: false,
+    };
+    const overlay = await mountOverlay(
+      buildParsed(activeToolsSection(), true),
+      [skill],
+      undefined,
+      () => noActiveToolsSection(),
+    );
+    overlay.handleInput('\u001B[B');
+    overlay.handleInput('\u001B[B');
+    overlay.handleInput('\r'); // open tools view on Tools row
+    overlay.handleInput('\r'); // disable read
+    overlay.handleInput('\u001B'); // back to sections
+    overlay.handleInput('\u001B[A'); // skills row
+    overlay.handleInput('\r'); // open skill-toggle view
+    overlay.handleInput('\r'); // cycle skill state
+    overlay.handleInput('\u001B'); // esc with pending change
+    overlay.handleInput('y'); // discard
+
+    const text = overlay.render(120).join('\n');
+    expect(text).toContain('Tools [2 total, 0 active]');
   });
 });
 

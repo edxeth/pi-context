@@ -72,7 +72,7 @@ describe('skill management session', () => {
         mode: DisableMode.ENABLED,
         totalTokens: originalTotal,
       },
-      { pendingCount: 1, mode: DisableMode.HIDDEN, totalTokens: baseTokens },
+      { pendingCount: 1, mode: DisableMode.MANUAL, totalTokens: baseTokens },
       { pendingCount: 1, mode: DisableMode.DISABLED, totalTokens: baseTokens },
       {
         pendingCount: 0,
@@ -107,13 +107,13 @@ describe('skill management session', () => {
     states.push(snapshot(session, 'browser-use', baseTokens));
 
     expect(states).toStrictEqual([
-      { pendingCount: 1, mode: DisableMode.HIDDEN, totalTokens: baseTokens },
+      { pendingCount: 1, mode: DisableMode.MANUAL, totalTokens: baseTokens },
       {
         pendingCount: 0,
         mode: DisableMode.ENABLED,
         totalTokens: originalTotal,
       },
-      { pendingCount: 0, mode: DisableMode.HIDDEN, totalTokens: baseTokens },
+      { pendingCount: 0, mode: DisableMode.MANUAL, totalTokens: baseTokens },
       { pendingCount: 1, mode: DisableMode.DISABLED, totalTokens: baseTokens },
     ]);
   });
@@ -133,10 +133,10 @@ describe('skill management session', () => {
     session.cycle('github');
     const changes = session.changes();
 
-    expect(changes).toStrictEqual(new Map([['github', DisableMode.HIDDEN]]));
+    expect(changes).toStrictEqual(new Map([['github', DisableMode.MANUAL]]));
 
     changes.set('github', DisableMode.DISABLED);
-    expect(session.effectiveMode('github')).toBe(DisableMode.HIDDEN);
+    expect(session.effectiveMode('github')).toBe(DisableMode.MANUAL);
   });
 
   it('counts the full skills section when toggles cross zero visible skills', () => {
@@ -147,27 +147,27 @@ describe('skill management session', () => {
       mode: DisableMode.ENABLED,
       tokens: 10,
     });
-    const hiddenSkill = skill({
-      name: 'hidden-skill',
-      description: 'Use hidden skill',
-      filePath: '/skills/hidden-skill/SKILL.md',
-      mode: DisableMode.HIDDEN,
+    const manualSkill = skill({
+      name: 'manual-skill',
+      description: 'Use manual skill',
+      filePath: '/skills/manual-skill/SKILL.md',
+      mode: DisableMode.MANUAL,
       tokens: 10,
     });
     const originalSectionTokens = estimateTokens(formatSkillsPromptSection([onlySkill]));
-    const hiddenSectionTokens = estimateTokens(
-      formatSkillsPromptSection([{ ...hiddenSkill, mode: DisableMode.ENABLED }]),
+    const manualSectionTokens = estimateTokens(
+      formatSkillsPromptSection([{ ...manualSkill, mode: DisableMode.ENABLED }]),
     );
 
     const removeLast = new SkillManagementSession([onlySkill]);
     removeLast.cycle('only-skill');
 
-    const addFirst = new SkillManagementSession([hiddenSkill]);
-    addFirst.cycle('hidden-skill');
-    addFirst.cycle('hidden-skill');
+    const addFirst = new SkillManagementSession([manualSkill]);
+    addFirst.cycle('manual-skill');
+    addFirst.cycle('manual-skill');
 
     expect(removeLast.tokenDelta).toBe(-originalSectionTokens);
-    expect(addFirst.tokenDelta).toBe(hiddenSectionTokens);
+    expect(addFirst.tokenDelta).toBe(manualSectionTokens);
   });
 
   it('reconciles discovered enabled skills against the active prompt skills', () => {
@@ -188,7 +188,7 @@ describe('skill management session', () => {
         name: 'tdd',
         description: 'Filesystem description',
         filePath: '/filesystem/tdd/SKILL.md',
-        mode: DisableMode.HIDDEN,
+        mode: DisableMode.MANUAL,
         tokens: 10,
       }),
     ];
@@ -207,7 +207,7 @@ describe('skill management session', () => {
     ).toStrictEqual([
       {
         name: 'extra',
-        mode: DisableMode.HIDDEN,
+        mode: DisableMode.MANUAL,
         description: 'extra description',
         filePath: '/skills/extra/SKILL.md',
         tokens: 50,
@@ -262,15 +262,15 @@ describe('skill management session', () => {
       filePath: '/skills/tdd/SKILL.md',
       mode: DisableMode.ENABLED,
     });
-    const hiddenSkill = skill({
-      name: 'hidden-helper',
+    const manualSkill = skill({
+      name: 'manual-helper',
       description: 'Loaded on demand',
-      filePath: '/skills/hidden-helper/SKILL.md',
-      mode: DisableMode.HIDDEN,
+      filePath: '/skills/manual-helper/SKILL.md',
+      mode: DisableMode.MANUAL,
     });
 
-    const section = buildSkillsBudgetSection([enabledSkill, hiddenSkill]);
-    const expectedContent = formatSkillsPromptSection([enabledSkill, hiddenSkill]);
+    const section = buildSkillsBudgetSection([enabledSkill, manualSkill]);
+    const expectedContent = formatSkillsPromptSection([enabledSkill, manualSkill]);
 
     expect(section).toMatchObject({
       label: 'Agent skills [2 total, 1 model-visible]',
@@ -329,7 +329,7 @@ describe('skill management session', () => {
     });
     const browserSkill = skill({
       name: 'browser-use',
-      mode: DisableMode.HIDDEN,
+      mode: DisableMode.MANUAL,
       tokens: 30,
     });
     const session = new SkillManagementSession([tddSkill, browserSkill]);
@@ -373,11 +373,11 @@ describe('skill management session', () => {
       filePath: '/skills/tdd/SKILL.md',
       mode: DisableMode.ENABLED,
     });
-    const hiddenSkill = skill({
-      name: 'hidden-helper',
+    const manualSkill = skill({
+      name: 'manual-helper',
       description: 'Loaded on demand',
-      filePath: '/skills/hidden-helper/SKILL.md',
-      mode: DisableMode.HIDDEN,
+      filePath: '/skills/manual-helper/SKILL.md',
+      mode: DisableMode.MANUAL,
     });
     const originalSkillsSection = buildSkillsBudgetSection([tddSkill]);
     const original: ParsedPrompt = {
@@ -389,10 +389,10 @@ describe('skill management session', () => {
       totalTokens: 5 + originalSkillsSection.tokens,
       skills: [],
     };
-    const session = new SkillManagementSession([tddSkill, hiddenSkill]);
+    const session = new SkillManagementSession([tddSkill, manualSkill]);
 
-    session.cycle('hidden-helper');
-    session.cycle('hidden-helper');
+    session.cycle('manual-helper');
+    session.cycle('manual-helper');
     const adjusted = applySkillManagementToParsed(original, session);
 
     expect(adjusted.totalTokens).toBe(session.adjustedTotalTokens(original.totalTokens));
@@ -405,7 +405,7 @@ describe('skill management session', () => {
       adjusted.sections
         .find((section) => isSkillsBudgetSectionLabel(section.label))
         ?.children?.map((child) => child.label),
-    ).toStrictEqual(['tdd', 'hidden-helper']);
+    ).toStrictEqual(['tdd', 'manual-helper']);
   });
 
   it('projects pending edits against totals that include the skills section', () => {

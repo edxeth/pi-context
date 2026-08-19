@@ -18,7 +18,8 @@ import { saveSkillToggleResult } from './saveSkillToggleResult.js';
 import { buildEstimatedSkillsBudgetSection } from './skill-management-session.js';
 import { SkillVisibilityStore, loadSettings } from './skill-visibility-store.js';
 import { loadAllSkills } from './skills.js';
-import type { SystemPromptOptions } from './types.js';
+import { ToolActivationStore } from './tool-activation-store.js';
+import type { PromptSection, SystemPromptOptions } from './types.js';
 import { isRecord } from './utils.js';
 
 /**
@@ -60,6 +61,61 @@ function getSystemPromptOptions(ctx: unknown): SystemPromptOptions | undefined {
 
 function isSystemPromptOptions(value: unknown): value is SystemPromptOptions {
   return isRecord(value) && typeof value.cwd === 'string';
+}
+
+/** Minimal Pi surface needed to re-apply persisted tool activation state. */
+interface ToolActivationPi {
+  getActiveTools(): string[];
+  getAllTools(): { name: string }[];
+  setActiveTools(toolNames: string[]): void;
+}
+
+/** True when Pi was launched with an explicit `--tools` list (CLI wins). */
+function launchedWithExplicitToolsFlag(argv: readonly string[]): boolean {
+  return argv.some((arg) => arg === '--tools' || arg.startsWith('--tools='));
+}
+
+/**
+ * Subtract persisted disabled tools from the active set at session start.
+ * Subtraction only: explicit `--tools` launches are left untouched, and
+ * persisted names that no longer resolve to registered tools are ignored
+ * silently.
+ */
+function applyPersistedToolState(pi: ToolActivationPi, settingsPath: string): void {
+  const disabled = ToolActivationStore.loadDisabledTools(settingsPath);
+  if (disabled.length === 0 || launchedWithExplicitToolsFlag(process.argv)) {
+    return;
+  }
+
+  const registeredNames = new Set(pi.getAllTools().map((tool) => tool.name));
+  const disabledRegistered = new Set(disabled.filter((name) => registeredNames.has(name)));
+  if (disabledRegistered.size === 0) {
+    return;
+  }
+
+  const activeTools = pi.getActiveTools();
+  const nextActiveTools = activeTools.filter((name) => !disabledRegistered.has(name));
+  if (nextActiveTools.length !== activeTools.length) {
+    pi.setActiveTools(nextActiveTools);
+  }
+}
+
+/**
+ * Re-assert Manual visibility on skills whose SKILL.md lost the frontmatter
+ * flag — for example after `skills update` reinstalls a directory. Desired
+ * state lives in settings.json, outside the reinstalled directory.
+ */
+function healPersistedManualSkills(settingsPath: string, agentDir: string): void {
+  try {
+    const manualNames = SkillVisibilityStore.loadManualSkills(settingsPath);
+    if (manualNames.length === 0) {
+      return;
+    }
+    const { byName } = loadAllSkills(loadSettings(settingsPath), undefined, agentDir);
+    SkillVisibilityStore.healManualSkills(manualNames, byName);
+  } catch {
+    // Healing is best-effort: startup must never fail on it.
+  }
 }
 
 function findMatchingPromptFile(
@@ -120,6 +176,13 @@ function attachPromptEditPaths(
 }
 
 const EXTENSION: ExtensionFactory = (pi) => {
+  pi.on('session_start', () => {
+    const agentDir = getAgentDir();
+    const settingsPath = path.join(agentDir, 'settings.json');
+    applyPersistedToolState(pi, settingsPath);
+    healPersistedManualSkills(settingsPath, agentDir);
+  });
+
   pi.registerCommand('token-burden', {
     description: 'Show token budget breakdown and manage skills',
     handler: async (args, ctx) => {
@@ -168,11 +231,26 @@ const EXTENSION: ExtensionFactory = (pi) => {
       const usage = ctx.getContextUsage();
       const contextWindow = usage?.contextWindow ?? ctx.model?.contextWindow;
 
+      const settingsPath = path.join(agentDir, 'settings.json');
+      const toolActivationStore = new ToolActivationStore(settingsPath);
+      const onToolToggle = (toolName: string, activeToolNames: string[]): PromptSection | null => {
+        pi.setActiveTools(activeToolNames);
+        if (activeToolNames.includes(toolName)) {
+          toolActivationStore.enable(toolName);
+        } else {
+          toolActivationStore.disable(toolName);
+        }
+        return buildToolDefinitionsSection(
+          allTools,
+          activeToolNames,
+          toolEnvelopeForModel(modelApi, modelProvider),
+        );
+      };
+
       if (!ctx.hasUI) {
         return;
       }
 
-      const settingsPath = path.join(agentDir, 'settings.json');
       const visibilityStore = new SkillVisibilityStore(settingsPath, agentDir);
       const settings = loadSettings(settingsPath);
       const { skills, byName } = loadAllSkills(settings, undefined, agentDir);
@@ -242,6 +320,7 @@ const EXTENSION: ExtensionFactory = (pi) => {
           return true;
         },
         onRunTrace,
+        onToolToggle,
       });
     },
   });

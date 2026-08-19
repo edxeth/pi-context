@@ -25,8 +25,8 @@ describe('skill save', () => {
   it('persists changes and summarizes saved skill visibility states', () => {
     const changes = new Map([
       ['tdd', DisableMode.ENABLED],
-      ['browser-use', DisableMode.HIDDEN],
-      ['github', DisableMode.HIDDEN],
+      ['browser-use', DisableMode.MANUAL],
+      ['github', DisableMode.MANUAL],
       ['legacy', DisableMode.DISABLED],
     ]);
     const persist = vi.fn();
@@ -36,7 +36,7 @@ describe('skill save', () => {
     expect(outcome).toStrictEqual({
       ok: true,
       saved: true,
-      summary: '1 enabled, 2 hidden, 1 disabled',
+      summary: '1 enabled, 2 manual, 1 disabled',
     });
     expect(persist).toHaveBeenCalledWith(changes);
   });
@@ -47,7 +47,7 @@ describe('skill save', () => {
     });
 
     const outcome = saveSkillToggleResult(
-      toggleResult(new Map([['tdd', DisableMode.HIDDEN]])),
+      toggleResult(new Map([['tdd', DisableMode.MANUAL]])),
       persist,
     );
 

@@ -172,7 +172,7 @@ describe('scanSkillDir()', () => {
       fs.mkdirSync(hidden);
       fs.writeFileSync(
         path.join(hidden, 'SKILL.md'),
-        '---\nname: hidden\ndescription: Hidden\n---\n',
+        '---\nname: hidden\ndescription: Manual-only\n---\n',
       );
 
       const nm = path.join(tmpDir, 'node_modules', 'pkg');
@@ -487,20 +487,20 @@ describe('loadAllSkills()', () => {
     }
   });
 
-  it('should mark skills as hidden when frontmatter has disable-model-invocation', () => {
+  it('should mark skills as manual when frontmatter has disable-model-invocation', () => {
     const { tmpDir, userSkillsDir } = makeTmpDir();
     try {
-      const skillDir = path.join(userSkillsDir, 'hidden-skill');
+      const skillDir = path.join(userSkillsDir, 'manual-skill');
       fs.mkdirSync(skillDir);
       fs.writeFileSync(
         path.join(skillDir, 'SKILL.md'),
-        '---\nname: hidden-skill\ndescription: Hidden\ndisable-model-invocation: true\n---\n',
+        '---\nname: manual-skill\ndescription: Manual-only\ndisable-model-invocation: true\n---\n',
       );
 
       const { byName } = loadAllSkills({}, [userSkillsDir]);
-      const skill = byName.get('hidden-skill');
+      const skill = byName.get('manual-skill');
 
-      expect(skill?.mode).toBe(DisableMode.HIDDEN);
+      expect(skill?.mode).toBe(DisableMode.MANUAL);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -706,14 +706,14 @@ describe('property-based', () => {
 
   it('should satisfy involution: toggling state three times returns to original', () => {
     const cycleMap: Record<DisableMode, DisableMode> = {
-      [DisableMode.ENABLED]: DisableMode.HIDDEN,
-      [DisableMode.HIDDEN]: DisableMode.DISABLED,
+      [DisableMode.ENABLED]: DisableMode.MANUAL,
+      [DisableMode.MANUAL]: DisableMode.DISABLED,
       [DisableMode.DISABLED]: DisableMode.ENABLED,
     };
 
     fc.assert(
       fc.property(
-        fc.constantFrom(DisableMode.ENABLED, DisableMode.HIDDEN, DisableMode.DISABLED),
+        fc.constantFrom(DisableMode.ENABLED, DisableMode.MANUAL, DisableMode.DISABLED),
         (startMode) => {
           const after3 = cycleMap[cycleMap[cycleMap[startMode]]];
           expect(after3).toBe(startMode);

@@ -3,7 +3,7 @@
  *
  * Persists Skill Visibility State to two durable locations:
  *   1. settings.json — `-path` entries for Disabled skills
- *   2. SKILL.md frontmatter — `disable-model-invocation: true` for Hidden skills
+ *   2. SKILL.md frontmatter — `disable-model-invocation: true` for Manual skills
  */
 
 import * as fs from 'node:fs';
@@ -13,6 +13,9 @@ import * as path from 'node:path';
 import { DisableMode } from './enums.js';
 import type { Settings, SkillInfo } from './types.js';
 import { isRecord } from './utils.js';
+
+/** settings.json key holding Manual skill names as update-proof desired state. */
+const MANUAL_SKILLS_KEY = 'tokenBurdenManualSkills';
 
 // ---------------------------------------------------------------------------
 // Settings file I/O
@@ -208,6 +211,18 @@ function applyChanges(
   const settings = loadSettings(settingsPath);
   const existingSkills = settings.skills ?? [];
   const newSkills: string[] = [];
+  const existingManualNames = new Set(readManualNames(settings));
+  for (const [skillName, newMode] of changes) {
+    const skill = skillsByName.get(skillName);
+    if (!skill) {
+      continue;
+    }
+    if (newMode === DisableMode.MANUAL) {
+      existingManualNames.add(skillName);
+    } else {
+      existingManualNames.delete(skillName);
+    }
+  }
 
   // Collect paths to disable / undisable.
   const pathsToDisable = new Set<string>();
@@ -231,7 +246,7 @@ function applyChanges(
       pathsToUndisable.add(normalizeChangePath(fp));
     }
 
-    if (newMode === DisableMode.HIDDEN) {
+    if (newMode === DisableMode.MANUAL) {
       frontmatterUpdates.set(skill.filePath, true);
     }
 
@@ -240,7 +255,7 @@ function applyChanges(
     }
   }
 
-  // Filter existing entries — remove disable entries for skills being re-enabled/unhidden.
+  // Filter existing entries — remove disable entries for skills being re-enabled or set back to manual.
   for (const entry of existingSkills) {
     if (typeof entry !== 'string') {
       continue;
@@ -306,6 +321,7 @@ function applyChanges(
 
   // Persist settings; roll back frontmatter if this write fails.
   settings.skills = newSkills;
+  settings[MANUAL_SKILLS_KEY] = [...existingManualNames];
   try {
     saveSettings(settings, settingsPath);
   } catch (error) {
@@ -315,6 +331,15 @@ function applyChanges(
       cause: error,
     });
   }
+}
+
+/** Read string names from the Manual desired-state list, ignoring malformed entries. */
+function readManualNames(settings: Settings): string[] {
+  const value: unknown = settings[MANUAL_SKILLS_KEY];
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  return value.filter((entry): entry is string => typeof entry === 'string');
 }
 
 /** Persist Skill Visibility State changes across settings and skill files. */
@@ -329,5 +354,39 @@ export class SkillVisibilityStore {
 
   applyChanges(changes: Map<string, DisableMode>, skillsByName: Map<string, SkillInfo>): void {
     applyChanges(changes, skillsByName, this.settingsPath, this.agentDir);
+  }
+
+  /** Read the persisted Manual desired-state list for this settings file. */
+  static loadManualSkills(settingsPath: string): string[] {
+    return readManualNames(loadSettings(settingsPath));
+  }
+
+  /**
+   * Re-assert `disable-model-invocation: true` on Manual skills whose file
+   * lost the flag (for example after `skills update` reinstalls the directory).
+   * Returns the number of files healed; unknown names are skipped silently.
+   */
+  static healManualSkills(manualNames: string[], skillsByName: Map<string, SkillInfo>): number {
+    let healed = 0;
+    for (const name of manualNames) {
+      const skill = skillsByName.get(name);
+      if (!skill?.filePath) {
+        continue;
+      }
+      try {
+        const content = fs.readFileSync(skill.filePath, 'utf8');
+        if (content.includes('disable-model-invocation: true')) {
+          continue;
+        }
+        fs.writeFileSync(
+          skill.filePath,
+          setFrontmatterField(content, 'disable-model-invocation', 'true'),
+        );
+        healed += 1;
+      } catch {
+        // Unreadable or missing file: nothing to heal.
+      }
+    }
+    return healed;
   }
 }

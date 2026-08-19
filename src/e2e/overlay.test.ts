@@ -1,4 +1,6 @@
 import { execSync } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 import { createIsolatedAgentDir, removeIsolatedAgentDir } from './agent-dir.js';
 import { TmuxHarness } from './tmux-harness.js';
@@ -171,6 +173,133 @@ describe('overlay — tools view with inactive tools', () => {
     const expanded = harness.waitFor('bash', 5000).join('\n');
     expect(expanded).toContain('bash');
     expect(expanded).toContain('if enabled');
+  });
+
+  it('should disable the selected active tool for the session', () => {
+    harness.waitFor(/Active \(1\)/, 5000);
+
+    // Enter on the first active tool row (read) disables it
+    harness.sendKeys('Enter');
+
+    const disabled = harness.waitFor(/Active \(0\)/, 5000).join('\n');
+    expect(disabled).toContain('Inactive (7,');
+    expect(disabled).not.toMatch(/[·▸]\s+read\s+\d+ tok/);
+  });
+
+  it('should keep the disabled tool deactivated when the overlay is reopened', () => {
+    harness.waitFor(/Active \(1\)/, 5000);
+    harness.sendKeys('Enter');
+    harness.waitFor(/Active \(0\)/, 5000);
+
+    // Close the overlay fully and reopen: the Tools row must reflect the new active set
+    harness.sendKeys('Escape');
+    harness.waitFor('esc close', 5000); // back to sections view
+    harness.sendKeys('Escape');
+    sleepMs(500);
+    harness.sendKeys('/token-burden', 'Enter');
+    harness.waitFor('Token Burden', 10_000);
+
+    for (let i = 0; i < 8; i++) {
+      const lines = harness.capture();
+      const cursorLine = lines.find((l) => l.includes('▸'));
+      if (cursorLine?.includes('Tools [')) {
+        break;
+      }
+      harness.sendKeys('Down');
+    }
+
+    const sections = harness.capture().join('\n');
+    expect(sections).toMatch(/Tools \[\d+ total, 0 active\]/);
+  });
+});
+
+describe('overlay — persisted tool activation', () => {
+  const defaultPiFlags = ['--no-session', '--no-memory', '--provider', 'zai', '--model', 'glm-4.7'];
+
+  function openOverlayAndNavigateToToolsRow(target: TmuxHarness): void {
+    target.sendKeys('/token-burden', 'Enter');
+    target.waitFor('Token Burden', 10_000);
+    for (let i = 0; i < 8; i++) {
+      const lines = target.capture();
+      const cursorLine = lines.find((l) => l.includes('▸'));
+      if (cursorLine?.includes('Tools [')) {
+        break;
+      }
+      target.sendKeys('Down');
+    }
+  }
+
+  it('keeps a tool disabled across pi restarts', () => {
+    const agentDir = createIsolatedAgentDir();
+    const first = new TmuxHarness({
+      sessionName: 'e2e-tools-persist-1',
+      agentDir,
+      piFlags: defaultPiFlags,
+    });
+    try {
+      first.start();
+      first.waitForReady(120_000);
+      openOverlayAndNavigateToToolsRow(first);
+      first.sendKeys('Enter');
+      const activeLine = first.waitFor(/Active \(\d+\)/, 5000).join('\n');
+      const initialActiveCount = Number((activeLine.match(/Active \((\d+)\)/) ?? [])[1] ?? '0');
+      expect(initialActiveCount).toBeGreaterThan(0);
+
+      // Disable the first active tool.
+      first.sendKeys('Enter');
+      first.waitFor(new RegExp(`Active \\(${String(initialActiveCount - 1)}\\)`), 5000);
+      first.stop();
+
+      // A fresh pi process over the same agent dir must re-apply the denylist.
+      const second = new TmuxHarness({
+        sessionName: 'e2e-tools-persist-2',
+        agentDir,
+        piFlags: defaultPiFlags,
+      });
+      try {
+        second.start();
+        second.waitForReady(120_000);
+        openOverlayAndNavigateToToolsRow(second);
+        const sections = second.capture().join('\n');
+        expect(sections).toMatch(
+          new RegExp(`Tools \\[\\d+ total, ${String(initialActiveCount - 1)} active\\]`),
+        );
+      } finally {
+        second.stop();
+      }
+    } finally {
+      first.stop();
+      removeIsolatedAgentDir(agentDir);
+    }
+  });
+
+  it('keeps an explicit --tools launch in control of the active set', () => {
+    const agentDir = createIsolatedAgentDir();
+    writeFileSync(
+      join(agentDir, 'settings.json'),
+      JSON.stringify({ tokenBurdenDisabledTools: ['read'] }),
+    );
+
+    const harness = new TmuxHarness({
+      sessionName: 'e2e-tools-cli-wins',
+      agentDir,
+      piFlags: [...defaultPiFlags, '--tools', 'read'],
+    });
+    try {
+      harness.start();
+      harness.waitForReady(120_000);
+      openOverlayAndNavigateToToolsRow(harness);
+
+      const sections = harness.capture().join('\n');
+      // read stays active: the explicit flag wins over the persisted denylist.
+      expect(sections).toMatch(/Tools \[\d+ total, 1 active\]/);
+      expect(JSON.parse(readFileSync(join(agentDir, 'settings.json'), 'utf8'))).toMatchObject({
+        tokenBurdenDisabledTools: ['read'],
+      });
+    } finally {
+      harness.stop();
+      removeIsolatedAgentDir(agentDir);
+    }
   });
 });
 

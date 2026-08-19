@@ -1,7 +1,7 @@
 /** User-visible persistence states for an installed skill. */
 export enum DisableMode {
   ENABLED = 'enabled',
-  HIDDEN = 'hidden',
+  MANUAL = 'manual',
   DISABLED = 'disabled',
 }
 

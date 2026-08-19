@@ -29,12 +29,16 @@ A pending editing session for skill visibility states before changes are saved t
 _Avoid_: skill toggle state, skill UI state
 
 **Skill Visibility State**:
-The user-visible state of a skill: Enabled, Hidden, or Disabled.
+The user-visible state of a skill: Enabled, Manual, or Disabled. Manual maps to Pi's native `disable-model-invocation: true` frontmatter (the model cannot see or call the skill; the user can via `/skill:name`); Disabled maps to Pi's native `-path` denylist entry in settings.
 _Avoid_: disable mode, toggle value
 
 **Skill Visibility Store**:
 The durable persistence module for Skill Visibility State in pi settings and skill frontmatter.
 _Avoid_: skill persistence, toggle storage
+
+**Manual Desired State**:
+The update-proof record of Manual skill names in settings (`tokenBurdenManualSkills`), healed back into SKILL.md frontmatter at session start after skill managers reinstall directories.
+_Avoid_: manual cache, frontmatter backup
 
 **Source Trace**:
 An attribution report for the exact Tool Prompt Text spans. It connects visible `Available tools` and `Guidelines` text to Pi Core, SDK/custom, extension, shared, or unattributed evidence.
@@ -63,5 +67,5 @@ _Avoid_: trace UI state, attribution helper
 
 ## Flagged ambiguities
 
-- "disabled" can mean either unavailable to pi or hidden from model invocation. Resolved: use **Skill Visibility State** values: Enabled, Hidden, Disabled.
+- "disabled" can mean either unavailable to pi or blocked from model invocation. Resolved: use **Skill Visibility State** values: Enabled, Manual, Disabled. Avoid "hidden": Pi's own flag name (`disable-model-invocation`) also contains "disable", so a third near-synonym only obscures who retains access (Manual = user-only, Disabled = no one).
 - "Base prompt" can mean pi core, a parser span, or all literal prompt text. Resolved for new product language: use **Combined System Prompt** for the literal prompt surface and source-attributed child rows for contributors.

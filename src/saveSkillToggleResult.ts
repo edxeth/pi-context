@@ -6,15 +6,15 @@ type PersistSkillChanges = (changes: Map<string, DisableMode>) => void;
 function summarizeSkillChanges(changes: Map<string, DisableMode>): string {
   const counts = {
     enabled: 0,
-    hidden: 0,
+    manual: 0,
     disabled: 0,
   };
 
   for (const mode of changes.values()) {
     if (mode === DisableMode.ENABLED) {
       counts.enabled += 1;
-    } else if (mode === DisableMode.HIDDEN) {
-      counts.hidden += 1;
+    } else if (mode === DisableMode.MANUAL) {
+      counts.manual += 1;
     } else {
       counts.disabled += 1;
     }
@@ -24,8 +24,8 @@ function summarizeSkillChanges(changes: Map<string, DisableMode>): string {
   if (counts.enabled > 0) {
     parts.push(`${counts.enabled} enabled`);
   }
-  if (counts.hidden > 0) {
-    parts.push(`${counts.hidden} hidden`);
+  if (counts.manual > 0) {
+    parts.push(`${counts.manual} manual`);
   }
   if (counts.disabled > 0) {
     parts.push(`${counts.disabled} disabled`);

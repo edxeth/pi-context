@@ -19,6 +19,10 @@ interface TmuxHarnessOptions {
   env?: Record<string, string>;
   /** Override the agent dir (sets PI_CODING_AGENT_DIR). */
   agentDir?: string;
+  /** Separate HOME (sets HOME without folding it into the agent dir). */
+  homeDir?: string;
+  /** pi binary to launch. Default: `pi` from PATH (the bundled dev copy). */
+  piBin?: string;
   /** Extra pi CLI flags. Defaults to the configured zai/glm-4.7 test model. */
   piFlags?: string[];
 }
@@ -52,11 +56,13 @@ export class TmuxHarness {
   private readonly height: number;
   private readonly env: Record<string, string>;
   private readonly piFlags: string[];
+  private readonly piBin: string;
 
   constructor(opts: TmuxHarnessOptions) {
     this.sessionName = opts.sessionName;
     this.width = opts.width ?? 120;
     this.height = opts.height ?? 40;
+    this.piBin = opts.piBin ?? 'pi';
     this.piFlags = opts.piFlags ?? [
       '--no-session',
       '--no-memory',
@@ -70,6 +76,9 @@ export class TmuxHarness {
       this.env.PI_CODING_AGENT_DIR = opts.agentDir;
       this.env.HOME = opts.agentDir;
     }
+    if (opts.homeDir) {
+      this.env.HOME = opts.homeDir;
+    }
   }
 
   /** Start pi in a detached tmux session. */
@@ -82,7 +91,7 @@ export class TmuxHarness {
       .join(' ');
 
     const flags = this.piFlags.join(' ');
-    const cmd = `${envPrefix ? `${envPrefix} ` : ''}pi -e ./src/index.ts ${flags} 2>&1`;
+    const cmd = `${envPrefix ? `${envPrefix} ` : ''}${this.piBin} -e ./src/index.ts ${flags} 2>&1`;
 
     execSync(
       `tmux new-session -d -s ${this.sessionName} -x ${this.width} -y ${this.height} '${cmd}'`,
@@ -110,8 +119,29 @@ export class TmuxHarness {
   }
 
   /** Wait until Pi has rendered its initial interactive screen. */
-  waitForReady(timeoutMs = 15_000): string[] {
-    return this.waitFor(/src\/index\.ts/, timeoutMs);
+  waitForReady(timeoutMs = 15_000, readyPattern: RegExp = /src\/index\.ts/): string[] {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const lines = this.capture();
+      const pane = lines.join('\n');
+      // Current pi gates first launch on a project-trust dialog; answer
+      // "Trust (this session only)" so startup can proceed.
+      if (/Trust project folder\?/.test(pane)) {
+        execSync(`tmux send-keys -t ${this.sessionName} Down Down`);
+        sleepMs(300);
+        execSync(`tmux send-keys -t ${this.sessionName} Enter`);
+        sleepMs(500);
+        continue;
+      }
+      if (lines.some((line) => readyPattern.test(line))) {
+        return lines;
+      }
+      sleepMs(300);
+    }
+    const finalCapture = this.capture();
+    throw new Error(
+      `Timed out waiting for ${readyPattern} after ${timeoutMs}ms.\nScreen:\n${finalCapture.join('\n')}`,
+    );
   }
 
   /** Send keys to the tmux session. Inserts a brief delay after sending. */

@@ -72,10 +72,10 @@ and `/` to fuzzy-search items.
 | `/`       | Sections/skills   | Fuzzy search                                   |
 | `e`       | Sections          | Open the selected section in `$EDITOR`         |
 | `e`       | Context drilldown | Open the context file in `$EDITOR`             |
-| `Enter`   | Tools view        | Expand/collapse the Inactive group             |
+| `Enter`   | Tools view        | Enable/disable tool; expand/collapse Inactive  |
 | `e`       | Tools view        | Open tool JSON definition in `$EDITOR`         |
 | `t`       | Sections          | Trace System prompt sources (attribution view) |
-| `Enter`   | Skill-toggle      | Cycle skill state (on → hidden → disabled)     |
+| `Enter`   | Skill-toggle      | Cycle skill state (on → manual → disabled)     |
 | `Ctrl+S`  | Skill-toggle      | Save pending skill changes                     |
 | `Enter`   | Trace view        | Drill into bucket (line-level evidence)        |
 | `r`       | Trace view        | Refresh trace                                  |
@@ -101,10 +101,17 @@ Tool definitions are the function schemas sent to the LLM alongside the system p
 `/token-burden` compares Pi's full registered tool catalog with the current active tool set:
 
 - The top-level Tools row counts only active tool schemas and shows total/active inventory, for example `Tools [11 total, 4 active]`.
-- Selecting the Tools row opens a dedicated read-only Tools view.
+- Selecting the Tools row opens a dedicated Tools view.
 - `Active` is expanded by default. Active rows show plain token costs such as `182 tok`, sorted by token cost descending.
 - `Inactive` is collapsed by default. Inactive tools remain visible as counterfactual costs such as `+182 tok if enabled`, but they do not affect the stacked bar, section totals, or percentages.
 - Press `e` on any tool row to see its full JSON definition in your editor.
+- Press `Enter` (or `Space`) on a tool row to enable or disable it. Changes
+  apply immediately via Pi's active-tool set and persist across sessions in
+  `settings.json` (`tokenBurdenDisabledTools`) wherever this extension is
+  loaded. Launching Pi with an explicit `--tools` list ignores the persisted
+  state for that session, and persisted tools that no longer exist are
+  ignored. `Enter` on the `Inactive` header still expands or collapses the
+  group.
 
 Tool-related guideline text remains accounted under **System prompt**. The **Tools** section is limited to schema payload.
 
@@ -141,6 +148,24 @@ pnpm run check    # lint, typecheck, format, dead code, duplicates, tests
 ```
 
 Test locally: `pi -e ./src/index.ts`, then type `/token-burden`.
+
+The e2e suite runs against the bundled pi dev-dependency by default. When your
+installed current pi is available (default lookup `~/.bun/bin/pi`, override
+with `PI_E2E_CURRENT_BIN`), `src/e2e/current-pi.test.ts` additionally exercises
+the overlay against it — tool and skill denylists must be honored by the pi you
+actually launch. Those tests skip automatically when the binary is absent.
+
+### Update-proof Manual skills
+
+The Manual state edits the skill's own `SKILL.md`, which makes it vulnerable to
+skill managers that reinstall skill directories (for example Vercel's `skills`
+CLI wipes the directory on every update). To keep Manual durable, the extension
+also records manual skill names in `settings.json` under
+`tokenBurdenManualSkills` and re-asserts `disable-model-invocation: true` at
+every session start (`/reload` included). The settings list is desired state:
+remove Manual through the overlay, not by hand-editing the frontmatter, or the
+flag returns on the next start. Skills renamed by an update need Manual set
+once more.
 
 ## Contributing
 

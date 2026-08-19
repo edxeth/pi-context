@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -42,7 +42,13 @@ interface SkillsModule {
 }
 
 interface ReportViewModule {
-  showReport(parsed: ParsedPrompt, ...args: unknown[]): Promise<void>;
+  showReport(
+    parsed: ParsedPrompt,
+    ctx: unknown,
+    options?: {
+      onToolToggle?: (toolName: string, activeToolNames: string[]) => PromptSection | null;
+    },
+  ): Promise<void>;
 }
 
 function requireHandler(handler: CommandHandler | null): CommandHandler {
@@ -51,6 +57,73 @@ function requireHandler(handler: CommandHandler | null): CommandHandler {
   }
 
   return handler;
+}
+
+type CapturedHandler = (event: unknown) => Promise<void> | void;
+
+interface SessionStartExtensionMount {
+  pi: {
+    registerCommand: ReturnType<typeof vi.fn>;
+    on: ReturnType<typeof vi.fn>;
+    getAllTools: ReturnType<typeof vi.fn>;
+    getActiveTools: ReturnType<typeof vi.fn>;
+    setActiveTools: ReturnType<typeof vi.fn>;
+  };
+  handlerFor: (event: string) => (event?: unknown) => Promise<void>;
+}
+
+const pendingCleanups: Array<() => void> = [];
+
+async function mountExtensionWithPersistedTools(
+  disabledTools: string[],
+  options: { argv: string[]; allTools: string[]; activeTools: string[] },
+): Promise<SessionStartExtensionMount> {
+  const root = mkdtempSync(join(tmpdir(), 'pi-token-burden-session-start-'));
+  writeFileSync(
+    join(root, 'settings.json'),
+    JSON.stringify({ tokenBurdenDisabledTools: disabledTools }),
+  );
+
+  const savedAgentDir = process.env.PI_CODING_AGENT_DIR;
+  const savedArgv = process.argv;
+  process.env.PI_CODING_AGENT_DIR = root;
+  process.argv = [...options.argv];
+
+  const handlers = new Map<string, CapturedHandler>();
+  const pi = {
+    registerCommand: vi.fn(),
+    on: vi.fn((event: string, handler: CapturedHandler) => {
+      handlers.set(event, handler);
+    }),
+    getAllTools: vi.fn(() =>
+      options.allTools.map((name) => ({
+        name,
+        description: `${name} tool`,
+        parameters: {},
+      })),
+    ),
+    getActiveTools: vi.fn(() => [...options.activeTools]),
+    setActiveTools: vi.fn(),
+  };
+
+  const { default: extension } = await import('./index.js');
+  await extension(fromPartial(pi));
+
+  pendingCleanups.push(() => {
+    process.env.PI_CODING_AGENT_DIR = savedAgentDir;
+    process.argv = savedArgv;
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const handlerFor = (event: string): ((event?: unknown) => Promise<void>) => {
+    const handler = handlers.get(event);
+    if (!handler) {
+      throw new Error(`no handler registered for ${event}`);
+    }
+    return (arg?: unknown) => Promise.resolve(handler(arg ?? { type: event, reason: 'startup' }));
+  };
+
+  return { pi, handlerFor };
 }
 
 const PARSE_SYSTEM_PROMPT_MOCK = vi.fn<ParserModule['parseSystemPrompt']>();
@@ -81,9 +154,134 @@ vi.mock<SkillsModule>(import('./skills.js'), async (importOriginal) => ({
 }));
 
 describe('extension', () => {
+  afterEach(() => {
+    for (const cleanup of pendingCleanups.splice(0)) {
+      cleanup();
+    }
+  });
+
   it('exports a default function', async () => {
     const mod = await import('./index.js');
     expectTypeOf(mod.default).toBeFunction();
+  });
+
+  it('applies persisted disabled tools at session start', async () => {
+    const { pi, handlerFor } = await mountExtensionWithPersistedTools(['bash'], {
+      argv: ['node', 'pi'],
+      allTools: ['read', 'bash'],
+      activeTools: ['read', 'bash'],
+    });
+
+    await handlerFor('session_start')();
+
+    expect(pi.setActiveTools).toHaveBeenCalledWith(['read']);
+  });
+
+  it('does not apply persisted tools when launched with an explicit --tools flag', async () => {
+    const { pi, handlerFor } = await mountExtensionWithPersistedTools(['bash'], {
+      argv: ['node', 'pi', '--tools', 'bash'],
+      allTools: ['read', 'bash'],
+      activeTools: ['bash'],
+    });
+
+    await handlerFor('session_start')();
+
+    expect(pi.setActiveTools).not.toHaveBeenCalled();
+  });
+
+  it('ignores persisted tools that no longer exist', async () => {
+    const { pi, handlerFor } = await mountExtensionWithPersistedTools(['gone', 'bash'], {
+      argv: ['node', 'pi'],
+      allTools: ['read', 'bash'],
+      activeTools: ['read', 'bash'],
+    });
+
+    await handlerFor('session_start')();
+
+    expect(pi.setActiveTools).toHaveBeenCalledWith(['read']);
+  });
+
+  it('leaves the active set untouched when nothing is persisted', async () => {
+    const { pi, handlerFor } = await mountExtensionWithPersistedTools([], {
+      argv: ['node', 'pi'],
+      allTools: ['read', 'bash'],
+      activeTools: ['read', 'bash'],
+    });
+
+    await handlerFor('session_start')();
+
+    expect(pi.setActiveTools).not.toHaveBeenCalled();
+  });
+
+  it('persists overlay tool toggles through the report callback', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'pi-token-burden-toggle-persist-'));
+    const settingsPath = join(root, 'settings.json');
+    const savedAgentDir = process.env.PI_CODING_AGENT_DIR;
+    process.env.PI_CODING_AGENT_DIR = root;
+
+    try {
+      PARSE_SYSTEM_PROMPT_MOCK.mockReturnValue({
+        sections: [],
+        totalChars: 0,
+        totalTokens: 0,
+        skills: [],
+      });
+      BUILD_TOOL_DEFINITIONS_SECTION_MOCK.mockReturnValue({
+        label: 'Tools [2 total, 1 active]',
+        chars: 10,
+        tokens: 2,
+      });
+      SHOW_REPORT_MOCK.mockResolvedValue(undefined);
+
+      const setActiveTools = vi.fn();
+      let registeredCommand: { handler: CommandHandler } | undefined;
+      const pi = {
+        on: vi.fn(),
+        registerCommand: vi.fn((_name: string, command: { handler: CommandHandler }) => {
+          registeredCommand = command;
+        }),
+        getAllTools: vi.fn(() => [
+          { name: 'read', description: 'Read files', parameters: {} },
+          { name: 'bash', description: 'Run commands', parameters: {} },
+        ]),
+        getActiveTools: vi.fn(() => ['read', 'bash']),
+        setActiveTools,
+      };
+
+      const { default: extension } = await import('./index.js');
+      await extension(fromPartial(pi));
+
+      expect(registeredCommand).toBeDefined();
+      await registeredCommand?.handler(
+        [],
+        fromPartial({
+          getSystemPrompt: () => 'prompt',
+          getSystemPromptOptions: () => ({ cwd: '/repo', skills: [] }),
+          getContextUsage: () => null,
+          hasUI: true,
+        }),
+      );
+
+      const onToolToggle = SHOW_REPORT_MOCK.mock.calls.at(-1)?.[2]?.onToolToggle;
+      expect(onToolToggle).toBeTypeOf('function');
+
+      // Disabling bash removes it from the active set and persists the denylist entry.
+      onToolToggle?.('bash', ['read']);
+      expect(setActiveTools).toHaveBeenCalledWith(['read']);
+      expect(JSON.parse(readFileSync(settingsPath, 'utf8'))).toMatchObject({
+        tokenBurdenDisabledTools: ['bash'],
+      });
+
+      // Re-enabling bash removes the denylist entry.
+      onToolToggle?.('bash', ['read', 'bash']);
+      expect(setActiveTools).toHaveBeenCalledWith(['read', 'bash']);
+      expect(JSON.parse(readFileSync(settingsPath, 'utf8'))).toMatchObject({
+        tokenBurdenDisabledTools: [],
+      });
+    } finally {
+      process.env.PI_CODING_AGENT_DIR = savedAgentDir;
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it('passes active tool names when building the tools section', async () => {
@@ -103,6 +301,7 @@ describe('extension', () => {
 
     let handler: CommandHandler | null = null;
     const pi = {
+      on: vi.fn(),
       registerCommand: vi.fn(
         (name: string, { handler: registeredHandler }: { handler: CommandHandler }) => {
           handler = registeredHandler;
@@ -158,6 +357,7 @@ describe('extension', () => {
 
     let handler: CommandHandler | null = null;
     const pi = {
+      on: vi.fn(),
       registerCommand: vi.fn(
         (name: string, { handler: registeredHandler }: { handler: CommandHandler }) => {
           handler = registeredHandler;
@@ -234,6 +434,7 @@ describe('extension', () => {
 
     let handler: CommandHandler | null = null;
     const pi = {
+      on: vi.fn(),
       registerCommand: vi.fn(
         (name: string, { handler: registeredHandler }: { handler: CommandHandler }) => {
           handler = registeredHandler;
@@ -309,6 +510,7 @@ describe('extension', () => {
 
       let handler: CommandHandler | null = null;
       const pi = {
+        on: vi.fn(),
         registerCommand: vi.fn(
           (name: string, { handler: registeredHandler }: { handler: CommandHandler }) => {
             handler = registeredHandler;
@@ -336,6 +538,47 @@ describe('extension', () => {
       const reportParsed: ParsedPrompt | undefined = reportCall?.[0];
       expect(reportParsed?.sections[0]?.editPath).toBe(systemPath);
       expect(reportParsed?.sections[1]?.editPath).toBe(appendPath);
+    } finally {
+      process.env.PI_CODING_AGENT_DIR = savedAgentDir;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('heals clobbered manual skills at session start', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'pi-token-burden-heal-'));
+    const skillDir = join(root, 'skills', 'my-skill');
+    mkdirSync(skillDir, { recursive: true });
+    const skillPath = join(skillDir, 'SKILL.md');
+    // Registry reinstalled the skill: flag gone, content fresh.
+    writeFileSync(skillPath, '---\nname: my-skill\ndescription: fresh\n---\n\nNew body.\n');
+    writeFileSync(
+      join(root, 'settings.json'),
+      JSON.stringify({ tokenBurdenManualSkills: ['my-skill'] }),
+    );
+
+    const savedAgentDir = process.env.PI_CODING_AGENT_DIR;
+    process.env.PI_CODING_AGENT_DIR = root;
+
+    const handlers = new Map<string, (event?: unknown) => Promise<void> | void>();
+    const pi = {
+      registerCommand: vi.fn(),
+      on: vi.fn((event: string, handler: (event?: unknown) => Promise<void> | void) => {
+        handlers.set(event, handler);
+      }),
+      getAllTools: vi.fn(() => []),
+      getActiveTools: vi.fn(() => []),
+      setActiveTools: vi.fn(),
+    };
+
+    try {
+      const { default: extension } = await import('./index.js');
+      await extension(fromPartial(pi));
+
+      await handlers.get('session_start')?.({ type: 'session_start', reason: 'startup' });
+
+      const content = readFileSync(skillPath, 'utf8');
+      expect(content).toContain('disable-model-invocation: true');
+      expect(content).toContain('New body.');
     } finally {
       process.env.PI_CODING_AGENT_DIR = savedAgentDir;
       rmSync(root, { recursive: true, force: true });
