@@ -8,7 +8,8 @@
  *      `<project_instructions path="...">`)
  *   4. Skills preamble + available-skills block
  *   5. Date/time + cwd metadata footer
- *   6. Runtime-appended trailing text (absorbed into the System prompt row)
+ *   6. Runtime-appended trailing text (injected skill catalogs carved into
+ *      the Agent skills section; the rest absorbed into the System prompt row)
  */
 
 import { encode } from 'gpt-tokenizer/encoding/o200k_base';
@@ -19,6 +20,7 @@ import type {
   PromptSection,
   SkillEntry,
   SystemPromptOptions,
+  SystemPromptSkill,
   ToolEntry,
 } from './types.js';
 import { getRequiredItem, isRecord } from './utils.js';
@@ -48,6 +50,22 @@ interface ContextFileSpan {
 interface ParsedSkillEntry extends SkillEntry {
   start: number;
   end: number;
+}
+
+/** One model-visible entry inside an injected skill catalog block. */
+interface InjectedSkillEntry {
+  skill: SystemPromptSkill;
+  /** Span of the whole entry, relative to the rewrite region. */
+  start: number;
+  end: number;
+}
+
+/** One skill catalog block injected into the post-footer rewrite region. */
+interface InjectedSkillCatalog {
+  /** Span of the whole block, relative to the rewrite region. */
+  start: number;
+  end: number;
+  entries: InjectedSkillEntry[];
 }
 
 // ---------------------------------------------------------------------------
@@ -161,6 +179,207 @@ function findMetadataFooter(prompt: string): { start: number; end: number } | nu
   // Keep the historical leading "\n" that `lastIndexOf('\nCurrent ...')` gave.
   const start = first > 0 ? firstSpan.start - 1 : firstSpan.start;
   return { start, end: lastSpan.end };
+}
+
+/** Characters that extend a file path when adjacent to it. */
+const PATH_BOUNDARY_PATTERN = /[\w./-]/;
+
+/** Lines that open a catalog entry: markdown list items or XML skill tags. */
+const ENTRY_MARKER_PATTERN = /^\s*(?:[-*]\s|\d+[.)]\s|<skill[\s>])/;
+
+/** Structural lines that end an entry or a region: headings, closing tags. */
+const STRUCTURAL_BOUNDARY_PATTERN = /^\s*(?:#|<\/)/;
+
+/** True when a line can continue a catalog entry started on an earlier line. */
+function isEntryContinuationLine(line: string): boolean {
+  return (
+    line.trim().length > 0 &&
+    !ENTRY_MARKER_PATTERN.test(line) &&
+    !STRUCTURAL_BOUNDARY_PATTERN.test(line)
+  );
+}
+
+/**
+ * Find the skill whose file path occurs in a line as a bounded path segment,
+ * preferring the longest match so a path containing another path cannot win
+ * by first-match order.
+ */
+function findBoundedPathSkill(
+  line: string,
+  knownSkills: readonly SystemPromptSkill[],
+): SystemPromptSkill | undefined {
+  let match: SystemPromptSkill | undefined;
+  for (const skill of knownSkills) {
+    const filePath = skill.filePath;
+    const idx = filePath.length > 0 ? line.indexOf(filePath) : -1;
+    if (idx === -1) {
+      continue;
+    }
+    const beforeBoundary = idx === 0 || !PATH_BOUNDARY_PATTERN.test(line.charAt(idx - 1));
+    const afterIdx = idx + filePath.length;
+    const afterBoundary =
+      afterIdx >= line.length || !PATH_BOUNDARY_PATTERN.test(line.charAt(afterIdx));
+    if (beforeBoundary && afterBoundary && filePath.length > (match?.filePath.length ?? 0)) {
+      match = skill;
+    }
+  }
+  return match;
+}
+
+/**
+ * Parse catalog entries from one injected catalog block.
+ *
+ * An entry is a rendered catalog item that maps to one known skill: a
+ * markdown list item (`- name: ... (file: <path>)`) or an XML skill element
+ * (`<skill>...<location><path></location>...</skill>`). The anchor line cites
+ * the file path as a bounded segment; when that line does not open the entry
+ * itself, the entry span expands over its continuation lines (a markdown
+ * description wrapped across lines, or the XML element's surrounding lines)
+ * so the whole entry is attributed to its skill. Lines that merely quote a
+ * skill path inside prose never resolve to an entry marker and are skipped.
+ */
+function parseInjectedSkillEntries(
+  lines: readonly string[],
+  spans: readonly { start: number; end: number }[],
+  openLine: number,
+  closeLine: number,
+  knownSkills: readonly SystemPromptSkill[],
+): InjectedSkillEntry[] {
+  const entries: InjectedSkillEntry[] = [];
+  const claimed = new Set<number>();
+
+  for (let anchor = openLine; anchor <= closeLine; anchor++) {
+    if (claimed.has(anchor)) {
+      continue;
+    }
+    const line = getRequiredItem(lines, anchor);
+    const skill = findBoundedPathSkill(line, knownSkills);
+    if (!skill || entries.some((entry) => entry.skill.name === skill.name)) {
+      continue;
+    }
+
+    let startLine = anchor;
+    if (!ENTRY_MARKER_PATTERN.test(line)) {
+      let j = anchor - 1;
+      while (
+        j > openLine &&
+        !claimed.has(j) &&
+        isEntryContinuationLine(getRequiredItem(lines, j))
+      ) {
+        startLine = j;
+        j--;
+      }
+      if (
+        j >= openLine &&
+        !claimed.has(j) &&
+        ENTRY_MARKER_PATTERN.test(getRequiredItem(lines, j))
+      ) {
+        startLine = j;
+      }
+    }
+
+    let endLine = anchor;
+    let k = anchor + 1;
+    while (k < closeLine && !claimed.has(k) && isEntryContinuationLine(getRequiredItem(lines, k))) {
+      endLine = k;
+      k++;
+    }
+    if (k <= closeLine && !claimed.has(k) && /^\s*<\/skill>/.test(getRequiredItem(lines, k))) {
+      endLine = k;
+    }
+
+    if (!ENTRY_MARKER_PATTERN.test(getRequiredItem(lines, startLine))) {
+      continue;
+    }
+
+    for (let claimedLine = startLine; claimedLine <= endLine; claimedLine++) {
+      claimed.add(claimedLine);
+    }
+    entries.push({
+      skill,
+      start: getRequiredItem(spans, startLine).start,
+      end: getRequiredItem(spans, endLine).end,
+    });
+  }
+
+  return entries;
+}
+
+/**
+ * Find skill catalogs injected into the post-footer rewrite region.
+ *
+ * Extensions that rewrite the system prompt per turn may deliver their own
+ * skill catalog after Pi's footer. Detection is content-driven and
+ * extension-agnostic: a balanced top-level tag block containing rendered
+ * catalog entries that cite known skill file paths (from structured
+ * system-prompt options) is a skill catalog, whatever tag wraps it or which
+ * extension wrote it. Tagged prose about skills (path policies, usage
+ * guidance) resolves to no entry and stays part of the System prompt row.
+ */
+function findInjectedSkillCatalogs(
+  region: string,
+  knownSkills: readonly SystemPromptSkill[],
+): InjectedSkillCatalog[] {
+  if (knownSkills.length === 0) {
+    return [];
+  }
+
+  const lines = region.split('\n');
+  const spans = lineSpans(region);
+  const catalogs: InjectedSkillCatalog[] = [];
+
+  let i = 0;
+  while (i < lines.length) {
+    const openTag = BLOCK_OPEN_LINE_PATTERN.exec(getRequiredItem(lines, i))?.[1];
+    if (!openTag) {
+      i++;
+      continue;
+    }
+
+    let depth = 1;
+    let closeIdx = -1;
+    for (let j = i + 1; j < lines.length; j++) {
+      const line = getRequiredItem(lines, j);
+      if (BLOCK_OPEN_LINE_PATTERN.exec(line)?.[1] === openTag) {
+        depth++;
+      }
+      if (BLOCK_CLOSE_LINE_PATTERN.exec(line)?.[1] === openTag) {
+        depth--;
+        if (depth === 0) {
+          closeIdx = j;
+          break;
+        }
+      }
+    }
+    if (closeIdx === -1) {
+      i++;
+      continue;
+    }
+
+    const entries = parseInjectedSkillEntries(lines, spans, i, closeIdx, knownSkills);
+    if (entries.length > 0) {
+      const openSpan = getRequiredItem(spans, i);
+      const closeSpan = getRequiredItem(spans, closeIdx);
+      catalogs.push({ start: openSpan.start, end: closeSpan.end, entries });
+    }
+
+    i = closeIdx + 1;
+  }
+
+  return catalogs;
+}
+
+/** Fold a rewrite-region span into the System prompt section. */
+function absorbTrailingSpan(
+  target: PromptSection,
+  prompt: string,
+  start: number,
+  end: number,
+): void {
+  const span = measureSpan('System prompt [SYSTEM.md]', prompt, start, end);
+  target.tokens += span.tokens;
+  target.chars += span.chars;
+  target.content = (target.content ?? '') + (span.content ?? '');
 }
 
 function findProjectContextStart(prompt: string): number {
@@ -300,16 +519,21 @@ export function parseSystemPrompt(prompt: string, options?: SystemPromptOptions)
   const sections: PromptSection[] = [];
   const skills: SkillEntry[] = [];
 
-  const projectCtxIdx = findProjectContextStart(prompt);
-  const skillsPreambleIdx = prompt.indexOf(
-    '\n\nThe following skills provide specialized instructions',
-  );
-  const availableSkillsStart = prompt.indexOf('<available_skills>');
-  const availableSkillsEnd = prompt.indexOf('</available_skills>');
   const metadataFooter = findMetadataFooter(prompt);
   // Depth-aware footer start keeps extension blocks from shifting boundaries;
   // the marker fallback preserves legacy behavior when no footer line exists.
   const dateLineIdx = metadataFooter ? metadataFooter.start : findMetadataStart(prompt);
+
+  // Native catalog parsing is fenced to the pre-footer region: a catalog
+  // that appears after the footer belongs to the rewrite region and is
+  // measured there, never in both places.
+  const nativeCatalogSearch = dateLineIdx !== -1 ? prompt.slice(0, dateLineIdx) : prompt;
+  const projectCtxIdx = findProjectContextStart(prompt);
+  const skillsPreambleIdx = nativeCatalogSearch.indexOf(
+    '\n\nThe following skills provide specialized instructions',
+  );
+  const availableSkillsStart = nativeCatalogSearch.indexOf('<available_skills>');
+  const availableSkillsEnd = nativeCatalogSearch.indexOf('</available_skills>');
 
   // 1. Base system prompt
   // `customPrompt` positions the span only when the prompt still starts with
@@ -391,7 +615,11 @@ export function parseSystemPrompt(prompt: string, options?: SystemPromptOptions)
     });
   }
 
-  // 3. Skills section
+  // 3. Skills section (native catalog). Children attach after step 5:
+  // catalogs injected into the rewrite region may consolidate into this
+  // same section so the report owns exactly one Agent skills row.
+  let skillsSection: PromptSection | null = null;
+  let skillsChildren: ChildRow[] = [];
   if (skillsPreambleIdx !== -1) {
     const skillsSectionStart = skillsPreambleIdx;
     const skillsSectionEnd = findSkillsSectionEnd(availableSkillsEnd, dateLineIdx, prompt.length);
@@ -413,13 +641,13 @@ export function parseSystemPrompt(prompt: string, options?: SystemPromptOptions)
       );
     }
 
-    const skillsSection = measureSpan(
+    skillsSection = measureSpan(
       `Agent skills [${String(options?.skills?.length ?? skills.length)} total, ${String(skills.length)} model-visible]`,
       prompt,
       skillsSectionStart,
       skillsSectionEnd,
     );
-    const children = parsedSkillEntries.map((entry): ChildRow => {
+    skillsChildren = parsedSkillEntries.map((entry): ChildRow => {
       const child = measureSpan(
         entry.name,
         prompt,
@@ -439,33 +667,98 @@ export function parseSystemPrompt(prompt: string, options?: SystemPromptOptions)
       };
     });
 
-    sections.push({
-      ...skillsSection,
-      children: appendReconciliationChild(
-        children,
-        skillsSection,
-        'Skills preamble / XML overhead',
-      ),
-    });
+    sections.push(skillsSection);
   }
 
   // 4. Metadata footer
   let runtimePromptRewrites = false;
+  let injectedSkillCatalogsFound = false;
   if (dateLineIdx !== -1) {
     const metadataEnd = metadataFooter ? metadataFooter.end : prompt.length;
     sections.push(measureSpan('Metadata [date/time, cwd]', prompt, dateLineIdx, metadataEnd));
 
     // 5. Content appended after the footer by runtime prompt rewrites.
-    // Absorbed into the System prompt row: it is part of the effective
-    // system-prompt text the model sees, and totals keep reconciling.
+    // Skill catalogs injected here are carved out into a measured Agent
+    // skills section; everything else is absorbed into the System prompt
+    // row: it is part of the effective system-prompt text the model sees,
+    // and totals keep reconciling.
     const remainder = prompt.slice(metadataEnd);
     runtimePromptRewrites = remainder.trim().length > 0;
-    if (runtimePromptRewrites && systemSection) {
-      const trailing = measureSpan('System prompt [SYSTEM.md]', prompt, metadataEnd, prompt.length);
-      systemSection.tokens += trailing.tokens;
-      systemSection.chars += trailing.chars;
-      systemSection.content = (systemSection.content ?? '') + trailing.content;
+    if (runtimePromptRewrites) {
+      const injectedCatalogs = findInjectedSkillCatalogs(remainder, options?.skills ?? []);
+
+      // Absorb the rewrite region minus carved catalog spans. Carved and
+      // absorbed spans partition the region, so rows reconcile to the prompt
+      // total; BPE boundary effects land in the reconciliation child.
+      let cursor = metadataEnd;
+      for (const catalog of injectedCatalogs) {
+        if (metadataEnd + catalog.start > cursor) {
+          absorbTrailingSpan(systemSection, prompt, cursor, metadataEnd + catalog.start);
+        }
+        cursor = metadataEnd + catalog.end;
+      }
+      if (cursor < prompt.length) {
+        absorbTrailingSpan(systemSection, prompt, cursor, prompt.length);
+      }
+
+      if (injectedCatalogs.length > 0) {
+        injectedSkillCatalogsFound = true;
+        if (!skillsSection) {
+          skillsSection = {
+            label: 'Agent skills [0 total, 0 model-visible]',
+            chars: 0,
+            tokens: 0,
+            content: '',
+          };
+          sections.push(skillsSection);
+        }
+        for (const catalog of injectedCatalogs) {
+          const span = measureSpan(
+            'injected skill catalog',
+            prompt,
+            metadataEnd + catalog.start,
+            metadataEnd + catalog.end,
+          );
+          skillsSection.tokens += span.tokens;
+          skillsSection.chars += span.chars;
+          skillsSection.content = (skillsSection.content ?? '') + (span.content ?? '');
+          for (const entry of catalog.entries) {
+            const alreadyVisible = skills.some((skill) => skill.name === entry.skill.name);
+            const child = measureSpan(
+              entry.skill.name,
+              prompt,
+              metadataEnd + entry.start,
+              metadataEnd + entry.end,
+            );
+            if (!alreadyVisible) {
+              skillsChildren.push({
+                label: child.label,
+                chars: child.chars,
+                tokens: child.tokens,
+                content: child.content,
+                editPath: entry.skill.filePath,
+              });
+              skills.push({
+                name: entry.skill.name,
+                description: entry.skill.description,
+                location: entry.skill.filePath,
+                chars: child.chars,
+                tokens: child.tokens,
+              });
+            }
+          }
+        }
+      }
     }
+  }
+
+  if (skillsSection) {
+    skillsSection.label = `Agent skills [${String(options?.skills?.length ?? skills.length)} total, ${String(skills.length)} model-visible]`;
+    skillsSection.children = appendReconciliationChild(
+      skillsChildren,
+      skillsSection,
+      'Skills preamble / catalog wrapper overhead',
+    );
   }
 
   const totalChars = prompt.length;
@@ -476,7 +769,7 @@ export function parseSystemPrompt(prompt: string, options?: SystemPromptOptions)
     totalChars,
     totalTokens,
     skills,
-    skillsCatalogPresent: skillsPreambleIdx !== -1,
+    skillsCatalogPresent: skillsPreambleIdx !== -1 || injectedSkillCatalogsFound,
     runtimePromptRewrites,
   };
 }

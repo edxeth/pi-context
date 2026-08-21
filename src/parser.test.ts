@@ -576,6 +576,287 @@ describe('parseSystemPrompt()', () => {
     expect(result.runtimePromptRewrites).toBeFalsy();
     expect(sectionTokenSum(result)).toBe(result.totalTokens);
   });
+
+  it('carves an injected skill catalog out of the rewrite region', () => {
+    const trailing = [
+      '',
+      '<agent_skills>',
+      '  <path_policy>',
+      '    Relative file references resolve from the skill directory.',
+      '  </path_policy>',
+      '</agent_skills>',
+      '',
+      '<skills_instructions>',
+      '### Available skills',
+      '- alpha: Do alpha things (file: /home/user/skills/alpha/SKILL.md)',
+      '- beta: Do beta things (file: /home/user/skills/beta/SKILL.md)',
+      '</skills_instructions>',
+      '',
+      'Current shell: /usr/bin/zsh; follow its syntax',
+    ].join('\n');
+    const prompt = basePrompt + currentCwdMetadata + trailing;
+    const result = parseSystemPrompt(prompt, {
+      cwd: '/home/user/project',
+      skills: [
+        {
+          name: 'alpha',
+          description: 'Do alpha things',
+          filePath: '/home/user/skills/alpha/SKILL.md',
+          disableModelInvocation: false,
+        },
+        {
+          name: 'beta',
+          description: 'Do beta things',
+          filePath: '/home/user/skills/beta/SKILL.md',
+          disableModelInvocation: false,
+        },
+      ],
+    });
+
+    const skillsSection = result.sections.find((s) => s.label.startsWith('Agent skills ['));
+    const systemSection = result.sections.find((s) => s.label.startsWith('System prompt'));
+    const metadataSection = result.sections.find((s) => s.label.startsWith('Metadata'));
+
+    expect(skillsSection?.label).toBe('Agent skills [2 total, 2 model-visible]');
+    expect(skillsSection?.children?.map((child) => child.label)).toContain('alpha');
+    expect(skillsSection?.children?.map((child) => child.label)).toContain('beta');
+    expect(skillsSection?.children?.[0]?.editPath).toBe('/home/user/skills/alpha/SKILL.md');
+    expect(systemSection?.content).toContain('<agent_skills>');
+    expect(systemSection?.content).toContain('Current shell: /usr/bin/zsh');
+    expect(systemSection?.content).not.toContain('<skills_instructions>');
+    expect(metadataSection?.content).toBe(currentCwdMetadata);
+    expect(result.skills.map((skill) => skill.name)).toEqual(['alpha', 'beta']);
+    expect(result.skillsCatalogPresent).toBeTruthy();
+    expect(result.runtimePromptRewrites).toBeTruthy();
+    expect(sectionTokenSum(result)).toBe(result.totalTokens);
+  });
+
+  it('keeps prose skill blocks in the System prompt when no skill paths are referenced', () => {
+    const trailing = [
+      '',
+      '<agent_skills>',
+      '  <path_policy>',
+      '    Relative file references resolve from the skill directory.',
+      '  </path_policy>',
+      '</agent_skills>',
+    ].join('\n');
+    const prompt = basePrompt + currentCwdMetadata + trailing;
+    const result = parseSystemPrompt(prompt, {
+      cwd: '/home/user/project',
+      skills: [
+        {
+          name: 'alpha',
+          description: 'Do alpha things',
+          filePath: '/home/user/skills/alpha/SKILL.md',
+          disableModelInvocation: false,
+        },
+      ],
+    });
+
+    expect(result.sections.some((s) => s.label.startsWith('Agent skills ['))).toBeFalsy();
+    expect(result.sections.find((s) => s.label.startsWith('System prompt'))?.content).toContain(
+      '<agent_skills>',
+    );
+    expect(result.skills).toEqual([]);
+    expect(result.skillsCatalogPresent).toBeFalsy();
+    expect(result.runtimePromptRewrites).toBeTruthy();
+    expect(sectionTokenSum(result)).toBe(result.totalTokens);
+  });
+
+  it('absorbs injected catalogs without structured skill metadata', () => {
+    const trailing = [
+      '',
+      '<skills_instructions>',
+      '- alpha: Do alpha things (file: /home/user/skills/alpha/SKILL.md)',
+      '</skills_instructions>',
+    ].join('\n');
+    const prompt = basePrompt + currentCwdMetadata + trailing;
+    const result = parseSystemPrompt(prompt, { cwd: '/home/user/project' });
+
+    expect(result.sections.some((s) => s.label.startsWith('Agent skills ['))).toBeFalsy();
+    expect(result.sections.find((s) => s.label.startsWith('System prompt'))?.content).toContain(
+      '<skills_instructions>',
+    );
+    expect(result.skillsCatalogPresent).toBeFalsy();
+    expect(sectionTokenSum(result)).toBe(result.totalTokens);
+  });
+
+  it('does not double-count a pi-format catalog injected after the footer', () => {
+    const nativeFormatCatalog = [
+      '',
+      '',
+      'The following skills provide specialized instructions for specific tasks.',
+      "Use the read tool to load a skill's file when the task matches its description.",
+      '',
+      '<available_skills>',
+      '  <skill>',
+      '    <name>alpha</name>',
+      '    <description>Alpha</description>',
+      '    <location>/home/user/skills/alpha/SKILL.md</location>',
+      '  </skill>',
+      '</available_skills>',
+    ].join('\n');
+    const prompt = basePrompt + currentCwdMetadata + nativeFormatCatalog;
+    const result = parseSystemPrompt(prompt, {
+      cwd: '/home/user/project',
+      skills: [
+        {
+          name: 'alpha',
+          description: 'Alpha',
+          filePath: '/home/user/skills/alpha/SKILL.md',
+          disableModelInvocation: false,
+        },
+      ],
+    });
+
+    const skillsSections = result.sections.filter((s) => s.label.startsWith('Agent skills ['));
+    expect(skillsSections.length).toBe(1);
+    expect(result.skills.map((skill) => skill.name)).toEqual(['alpha']);
+    expect(sectionTokenSum(result)).toBe(result.totalTokens);
+  });
+
+  it('consolidates a native catalog and an injected catalog into one section', () => {
+    const nativeCatalog = [
+      '',
+      '',
+      'The following skills provide specialized instructions for specific tasks.',
+      "Use the read tool to load a skill's file when the task matches its description.",
+      '',
+      '<available_skills>',
+      '  <skill>',
+      '    <name>alpha</name>',
+      '    <description>Alpha</description>',
+      '    <location>/home/user/skills/alpha/SKILL.md</location>',
+      '  </skill>',
+      '</available_skills>',
+    ].join('\n');
+    const injectedCatalog = [
+      '',
+      '<skills_instructions>',
+      '### Available skills',
+      '- alpha: Alpha (file: /home/user/skills/alpha/SKILL.md)',
+      '- beta: Beta (file: /home/user/skills/beta/SKILL.md)',
+      '</skills_instructions>',
+    ].join('\n');
+    const prompt = basePrompt + agentsBlock + nativeCatalog + currentCwdMetadata + injectedCatalog;
+    const result = parseSystemPrompt(prompt, {
+      cwd: '/home/user/project',
+      skills: [
+        {
+          name: 'alpha',
+          description: 'Alpha',
+          filePath: '/home/user/skills/alpha/SKILL.md',
+          disableModelInvocation: false,
+        },
+        {
+          name: 'beta',
+          description: 'Beta',
+          filePath: '/home/user/skills/beta/SKILL.md',
+          disableModelInvocation: false,
+        },
+      ],
+    });
+
+    const skillsSections = result.sections.filter((s) => s.label.startsWith('Agent skills ['));
+    expect(skillsSections.length).toBe(1);
+    expect(skillsSections[0]?.label).toBe('Agent skills [2 total, 2 model-visible]');
+    expect(result.skills.map((skill) => skill.name).sort()).toEqual(['alpha', 'beta']);
+    expect(sectionTokenSum(result)).toBe(result.totalTokens);
+  });
+
+  it('attributes an entry line to the longest bounded skill path match', () => {
+    const trailing = [
+      '',
+      '<skills_instructions>',
+      '- x: X (file: /opt/skills/x/SKILL.md)',
+      '</skills_instructions>',
+    ].join('\n');
+    const prompt = basePrompt + currentCwdMetadata + trailing;
+    const result = parseSystemPrompt(prompt, {
+      cwd: '/home/user/project',
+      skills: [
+        {
+          name: 'short',
+          description: 'Short',
+          filePath: '/skills/x/SKILL.md',
+          disableModelInvocation: false,
+        },
+        {
+          name: 'long',
+          description: 'Long',
+          filePath: '/opt/skills/x/SKILL.md',
+          disableModelInvocation: false,
+        },
+      ],
+    });
+
+    const skillsSection = result.sections.find((s) => s.label.startsWith('Agent skills ['));
+    expect(skillsSection?.children?.[0]?.editPath).toBe('/opt/skills/x/SKILL.md');
+    expect(result.skills[0]?.name).toBe('long');
+  });
+
+  it('attributes the full multiline entry span to its skill', () => {
+    const multilineEntry = [
+      '- simple-english: Write or rewrite technical text with the rules of ASD-STE100 Simplified',
+      'Technical English so it is clear, unambiguous, and free of AI slop. Use for',
+      'documentation, READMEs, runbooks, procedures, error messages, release notes,',
+      'incident reports, and API guides.',
+      ' (file: /home/user/skills/simple-english/SKILL.md)',
+    ].join('\n');
+    const trailing = [
+      '',
+      '<skills_instructions>',
+      '### Available skills',
+      multilineEntry,
+      '</skills_instructions>',
+    ].join('\n');
+    const prompt = basePrompt + currentCwdMetadata + trailing;
+    const result = parseSystemPrompt(prompt, {
+      cwd: '/home/user/project',
+      skills: [
+        {
+          name: 'simple-english',
+          description: 'Write or rewrite technical text.',
+          filePath: '/home/user/skills/simple-english/SKILL.md',
+          disableModelInvocation: false,
+        },
+      ],
+    });
+
+    const child = result.sections
+      .find((s) => s.label.startsWith('Agent skills ['))
+      ?.children?.find((childRow) => childRow.label === 'simple-english');
+    expect(child?.tokens).toBe(estimateTokens(multilineEntry));
+    expect(child?.content).toBe(multilineEntry);
+  });
+
+  it('keeps tagged prose that quotes a skill path in the System prompt row', () => {
+    const trailing = [
+      '',
+      '<policy>',
+      'Only edit /home/user/skills/alpha/SKILL.md after explicit approval.',
+      '</policy>',
+    ].join('\n');
+    const prompt = basePrompt + currentCwdMetadata + trailing;
+    const result = parseSystemPrompt(prompt, {
+      cwd: '/home/user/project',
+      skills: [
+        {
+          name: 'alpha',
+          description: 'Alpha',
+          filePath: '/home/user/skills/alpha/SKILL.md',
+          disableModelInvocation: false,
+        },
+      ],
+    });
+
+    expect(result.sections.some((s) => s.label.startsWith('Agent skills ['))).toBeFalsy();
+    expect(result.sections.find((s) => s.label.startsWith('System prompt'))?.content).toContain(
+      '<policy>',
+    );
+    expect(result.skills).toEqual([]);
+    expect(sectionTokenSum(result)).toBe(result.totalTokens);
+  });
 });
 
 function toolPayload(tool: { name: string; description: string; parameters: unknown }) {
