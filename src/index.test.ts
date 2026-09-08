@@ -47,6 +47,7 @@ interface ReportViewModule {
     ctx: unknown,
     options?: {
       onToolToggle?: (toolName: string, activeToolNames: string[]) => PromptSection | null;
+      persistedDisabledTools?: readonly string[];
     },
   ): Promise<void>;
 }
@@ -278,6 +279,62 @@ describe('extension', () => {
       expect(JSON.parse(readFileSync(settingsPath, 'utf8'))).toMatchObject({
         tokenBurdenDisabledTools: [],
       });
+    } finally {
+      process.env.PI_CODING_AGENT_DIR = savedAgentDir;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('passes the persisted disabled-tool denylist to the report view', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'pi-token-burden-denylist-'));
+    const settingsPath = join(root, 'settings.json');
+    writeFileSync(settingsPath, JSON.stringify({ tokenBurdenDisabledTools: ['bash'] }));
+    const savedAgentDir = process.env.PI_CODING_AGENT_DIR;
+    process.env.PI_CODING_AGENT_DIR = root;
+
+    try {
+      PARSE_SYSTEM_PROMPT_MOCK.mockReturnValue({
+        sections: [],
+        totalChars: 0,
+        totalTokens: 0,
+        skills: [],
+      });
+      BUILD_TOOL_DEFINITIONS_SECTION_MOCK.mockReturnValue({
+        label: 'Tools [2 total, 2 active]',
+        chars: 10,
+        tokens: 2,
+      });
+      SHOW_REPORT_MOCK.mockClear();
+      SHOW_REPORT_MOCK.mockResolvedValue(undefined);
+
+      let registeredCommand: { handler: CommandHandler } | undefined;
+      const pi = {
+        on: vi.fn(),
+        registerCommand: vi.fn((_name: string, command: { handler: CommandHandler }) => {
+          registeredCommand = command;
+        }),
+        getAllTools: vi.fn(() => [
+          { name: 'read', description: 'Read files', parameters: {} },
+          { name: 'bash', description: 'Run commands', parameters: {} },
+        ]),
+        getActiveTools: vi.fn(() => ['read', 'bash']),
+        setActiveTools: vi.fn(),
+      };
+
+      const { default: extension } = await import('./index.js');
+      await extension(fromPartial(pi));
+
+      await registeredCommand?.handler(
+        [],
+        fromPartial({
+          getSystemPrompt: () => 'prompt',
+          getSystemPromptOptions: () => ({ cwd: '/repo', skills: [] }),
+          getContextUsage: () => null,
+          hasUI: true,
+        }),
+      );
+
+      expect(SHOW_REPORT_MOCK.mock.calls.at(-1)?.[2]?.persistedDisabledTools).toEqual(['bash']);
     } finally {
       process.env.PI_CODING_AGENT_DIR = savedAgentDir;
       rmSync(root, { recursive: true, force: true });

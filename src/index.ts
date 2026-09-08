@@ -321,6 +321,7 @@ const EXTENSION: ExtensionFactory = (pi) => {
         },
         onRunTrace,
         onToolToggle,
+        persistedDisabledTools: ToolActivationStore.loadDisabledTools(settingsPath),
       });
     },
   });

@@ -286,6 +286,8 @@ interface ToolsRow {
   label: string;
   tokens?: number;
   content?: string;
+  /** True when the tool is persisted-disabled but currently active anyway. */
+  reasserted?: boolean;
 }
 
 interface ShowReportOptions {
@@ -299,6 +301,13 @@ interface ShowReportOptions {
    * Return null to leave the overlay unchanged.
    */
   onToolToggle?: (toolName: string, activeToolNames: string[]) => PromptSection | null;
+  /**
+   * Tool names persisted as disabled in settings. A tool from this list that
+   * is nonetheless active was re-enabled by something other than this
+   * extension (for example another extension re-asserting its own tools at
+   * session start) and is marked as such in the Tools view.
+   */
+  persistedDisabledTools?: readonly string[];
 }
 
 class BudgetOverlay {
@@ -333,6 +342,7 @@ class BudgetOverlay {
   ) => PromptSection | null;
   private readonly traceCache = new SourceTraceReportCache();
   private readonly onRunTrace?: () => Promise<BasePromptTraceResult>;
+  private readonly persistedDisabledTools: ReadonlySet<string>;
   private activeToolNames: string[] = [];
 
   private cachedWidth?: number;
@@ -366,6 +376,7 @@ class BudgetOverlay {
     this.onToggleResult = options.onToggleResult;
     this.onToolToggle = options.onToolToggle;
     this.onRunTrace = options.onRunTrace;
+    this.persistedDisabledTools = new Set(options.persistedDisabledTools ?? []);
     this.activeToolNames =
       parsedWithSkillManagement.sections
         .find((section) => section.tools)
@@ -683,6 +694,7 @@ class BudgetOverlay {
       label: tool.name,
       tokens: tool.tokens,
       content: tool.content,
+      reasserted: this.persistedDisabledTools.has(tool.name),
     }));
 
     const inactive = this.getInactiveTools();
@@ -1340,6 +1352,9 @@ class BudgetOverlay {
     const rows = this.getToolsRows();
 
     lines.push(row(bold(`Active (${String(activeTools.length)})`)));
+    if (rows.some((row) => row.kind === 'active-tool' && row.reasserted)) {
+      lines.push(row(`${sgr('33', '↻')} ${dim('re-enabled by another extension')}`));
+    }
     lines.push(emptyRow());
 
     if (rows.length === 0) {
@@ -1362,7 +1377,8 @@ class BudgetOverlay {
       }
 
       const prefix = isSelected ? sgr('36', '▸') : dim('·');
-      const nameStr = isSelected ? bold(sgr('36', tool.label)) : tool.label;
+      const marker = tool.kind === 'active-tool' && tool.reasserted ? ` ${sgr('33', '↻')}` : '';
+      const nameStr = (isSelected ? bold(sgr('36', tool.label)) : tool.label) + marker;
       const tokenStr =
         tool.kind === 'inactive-tool'
           ? `+${fmt(tool.tokens ?? 0)} tok if enabled`

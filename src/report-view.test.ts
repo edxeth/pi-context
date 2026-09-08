@@ -43,6 +43,7 @@ async function mountOverlayWithTui(
   discoveredSkills: SkillInfo[] = [],
   contextWindow?: number,
   onToolToggle?: (toolName: string, activeToolNames: string[]) => PromptSection | null,
+  persistedDisabledTools?: readonly string[],
 ): Promise<MountedOverlay> {
   let component: OverlayComponent | undefined;
   let tui: MockTui | undefined;
@@ -64,6 +65,7 @@ async function mountOverlayWithTui(
     contextWindow,
     discoveredSkills,
     onToolToggle,
+    persistedDisabledTools,
   });
 
   if (!component) {
@@ -82,12 +84,14 @@ async function mountOverlay(
   discoveredSkills: SkillInfo[] = [],
   contextWindow?: number,
   onToolToggle?: (toolName: string, activeToolNames: string[]) => PromptSection | null,
+  persistedDisabledTools?: readonly string[],
 ): Promise<OverlayComponent> {
   const { overlay } = await mountOverlayWithTui(
     parsed,
     discoveredSkills,
     contextWindow,
     onToolToggle,
+    persistedDisabledTools,
   );
   return overlay;
 }
@@ -415,6 +419,84 @@ describe('showReport — tools view', () => {
     expect(text).toContain('read');
     expect(text).toContain('10 tok');
     expect(text).not.toContain('bash');
+  });
+
+  it('marks persisted-disabled active tools as re-enabled by another extension', async () => {
+    const parsed: ParsedPrompt = {
+      sections: [
+        {
+          label: 'Tools [2 total, 2 active]',
+          chars: 100,
+          tokens: 15,
+          children: [],
+          tools: {
+            active: [
+              {
+                name: 'read',
+                chars: 40,
+                tokens: 10,
+                content: '{"name":"read"}',
+              },
+              {
+                name: 'image_gen',
+                chars: 40,
+                tokens: 5,
+                content: '{"name":"image_gen"}',
+              },
+            ],
+            inactive: [],
+          },
+        },
+      ],
+      totalChars: 100,
+      totalTokens: 15,
+      skills: [],
+    };
+
+    const overlay = await mountOverlay(parsed, [], undefined, undefined, ['image_gen']);
+    overlay.handleInput('\r');
+
+    const text = overlay.render(120).join('\n');
+
+    expect(text).toContain('image_gen');
+    expect(text).toContain('↻');
+    expect(text).toContain('re-enabled by another extension');
+  });
+
+  it('does not mark active tools when nothing is persisted-disabled', async () => {
+    const parsed: ParsedPrompt = {
+      sections: [
+        {
+          label: 'Tools [1 total, 1 active]',
+          chars: 40,
+          tokens: 10,
+          children: [],
+          tools: {
+            active: [
+              {
+                name: 'image_gen',
+                chars: 40,
+                tokens: 10,
+                content: '{"name":"image_gen"}',
+              },
+            ],
+            inactive: [],
+          },
+        },
+      ],
+      totalChars: 40,
+      totalTokens: 10,
+      skills: [],
+    };
+
+    const overlay = await mountOverlay(parsed);
+    overlay.handleInput('\r');
+
+    const text = overlay.render(120).join('\n');
+
+    expect(text).toContain('image_gen');
+    expect(text).not.toContain('↻');
+    expect(text).not.toContain('re-enabled by another extension');
   });
 
   it('shows Inactive as a collapsed counterfactual group by default', async () => {
