@@ -91,4 +91,52 @@ describe('extractBaseLines()', () => {
 
     expect(result.guidelineLines).toStrictEqual(['- Be concise', '- Show file paths']);
   });
+
+  it('extracts tool and guideline lines from fenced XML blocks (Pi 0.99+ shape)', () => {
+    const base = [
+      'You are an expert coding assistant operating inside pi, a coding agent harness.',
+      '',
+      '<tools>',
+      '- read: Read file contents',
+      '- bash: Execute bash commands (ls, grep, find, etc.)',
+      '',
+      'In addition to the tools above, you may have access to other custom tools depending on the project.',
+      '</tools>',
+      '',
+      '<rules>',
+      '- Use bash for file operations like ls, rg, find',
+      '- Be concise in your responses',
+      '</rules>',
+    ].join('\n');
+
+    const result = extractBaseLines(base);
+
+    expect(result.toolLines).toStrictEqual([
+      '- read: Read file contents',
+      '- bash: Execute bash commands (ls, grep, find, etc.)',
+    ]);
+    expect(result.guidelineLines).toStrictEqual([
+      '- Use bash for file operations like ls, rg, find',
+      '- Be concise in your responses',
+    ]);
+  });
+
+  it('ignores bullets in unrelated XML blocks such as docs', () => {
+    const base = [
+      '<tools>',
+      '- read: Read file contents',
+      '</tools>',
+      '',
+      '<docs>',
+      'Pi documentation (read only when the user asks about pi itself):',
+      '- Main documentation: /path/to/README.md',
+      '- Additional docs: /path/to/docs',
+      '</docs>',
+    ].join('\n');
+
+    const result = extractBaseLines(base);
+
+    expect(result.toolLines).toStrictEqual(['- read: Read file contents']);
+    expect(result.guidelineLines).toStrictEqual([]);
+  });
 });

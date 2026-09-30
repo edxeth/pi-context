@@ -31,7 +31,7 @@ To try it for a single session without installing, use `pi -e npm:pi-token-burde
 
 ### Requirements
 
-- [pi](https://github.com/mariozechner/pi) v0.55.1 or later
+- Requires [pi](https://github.com/mariozechner/pi) 0.99.2 or later; verified with 0.99.2
 
 ## Usage
 

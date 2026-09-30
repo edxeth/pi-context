@@ -133,19 +133,12 @@ describe('overlay — tools view with inactive tools', () => {
 
   beforeEach(() => {
     agentDir = createIsolatedAgentDir();
+    // Default catalog, no `--tools` allowlist: pi 0.99+ registers only
+    // allowlisted tools, so the inactive counterfactual group requires the
+    // default launch (4 active built-ins, 6 registered-but-inactive tools).
     harness = new TmuxHarness({
       sessionName: 'e2e-tools-view',
       agentDir,
-      piFlags: [
-        '--no-session',
-        '--no-memory',
-        '--provider',
-        'zai',
-        '--model',
-        'glm-4.7',
-        '--tools',
-        'read',
-      ],
     });
     harness.start();
     harness.waitForReady(120_000);
@@ -163,33 +156,42 @@ describe('overlay — tools view with inactive tools', () => {
     const collapsed = harness.capture().join('\n');
     expect(collapsed).toContain('Inactive (');
     expect(collapsed).toContain('if enabled');
-    expect(collapsed).not.toMatch(/[·▸]\s+bash\s+\d+ tok/);
+    // Collapsed group: inactive tools must not render as individual rows.
+    expect(collapsed).not.toMatch(/[·▸]\s+codemode\s/);
   });
 
   it('should expand inactive tools after navigating past active tools', () => {
-    harness.sendKeys('Down');
+    for (let i = 0; i < 6; i++) {
+      const cursorLine = harness.capture().find((l) => l.includes('▸'));
+      if (cursorLine?.includes('Inactive (')) {
+        break;
+      }
+      harness.sendKeys('Down');
+    }
     harness.sendKeys('Enter');
 
-    const expanded = harness.waitFor('bash', 5000).join('\n');
-    expect(expanded).toContain('bash');
-    expect(expanded).toContain('if enabled');
+    const expanded = harness.waitFor('codemode', 5000).join('\n');
+    expect(expanded).toMatch(/codemode\s+\+[\d,]+ tok if enabled/);
   });
 
   it('should disable the selected active tool for the session', () => {
-    harness.waitFor(/Active \(1\)/, 5000);
+    harness.waitFor(/Active \(4\)/, 5000);
+    const selectedLine = harness.capture().find((l) => l.includes('▸'));
+    // The first active row is `edit`, the highest-cost built-in schema.
+    expect(selectedLine).toContain('edit');
 
-    // Enter on the first active tool row (read) disables it
+    // Enter on the selected active tool row disables it
     harness.sendKeys('Enter');
 
-    const disabled = harness.waitFor(/Active \(0\)/, 5000).join('\n');
+    const disabled = harness.waitFor(/Active \(3\)/, 5000).join('\n');
     expect(disabled).toContain('Inactive (7,');
-    expect(disabled).not.toMatch(/[·▸]\s+read\s+\d+ tok/);
+    expect(disabled).not.toMatch(/[·▸]\s+edit\s+\d+ tok/);
   });
 
   it('should keep the disabled tool deactivated when the overlay is reopened', () => {
-    harness.waitFor(/Active \(1\)/, 5000);
+    harness.waitFor(/Active \(4\)/, 5000);
     harness.sendKeys('Enter');
-    harness.waitFor(/Active \(0\)/, 5000);
+    harness.waitFor(/Active \(3\)/, 5000);
 
     // Close the overlay fully and reopen: the Tools row must reflect the new active set
     harness.sendKeys('Escape');
@@ -209,12 +211,12 @@ describe('overlay — tools view with inactive tools', () => {
     }
 
     const sections = harness.capture().join('\n');
-    expect(sections).toMatch(/Tools \[\d+ total, 0 active\]/);
+    expect(sections).toMatch(/Tools \[\d+ total, 3 active\]/);
   });
 });
 
 describe('overlay — persisted tool activation', () => {
-  const defaultPiFlags = ['--no-session', '--no-memory', '--provider', 'zai', '--model', 'glm-4.7'];
+  const defaultPiFlags = ['--no-session', '--provider', 'zai', '--model', 'glm-4.7'];
 
   function openOverlayAndNavigateToToolsRow(target: TmuxHarness): void {
     target.sendKeys('/token-burden', 'Enter');

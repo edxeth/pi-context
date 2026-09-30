@@ -3,9 +3,13 @@ import type { BaseLines } from './types.js';
 /**
  * Extract tool and guideline bullet lines from Base prompt text.
  *
- * Looks for:
- *   "Available tools:" → bullet lines until blank line or "In addition to"
- *   "Guidelines:" → bullet lines until blank line or "Pi documentation"
+ * Supports both prompt shapes:
+ *   - Pi 0.99+: fenced XML blocks, `<tools>` (tool bullets plus a trailing
+ *     "In addition to the tools above" line) and `<rules>` (guideline bullets)
+ *   - Older pi: plain "Available tools:" and "Guidelines:" headers
+ *
+ * Tool lines end at a closing tag, a blank line after collected bullets, or
+ * the legacy "In addition to" / "Pi documentation" markers.
  */
 export function extractBaseLines(baseText: string): BaseLines {
   const lines = baseText.split('\n');
@@ -15,22 +19,22 @@ export function extractBaseLines(baseText: string): BaseLines {
   let section: 'none' | 'tools' | 'guidelines' = 'none';
 
   for (const line of lines) {
-    if (line.startsWith('Available tools:')) {
+    if (line === '<tools>' || line.startsWith('Available tools:')) {
       section = 'tools';
       continue;
     }
 
-    if (line.startsWith('Guidelines:')) {
+    if (line === '<rules>' || line.startsWith('Guidelines:')) {
       section = 'guidelines';
       continue;
     }
 
-    if (line.startsWith('In addition to the tools above')) {
-      section = 'none';
-      continue;
-    }
-
-    if (line.startsWith('Pi documentation')) {
+    if (
+      line === '</tools>' ||
+      line === '</rules>' ||
+      line.startsWith('In addition to the tools above') ||
+      line.startsWith('Pi documentation')
+    ) {
       section = 'none';
       continue;
     }
