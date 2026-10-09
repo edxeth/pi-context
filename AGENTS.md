@@ -16,7 +16,7 @@ When blocked, use **1-3-1**: state one problem, three options, and one recommend
 ## Context pointers
 
 - **Architecture and decisions:** use `napkin search "<topic>"` and `napkin read "<note>"`. Read `guides/Napkin Workflow.md` before writing durable project knowledge. Napkin records why; git records diffs.
-- **Domain language:** read `docs/agents/domain.md` before codebase exploration, architectural work, or introducing terminology. Use the vocabulary in `CONTEXT.md`.
+- **Domain language:** read `docs/agents/domain.md` before codebase exploration, architectural work, or introducing terminology. Use the vocabulary in `GLOSSARY.md`.
 - **Issues and pull requests:** read `docs/agents/issue-tracker.md` before GitHub operations. For triage, also read `docs/agents/triage-labels.md` before applying labels.
 - **Commands:** treat `package.json` scripts as the command source of truth. `pnpm run test:e2e` requires tmux; `pnpm run check` is the pre-commit gate.
 
