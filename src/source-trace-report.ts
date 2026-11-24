@@ -18,7 +18,7 @@ export class SourceTraceReport {
 
   bucketLabel(bucket: TraceBucket): string {
     if (bucket.id === 'built-in') {
-      return 'Built-in/core';
+      return 'Built-in (Pi)';
     }
     if (bucket.id === 'shared') {
       return 'Shared (multi-extension)';

@@ -51,7 +51,7 @@ describe('source trace report', () => {
     const report = new SourceTraceReport(result());
 
     expect(report.bucketLabels()).toStrictEqual([
-      'Built-in/core',
+      'Built-in (Pi)',
       'Shared (multi-extension)',
       'Unattributed',
       'example',

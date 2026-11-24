@@ -84,13 +84,18 @@ and `/` to fuzzy-search items.
 ### System prompt source tracing
 
 Press `t` when the cursor is on the **System prompt** row to run an on-demand
-attribution trace. This analyzes extension tool registrations and matches their
-prompt snippets and guidelines against the lines in the System prompt, showing:
+attribution trace. It reads the running session's tools, where each one came
+from and the prompt text Pi rendered for it, and matches that against the lines
+in the System prompt. It loads no extensions. It shows:
 
-- **Built-in/core** — tools and guidelines hardcoded in pi
+- **Built-in (Pi)** — Pi's own rules and lines from tools that Pi provides (core tools and built-in extensions such as `builtin:codemode`)
 - **Extension buckets** — lines contributed by specific extensions
-- **Shared** — lines registered by multiple extensions
+- **Shared** — lines that several sources declare with the same text
 - **Unattributed** — lines that couldn't be matched to any source
+
+The trace reports itself as partial when Pi does not expose per-tool prompt
+text, or when you open the overlay during a run: the prompt then may include
+per-run changes that Pi's base prompt options do not show.
 
 Press `Enter` on any bucket to see line-level evidence with per-line token counts.
 

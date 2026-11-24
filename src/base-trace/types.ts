@@ -12,7 +12,7 @@ export interface TraceLineEvidence {
   tokens: number;
   /** Whether this is a tool bullet or a guideline bullet. */
   kind: 'tool-line' | 'guideline-line';
-  /** Extension paths that contributed this line, or ["built-in"]. */
+  /** Source paths that contributed this line, or ["built-in"] for a Pi core rule. */
   contributors: string[];
   /** Which bucket this line falls into. */
   bucket: 'extension' | 'shared' | 'built-in' | 'unattributed';
@@ -62,6 +62,19 @@ export interface ExtensionToolContribution {
   snippet?: string;
   /** Guideline strings (promptGuidelines). */
   guidelines: string[];
-  /** Path of the extension that registered this tool. */
+  /** Source path Pi recorded for the tool: a file, `builtin:<name>` or `<sdk:name>`. */
   extensionPath: string;
+  /** Whether Pi itself provides the tool (core tool or built-in extension). */
+  builtIn: boolean;
+}
+
+/**
+ * The tool part of the prompt options captured with the displayed prompt. Maps hold
+ * only own entries, so a tool named like an Object property (`constructor`) is safe.
+ */
+export interface ToolPromptSnapshot {
+  /** Tools whose lines Pi rendered: selected tools minus hidden ones, in Pi's order. */
+  declaredTools: readonly string[];
+  toolSnippets: ReadonlyMap<string, string>;
+  toolGuidelines: ReadonlyMap<string, readonly string[]>;
 }

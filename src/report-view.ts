@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 
 import type { ExtensionCommandContext } from '@earendil-works/pi-coding-agent';
 import { matchesKey, truncateToWidth, visibleWidth } from '@earendil-works/pi-tui';
@@ -1014,12 +1014,9 @@ class BudgetOverlay {
     }
 
     const bucket = report.buckets[this.state.selectedIndex];
-    if (
-      !bucket ||
-      bucket.id === 'built-in' ||
-      bucket.id === 'shared' ||
-      bucket.id === 'unattributed'
-    ) {
+    // Only file sources open; built-in, shared, unattributed and synthetic sources such as
+    // `<sdk:name>` have no file.
+    if (!bucket || !isAbsolute(bucket.id)) {
       return;
     }
 

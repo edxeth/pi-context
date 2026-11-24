@@ -6,3 +6,5 @@ export { extractBaseLines } from './extractBaseLines.js';
 export { extractContributions } from './extractContributions.js';
 /** Public Source Trace result, bucket, and evidence contracts. */
 export type { BasePromptTraceResult, TraceBucket, TraceLineEvidence } from './types.js';
+/** Tool part of the prompt options captured with the displayed prompt. */
+export type { ToolPromptSnapshot } from './types.js';

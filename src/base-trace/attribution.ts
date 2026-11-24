@@ -1,17 +1,15 @@
 import { getRequiredItem } from '../utils.js';
 import type { ExtensionToolContribution, TraceBucket, TraceLineEvidence } from './types.js';
 
-/** Known built-in tool names from pi core's toolDescriptions. */
-const BUILT_IN_TOOLS = new Set(['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls']);
-
-/** Known built-in guideline strings (trimmed, without "- " prefix). */
-const BUILT_IN_GUIDELINES = new Set([
+/**
+ * Rules that Pi 1.6 adds itself, with no owning tool (see `buildRules` in Pi's
+ * `core/system-prompt.js`). A tool that declares the same text still owns the line,
+ * because Pi adds tool guidelines before these and keeps only the first copy.
+ */
+const PI_CORE_RULES = new Set([
+  'Use bash or PowerShell for file operations like listing, searching, and finding files',
+  'Use PowerShell for file operations like listing, searching, and finding files',
   'Use bash for file operations like ls, rg, find',
-  'Prefer grep/find/ls tools over bash for file exploration (faster, respects .gitignore)',
-  'Use read to examine files before editing. You must use this tool instead of cat or sed.',
-  'Use edit for precise changes (old text must match exactly)',
-  'Use write only for new files or complete rewrites',
-  'When summarizing your actions, output plain text directly - do NOT use cat or bash to display what you did',
   'Be concise in your responses',
   'Show file paths clearly when working with files',
 ]);
@@ -49,53 +47,38 @@ interface AttributionResult {
   evidence: TraceLineEvidence[];
 }
 
-/** Attribute a single line and return evidence. */
+/** Attribute a single line from the set of source paths that contributed its text. */
 function attributeLine(
   line: string,
   kind: 'tool-line' | 'guideline-line',
   tokenize: (text: string) => number,
-  lookupContributors: (line: string) => string[] | undefined,
-  isBuiltIn: (line: string) => boolean,
+  contributorPaths: ReadonlySet<string>,
+  builtInPaths: ReadonlySet<string>,
+  isCoreRule: boolean,
 ): TraceLineEvidence {
   const tokens = tokenize(line);
+  const contributors = [...contributorPaths];
 
-  if (isBuiltIn(line)) {
-    return {
-      line,
-      tokens,
-      kind,
-      contributors: ['built-in'],
-      bucket: 'built-in',
-    };
+  if (contributors.length === 0) {
+    return isCoreRule
+      ? { line, tokens, kind, contributors: ['built-in'], bucket: 'built-in' }
+      : { line, tokens, kind, contributors: [], bucket: 'unattributed' };
   }
 
-  const contributors = lookupContributors(line);
-
-  if (contributors && contributors.length === 1) {
-    return {
-      line,
-      tokens,
-      kind,
-      contributors: [...contributors],
-      bucket: 'extension',
-    };
+  const external = contributors.filter((path) => !builtInPaths.has(path));
+  if (external.length === 0) {
+    return { line, tokens, kind, contributors, bucket: 'built-in' };
   }
-  if (contributors && contributors.length > 1) {
-    return {
-      line,
-      tokens,
-      kind,
-      contributors: [...contributors],
-      bucket: 'shared',
-    };
+  if (contributors.length === 1) {
+    return { line, tokens, kind, contributors, bucket: 'extension' };
   }
-  return { line, tokens, kind, contributors: [], bucket: 'unattributed' };
+  return { line, tokens, kind, contributors, bucket: 'shared' };
 }
 
 /** Resolve the bucket id and label from an evidence item. */
 function resolveBucketId(e: TraceLineEvidence): { id: string; label: string } {
   if (e.bucket === 'built-in') {
-    return { id: 'built-in', label: 'Built-in/core' };
+    return { id: 'built-in', label: 'Built-in (Pi)' };
   }
   if (e.bucket === 'shared') {
     return { id: 'shared', label: 'Shared (multi-extension)' };
@@ -123,60 +106,43 @@ export function attributeBasePrompt(
     return { buckets: [], evidence: [] };
   }
 
-  // Build lookup maps from contributions
-  const toolSnippetMap = new Map<string, string[]>();
+  // Distinct source paths per rendered text. Several tools from one extension that
+  // declare the same guideline count once, so the line stays with that extension.
+  const builtInPaths = new Set(contributions.filter((c) => c.builtIn).map((c) => c.extensionPath));
+  const toolSnippetMap = new Map<string, Set<string>>();
+  const guidelineMap = new Map<string, Set<string>>();
+  const addPath = (map: Map<string, Set<string>>, key: string, path: string): void => {
+    const paths = map.get(key) ?? new Set<string>();
+    paths.add(path);
+    map.set(key, paths);
+  };
   for (const c of contributions) {
     if (c.snippet) {
-      const key = `${c.toolName}:${normalizeSnippet(c.snippet)}`;
-      const existing = toolSnippetMap.get(key) ?? [];
-      existing.push(c.extensionPath);
-      toolSnippetMap.set(key, existing);
+      addPath(toolSnippetMap, `${c.toolName}:${normalizeSnippet(c.snippet)}`, c.extensionPath);
     }
-  }
-
-  const guidelineMap = new Map<string, string[]>();
-  for (const c of contributions) {
     for (const g of c.guidelines) {
       const normalized = g.trim();
-      if (normalized.length === 0) {
-        continue;
+      if (normalized.length > 0) {
+        addPath(guidelineMap, normalized, c.extensionPath);
       }
-      const existing = guidelineMap.get(normalized) ?? [];
-      existing.push(c.extensionPath);
-      guidelineMap.set(normalized, existing);
     }
   }
+  const none = new Set<string>();
 
   const evidence: TraceLineEvidence[] = [];
 
-  // Attribute tool lines
   for (const line of toolLines) {
-    evidence.push(
-      attributeLine(
-        line,
-        'tool-line',
-        tokenize,
-        (l) => {
-          const toolName = extractToolName(l);
-          const snippetPart = l.replace(/^- \S+:\s*/, '');
-          const key = `${toolName}:${normalizeSnippet(snippetPart)}`;
-          return toolSnippetMap.get(key);
-        },
-        (l) => BUILT_IN_TOOLS.has(extractToolName(l)),
-      ),
-    );
+    const toolName = extractToolName(line);
+    const snippetPart = line.replace(/^- \S+:\s*/, '');
+    const paths = toolSnippetMap.get(`${toolName}:${normalizeSnippet(snippetPart)}`) ?? none;
+    evidence.push(attributeLine(line, 'tool-line', tokenize, paths, builtInPaths, false));
   }
 
-  // Attribute guideline lines
   for (const line of guidelineLines) {
+    const text = extractGuidelineText(line);
+    const paths = guidelineMap.get(text) ?? none;
     evidence.push(
-      attributeLine(
-        line,
-        'guideline-line',
-        tokenize,
-        (l) => guidelineMap.get(extractGuidelineText(l)),
-        (l) => BUILT_IN_GUIDELINES.has(extractGuidelineText(l)),
-      ),
+      attributeLine(line, 'guideline-line', tokenize, paths, builtInPaths, PI_CORE_RULES.has(text)),
     );
   }
 

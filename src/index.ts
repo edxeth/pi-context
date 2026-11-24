@@ -5,7 +5,7 @@ import { getAgentDir } from '@earendil-works/pi-coding-agent';
 import type { ExtensionFactory } from '@earendil-works/pi-coding-agent';
 
 import { attributeBasePrompt, extractBaseLines, extractContributions } from './base-trace/index.js';
-import type { BasePromptTraceResult } from './base-trace/index.js';
+import type { BasePromptTraceResult, ToolPromptSnapshot } from './base-trace/index.js';
 import {
   buildToolDefinitionsSection,
   estimateTokens,
@@ -43,42 +43,57 @@ function isSystemPromptOptions(value: unknown): value is SystemPromptOptions {
   return isRecord(value) && typeof value.cwd === 'string';
 }
 
-function isStringRecord(value: unknown): value is Record<string, string> {
-  return isRecord(value) && Object.values(value).every((item) => typeof item === 'string');
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === 'string');
 }
 
-function isStringArrayRecord(value: unknown): value is Record<string, string[]> {
-  return (
-    isRecord(value) &&
-    Object.values(value).every(
-      (item) => Array.isArray(item) && item.every((entry) => typeof entry === 'string'),
-    )
-  );
+/** Copy a record's own string entries into a Map; undefined when any value has the wrong type. */
+function ownEntries<T>(
+  value: unknown,
+  isValue: (item: unknown) => item is T,
+): Map<string, T> | undefined {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const entries = Object.entries(value);
+  const valid: [string, T][] = [];
+  for (const [key, item] of entries) {
+    if (!isValue(item)) {
+      return undefined;
+    }
+    valid.push([key, item]);
+  }
+  return new Map(valid);
 }
 
-/** Per-tool prompt text that Pi rendered into the current system prompt. */
-interface ToolPromptText {
-  toolSnippets: Record<string, string>;
-  toolGuidelines: Record<string, string[]>;
+function isString(value: unknown): value is string {
+  return typeof value === 'string';
 }
 
 /**
- * Read the per-tool snippets and guidelines from Pi's structured prompt options.
- * Returns undefined when the host does not expose them in the expected shape.
+ * Read the tool part of Pi's structured prompt options: which tools the prompt declares
+ * and the snippet and guidelines Pi rendered for each. Returns undefined when the host
+ * does not expose them in the expected shape.
  */
-function readToolPromptText(ctx: unknown): ToolPromptText | undefined {
+function readToolPromptSnapshot(ctx: unknown): ToolPromptSnapshot | undefined {
   if (!isRecord(ctx) || typeof ctx.getSystemPromptOptions !== 'function') {
     return undefined;
   }
   const value: unknown = ctx.getSystemPromptOptions.call(ctx);
-  if (!isRecord(value)) {
+  if (!isRecord(value) || !isStringArray(value.selectedTools)) {
     return undefined;
   }
-  const { toolSnippets, toolGuidelines } = value;
-  if (!isStringRecord(toolSnippets) || !isStringArrayRecord(toolGuidelines)) {
+  const hidden = isStringArray(value.hiddenTools) ? new Set(value.hiddenTools) : new Set<string>();
+  const toolSnippets = ownEntries(value.toolSnippets, isString);
+  const toolGuidelines = ownEntries(value.toolGuidelines, isStringArray);
+  if (!toolSnippets || !toolGuidelines) {
     return undefined;
   }
-  return { toolSnippets, toolGuidelines };
+  return {
+    declaredTools: value.selectedTools.filter((name) => !hidden.has(name)),
+    toolSnippets,
+    toolGuidelines,
+  };
 }
 
 /** Minimal Pi surface needed to re-apply persisted tool activation state. */
@@ -273,19 +288,26 @@ const EXTENSION: ExtensionFactory = (pi) => {
       const settings = loadSettings(settingsPath);
       const { skills, byName } = loadAllSkills(settings, undefined, agentDir);
 
-      // Source Trace reads only the running session: each live tool's recorded source
-      // path and the prompt text Pi rendered for it. It loads no extension and installs
-      // nothing, so it honors project trust, --no-extensions and settings filters.
-      const onRunTrace = (): Promise<BasePromptTraceResult> => {
-        const liveTools = pi.getAllTools();
-        const promptText = readToolPromptText(ctx);
+      // Source Trace reads only the running session: each live tool's recorded source and
+      // the prompt text Pi rendered for it. It loads no extension and installs nothing, so it
+      // honors project trust, --no-extensions and settings filters. The tool snapshot is
+      // taken now, with the displayed prompt, so later loadout changes cannot skew it.
+      const liveTools = pi.getAllTools();
+      const toolPromptSnapshot = readToolPromptSnapshot(ctx);
+      // During a run, ctx.getSystemPrompt() returns the per-run prompt, which
+      // before_agent_start handlers may have changed, while getSystemPromptOptions()
+      // returns Pi's base options. Matches are then not certain.
+      const capturedDuringRun = !ctx.isIdle();
 
+      const onRunTrace = (): Promise<BasePromptTraceResult> => {
         const baseSection = parsed.sections.find((s) => s.label.startsWith('System prompt'));
         const baseText = baseSection?.content ?? '';
         const { toolLines, guidelineLines } = extractBaseLines(baseText);
         const baseTokens = estimateTokens(baseText);
 
-        const contributions = promptText ? extractContributions(liveTools, promptText) : [];
+        const contributions = toolPromptSnapshot
+          ? extractContributions(liveTools, toolPromptSnapshot)
+          : [];
         const { buckets, evidence } = attributeBasePrompt(
           toolLines,
           guidelineLines,
@@ -293,6 +315,22 @@ const EXTENSION: ExtensionFactory = (pi) => {
           baseTokens,
           estimateTokens,
         );
+
+        const errors: BasePromptTraceResult['errors'] = [];
+        if (!toolPromptSnapshot) {
+          errors.push({
+            source: 'ctx.getSystemPromptOptions()',
+            message:
+              'Pi did not expose per-tool prompt text (selectedTools, toolSnippets, toolGuidelines); tool lines stay unattributed.',
+          });
+        }
+        if (capturedDuringRun) {
+          errors.push({
+            source: 'ctx.isIdle()',
+            message:
+              "Opened during a run: the prompt may include per-run changes that Pi's base prompt options do not show, so attribution is not certain.",
+          });
+        }
 
         return Promise.resolve({
           fingerprint: liveTools
@@ -303,15 +341,7 @@ const EXTENSION: ExtensionFactory = (pi) => {
           baseTokens,
           buckets,
           evidence,
-          errors: promptText
-            ? []
-            : [
-                {
-                  source: 'ctx.getSystemPromptOptions()',
-                  message:
-                    'Pi did not expose per-tool prompt text (toolSnippets, toolGuidelines); extension lines stay unattributed.',
-                },
-              ],
+          errors,
         });
       };
 

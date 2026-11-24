@@ -34,6 +34,7 @@ describe('attributeBasePrompt()', () => {
         snippet: 'Search the web',
         guidelines: [],
         extensionPath: '/home/user/.pi/extensions/web-access/index.ts',
+        builtIn: false,
       },
     ];
 
@@ -50,12 +51,62 @@ describe('attributeBasePrompt()', () => {
     expect(evidence?.contributors).toContain('/home/user/.pi/extensions/web-access/index.ts');
   });
 
-  it('attributes built-in tool lines to the built-in bucket', () => {
-    const result = attributeBasePrompt(builtInToolLines, builtInGuidelineLines, [], 100);
+  // Requirement: lines from tools that Pi itself provides and Pi's own rules land in the
+  // built-in bucket, decided by the tool's recorded source rather than its name.
+  it('attributes Pi-provided tool lines and Pi core rules to the built-in bucket', () => {
+    const contributions: ExtensionToolContribution[] = [
+      {
+        toolName: 'read',
+        snippet: 'Read file contents',
+        guidelines: [],
+        extensionPath: 'builtin:read',
+        builtIn: true,
+      },
+      {
+        toolName: 'bash',
+        snippet: 'Execute bash commands',
+        guidelines: [],
+        extensionPath: 'builtin:bash',
+        builtIn: true,
+      },
+    ];
+
+    const result = attributeBasePrompt(builtInToolLines, builtInGuidelineLines, contributions, 100);
 
     const builtIn = result.buckets.find((b) => b.id === 'built-in');
-    expect(builtIn).toBeDefined();
     expect(builtIn?.lineCount).toBe(builtInToolLines.length + builtInGuidelineLines.length);
+  });
+
+  // Requirement: an extension that registers a tool under a core name owns its line.
+  it('attributes a core-named tool from an extension to that extension', () => {
+    const contributions: ExtensionToolContribution[] = [
+      {
+        toolName: 'read',
+        snippet: 'Read file contents',
+        guidelines: [],
+        extensionPath: '/ext/better-read.ts',
+        builtIn: false,
+      },
+    ];
+
+    const result = attributeBasePrompt(['- read: Read file contents'], [], contributions, 100);
+
+    expect(result.evidence[0]?.bucket).toBe('extension');
+    expect(result.evidence[0]?.contributors).toStrictEqual(['/ext/better-read.ts']);
+  });
+
+  // Requirement: two tools from the same extension that declare one guideline credit that
+  // extension, not the multi-extension shared bucket.
+  it('keeps a guideline from two tools of one extension with that extension', () => {
+    const contributions: ExtensionToolContribution[] = [
+      { toolName: 'a', guidelines: ['Use carefully'], extensionPath: '/ext/x.ts', builtIn: false },
+      { toolName: 'b', guidelines: ['Use carefully'], extensionPath: '/ext/x.ts', builtIn: false },
+    ];
+
+    const result = attributeBasePrompt([], ['- Use carefully'], contributions, 100);
+
+    expect(result.evidence[0]?.bucket).toBe('extension');
+    expect(result.evidence[0]?.contributors).toStrictEqual(['/ext/x.ts']);
   });
 
   it('attributes guideline lines from extensions', () => {
@@ -65,6 +116,7 @@ describe('attributeBasePrompt()', () => {
         snippet: 'Search the web',
         guidelines: ['Always verify search results'],
         extensionPath: '/ext/web.ts',
+        builtIn: false,
       },
     ];
 
@@ -85,12 +137,14 @@ describe('attributeBasePrompt()', () => {
         snippet: 'Tool A',
         guidelines: ['Use carefully'],
         extensionPath: '/ext/a.ts',
+        builtIn: false,
       },
       {
         toolName: 'tool_b',
         snippet: 'Tool B',
         guidelines: ['Use carefully'],
         extensionPath: '/ext/b.ts',
+        builtIn: false,
       },
     ];
 
@@ -120,6 +174,7 @@ describe('attributeBasePrompt()', () => {
         snippet: 'Search the web',
         guidelines: ['Verify results'],
         extensionPath: '/ext/web.ts',
+        builtIn: false,
       },
     ];
 

@@ -14,6 +14,7 @@ type CommandHandler = (
     getSystemPromptOptions?(): unknown;
     getContextUsage(): { contextWindow?: number } | null;
     hasUI: boolean;
+    isIdle(): boolean;
     model?: { api?: string; provider?: string; contextWindow?: number };
   },
 ) => Promise<void>;
@@ -128,6 +129,18 @@ async function mountExtensionWithPersistedTools(
 
   return { pi, handlerFor };
 }
+
+// Source Trace must never load extensions or resolve packages; these spies record any attempt.
+const RESOURCE_LOADER_SPY = vi.fn();
+const PACKAGE_MANAGER_SPY = vi.fn();
+const DISCOVER_EXTENSIONS_SPY = vi.fn();
+
+vi.mock(import('@earendil-works/pi-coding-agent'), async (importOriginal) => ({
+  ...(await importOriginal()),
+  DefaultResourceLoader: RESOURCE_LOADER_SPY,
+  DefaultPackageManager: PACKAGE_MANAGER_SPY,
+  discoverAndLoadExtensions: DISCOVER_EXTENSIONS_SPY,
+}));
 
 const PARSE_SYSTEM_PROMPT_MOCK = vi.fn<ParserModule['parseSystemPrompt']>();
 const BUILD_TOOL_DEFINITIONS_SECTION_MOCK = vi.fn<ParserModule['buildToolDefinitionsSection']>();
@@ -262,6 +275,7 @@ describe('extension', () => {
           getSystemPromptOptions: () => ({ cwd: '/repo', skills: [] }),
           getContextUsage: () => null,
           hasUI: true,
+          isIdle: () => true,
         }),
       );
 
@@ -333,6 +347,7 @@ describe('extension', () => {
           getSystemPromptOptions: () => ({ cwd: '/repo', skills: [] }),
           getContextUsage: () => null,
           hasUI: true,
+          isIdle: () => true,
         }),
       );
 
@@ -390,6 +405,7 @@ describe('extension', () => {
       getSystemPromptOptions: () => promptOptions,
       getContextUsage: () => null,
       hasUI: false,
+      isIdle: () => true,
       model: { api: 'anthropic-messages', provider: 'openrouter' },
     });
 
@@ -451,6 +467,7 @@ describe('extension', () => {
       }),
       getContextUsage: () => null,
       hasUI: true,
+      isIdle: () => true,
     });
 
     const parsed = PARSE_SYSTEM_PROMPT_MOCK.mock.results.at(-1);
@@ -520,6 +537,7 @@ describe('extension', () => {
       }),
       getContextUsage: () => null,
       hasUI: true,
+      isIdle: () => true,
     });
 
     const reportCall = SHOW_REPORT_MOCK.mock.calls.at(-1);
@@ -591,6 +609,7 @@ describe('extension', () => {
         }),
         getContextUsage: () => null,
         hasUI: true,
+        isIdle: () => true,
       });
 
       const reportCall = SHOW_REPORT_MOCK.mock.calls.at(-1);
@@ -656,10 +675,46 @@ describe('source trace', () => {
     '',
     '<rules>',
     '- Verify results before citing',
+    '- Be concise in your responses',
     '</rules>',
   ].join('\n');
 
-  async function runTrace(promptOptions: unknown): Promise<BasePromptTraceResult> {
+  const LIVE_TOOLS = [
+    {
+      name: 'read',
+      description: 'Read',
+      parameters: {},
+      sourceInfo: { path: 'builtin:read', source: 'builtin' },
+    },
+    {
+      name: 'web_search',
+      description: 'Search',
+      parameters: {},
+      sourceInfo: { path: '/ext/web-search/index.ts', source: 'local' },
+    },
+    {
+      name: 'quiet_helper',
+      description: 'Hidden helper',
+      parameters: {},
+      sourceInfo: { path: '/ext/helper/index.ts', source: 'local' },
+    },
+  ];
+
+  const FULL_OPTIONS = {
+    cwd: '/repo',
+    selectedTools: ['read', 'web_search', 'quiet_helper'],
+    hiddenTools: ['quiet_helper'],
+    toolSnippets: { read: 'Read file contents', web_search: 'Search the web' },
+    toolGuidelines: {
+      web_search: ['Verify results before citing'],
+      quiet_helper: ['Verify results before citing'],
+    },
+  };
+
+  async function runTrace(
+    promptOptions: unknown,
+    options: { idle?: boolean } = {},
+  ): Promise<BasePromptTraceResult> {
     const root = mkdtempSync(join(tmpdir(), 'pi-token-burden-trace-'));
     const savedAgentDir = process.env.PI_CODING_AGENT_DIR;
     process.env.PI_CODING_AGENT_DIR = root;
@@ -687,20 +742,7 @@ describe('source trace', () => {
         registerCommand: vi.fn((_name: string, command: { handler: CommandHandler }) => {
           registeredCommand = command;
         }),
-        getAllTools: vi.fn(() => [
-          {
-            name: 'read',
-            description: 'Read',
-            parameters: {},
-            sourceInfo: { path: 'builtin:read' },
-          },
-          {
-            name: 'web_search',
-            description: 'Search',
-            parameters: {},
-            sourceInfo: { path: '/ext/web-search/index.ts' },
-          },
-        ]),
+        getAllTools: vi.fn(() => LIVE_TOOLS),
         getActiveTools: vi.fn(() => ['read', 'web_search']),
         setActiveTools: vi.fn(),
       };
@@ -714,6 +756,7 @@ describe('source trace', () => {
           getSystemPromptOptions: () => promptOptions,
           getContextUsage: () => null,
           hasUI: true,
+          isIdle: () => options.idle ?? true,
         }),
       );
 
@@ -729,18 +772,38 @@ describe('source trace', () => {
   }
 
   // Requirement: the trace attributes prompt lines from the running session's live tools
-  // (source path plus the prompt text Pi rendered), not from a second extension load.
+  // (recorded source plus the prompt text Pi rendered), not from a second extension load.
   it('attributes extension lines to the live tool source path', async () => {
-    const trace = await runTrace({
-      cwd: '/repo',
-      toolSnippets: { read: 'Read file contents', web_search: 'Search the web' },
-      toolGuidelines: { web_search: ['Verify results before citing'] },
-    });
+    const trace = await runTrace(FULL_OPTIONS);
 
     expect(trace.errors).toStrictEqual([]);
     const webBucket = trace.buckets.find((bucket) => bucket.id === '/ext/web-search/index.ts');
     expect(webBucket?.lineCount).toBe(2);
-    expect(trace.buckets.find((bucket) => bucket.id === 'built-in')?.lineCount).toBe(1);
+    // read (Pi-provided) and "Be concise" (a Pi core rule).
+    expect(trace.buckets.find((bucket) => bucket.id === 'built-in')?.lineCount).toBe(2);
+  });
+
+  // Requirement: a hidden tool renders no lines, so it is not credited for a guideline that
+  // an active tool also declares.
+  it('does not credit hidden tools', async () => {
+    const trace = await runTrace(FULL_OPTIONS);
+
+    expect(trace.buckets.find((bucket) => bucket.id === 'shared')).toBeUndefined();
+    expect(trace.buckets.find((bucket) => bucket.id === '/ext/helper/index.ts')).toBeUndefined();
+  });
+
+  // Requirement (regression for trust bypass and side effects): the trace must not load
+  // extensions, run their factories or resolve and install packages.
+  it('calls no Pi extension loader or package manager', async () => {
+    RESOURCE_LOADER_SPY.mockClear();
+    PACKAGE_MANAGER_SPY.mockClear();
+    DISCOVER_EXTENSIONS_SPY.mockClear();
+
+    await runTrace(FULL_OPTIONS);
+
+    expect(RESOURCE_LOADER_SPY).not.toHaveBeenCalled();
+    expect(PACKAGE_MANAGER_SPY).not.toHaveBeenCalled();
+    expect(DISCOVER_EXTENSIONS_SPY).not.toHaveBeenCalled();
   });
 
   // Requirement: when Pi does not expose per-tool prompt text, the trace reports itself as
@@ -752,5 +815,13 @@ describe('source trace', () => {
     expect(
       trace.buckets.find((bucket) => bucket.id === '/ext/web-search/index.ts'),
     ).toBeUndefined();
+  });
+
+  // Requirement: during a run the displayed prompt can differ from Pi's base options, so
+  // the trace must not claim to be complete.
+  it('reports a partial trace when opened during a run', async () => {
+    const trace = await runTrace(FULL_OPTIONS, { idle: false });
+
+    expect(trace.errors.map((error) => error.source)).toStrictEqual(['ctx.isIdle()']);
   });
 });
