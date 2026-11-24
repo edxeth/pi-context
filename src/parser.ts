@@ -843,6 +843,12 @@ function buildToolEnvelopeChildPayload(tool: ToolDefinitionInput, envelope: Tool
         type: 'object',
         properties: parameters.properties ?? {},
         required: parameters.required ?? [],
+        // Mirror pi-ai's Anthropic input_schema (additionalProperties since pi 1.6.0).
+        ...(parameters.additionalProperties === undefined
+          ? {}
+          : { additionalProperties: parameters.additionalProperties }),
+        ...(parameters.$defs === undefined ? {} : { $defs: parameters.$defs }),
+        ...(parameters.definitions === undefined ? {} : { definitions: parameters.definitions }),
       },
     };
   }

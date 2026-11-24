@@ -1048,6 +1048,40 @@ describe('buildToolDefinitionsSection()', () => {
     expect(section?.tokens).toBe(estimateTokens(JSON.stringify(openAiResponsesEnvelope)));
   });
 
+  // Pi's Anthropic input_schema keeps additionalProperties (since 1.6.0) and shared definitions.
+  it('keeps additionalProperties and $defs in the Anthropic input schema', () => {
+    const tools = [
+      {
+        name: 'lookup',
+        description: 'Lookup a value',
+        parameters: {
+          type: 'object',
+          properties: { q: { $ref: '#/$defs/query' } },
+          required: ['q'],
+          additionalProperties: false,
+          $defs: { query: { type: 'string' } },
+        },
+      },
+    ];
+
+    const section = buildToolDefinitionsSection(tools, undefined, ToolEnvelope.ANTHROPIC);
+    const anthropicEnvelope = [
+      {
+        name: 'lookup',
+        description: 'Lookup a value',
+        input_schema: {
+          type: 'object',
+          properties: { q: { $ref: '#/$defs/query' } },
+          required: ['q'],
+          additionalProperties: false,
+          $defs: { query: { type: 'string' } },
+        },
+      },
+    ];
+
+    expect(section?.tokens).toBe(estimateTokens(JSON.stringify(anthropicEnvelope)));
+  });
+
   it("matches Bedrock's default tool config without an explicit tool choice", () => {
     const tools = [
       {
