@@ -1,8 +1,11 @@
 import { existsSync, readFileSync } from 'node:fs';
-import * as os from 'node:os';
 import * as path from 'node:path';
 
-import { discoverAndLoadExtensions, SettingsManager } from '@earendil-works/pi-coding-agent';
+import {
+  DefaultResourceLoader,
+  getAgentDir,
+  SettingsManager,
+} from '@earendil-works/pi-coding-agent';
 import type { ExtensionFactory } from '@earendil-works/pi-coding-agent';
 
 import { attributeBasePrompt, extractBaseLines, extractContributions } from './base-trace/index.js';
@@ -21,25 +24,6 @@ import { loadAllSkills } from './skills.js';
 import { ToolActivationStore } from './tool-activation-store.js';
 import type { PromptSection, SystemPromptOptions } from './types.js';
 import { isRecord } from './utils.js';
-
-/**
- * Resolve the agent directory, matching pi's own resolution logic:
- * 1. Check PI_CODING_AGENT_DIR environment variable
- * 2. Fall back to ~/.pi/agent
- */
-function getAgentDir(): string {
-  const envDir = process.env.PI_CODING_AGENT_DIR;
-  if (envDir) {
-    if (envDir === '~') {
-      return os.homedir();
-    }
-    if (envDir.startsWith('~/')) {
-      return path.join(os.homedir(), envDir.slice(2));
-    }
-    return envDir;
-  }
-  return path.join(os.homedir(), '.pi', 'agent');
-}
 
 function getSystemPromptOptions(ctx: unknown): SystemPromptOptions | undefined {
   if (!isRecord(ctx)) {
@@ -256,13 +240,16 @@ const EXTENSION: ExtensionFactory = (pi) => {
       const { skills, byName } = loadAllSkills(settings, undefined, agentDir);
 
       const onRunTrace = async (): Promise<BasePromptTraceResult> => {
-        const sm = SettingsManager.create(process.cwd(), agentDir);
-        const configuredPaths = sm.getExtensionPaths();
-        const { extensions, errors: loadErrors } = await discoverAndLoadExtensions(
-          configuredPaths,
-          process.cwd(),
+        // Load the extension set the way Pi does at startup: packages, auto-discovered
+        // directories and settings entries, with "-path", "+path" and "!pattern" applied.
+        const cwd = process.cwd();
+        const loader = new DefaultResourceLoader({
+          cwd,
           agentDir,
-        );
+          settingsManager: SettingsManager.create(cwd, agentDir),
+        });
+        await loader.reload();
+        const { extensions, errors: loadErrors } = loader.getExtensions();
 
         const contributions = extractContributions(extensions);
 

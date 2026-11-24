@@ -1,4 +1,6 @@
 import { execSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 
 import { createIsolatedAgentDir, removeIsolatedAgentDir } from './agent-dir.js';
 import { TmuxHarness } from './tmux-harness.js';
@@ -149,5 +151,46 @@ describe('trace mode', () => {
     // Should show loading then complete again
     const lines = harness.waitFor('Trace complete', 15_000);
     expect(lines.join('\n')).toContain('Trace complete');
+  });
+});
+
+describe('trace mode with a disabled extension', () => {
+  let harness: TmuxHarness;
+  let agentDir: string;
+
+  beforeEach(() => {
+    agentDir = createIsolatedAgentDir();
+    // An auto-discovered extension that settings.json disables with Pi's exact-exclusion
+    // syntax. Loading it throws, so any load attempt shows up as a trace error.
+    const extensionsDir = path.join(agentDir, 'extensions');
+    fs.mkdirSync(extensionsDir);
+    fs.writeFileSync(
+      path.join(extensionsDir, 'disabled-fixture.ts'),
+      "throw new Error('disabled-fixture must not be loaded');\n",
+    );
+    fs.writeFileSync(
+      path.join(agentDir, 'settings.json'),
+      JSON.stringify({ extensions: ['-extensions/disabled-fixture.ts'] }),
+    );
+    harness = new TmuxHarness({ sessionName: 'e2e-trace-disabled', agentDir });
+    harness.start();
+    harness.waitForReady(15_000);
+    harness.sendKeys('/token-burden', 'Enter');
+    harness.waitFor('Token Burden', 10_000);
+  });
+
+  afterEach(() => {
+    harness.stop();
+    removeIsolatedAgentDir(agentDir);
+  });
+
+  // Requirement: the trace loads the extension set that Pi resolves from settings, so an
+  // extension disabled with a "-path" entry is neither loaded nor reported as an error.
+  it('completes without errors when settings disable an extension', () => {
+    navigateTo(harness, 'System prompt');
+    harness.sendKeys('t');
+
+    const text = harness.waitFor(/Trace (complete|partial)/, 15_000).join('\n');
+    expect(text).toContain('Trace complete');
   });
 });
