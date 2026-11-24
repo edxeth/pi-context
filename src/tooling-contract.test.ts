@@ -37,9 +37,15 @@ function lintSource(source: string, options: LintFixtureOptions = {}): LintResul
   }
 }
 
+// Each case spawns pnpm and a type-aware oxlint run, which can exceed Vitest's 5 s default on a loaded machine.
+const LINT_SPAWN_TIMEOUT_MS = 30_000;
+
 describe('TypeScript standards lint contract', () => {
-  it('enforces native assertion and Factory rules through the project config', () => {
-    const result = lintSource(`
+  it(
+    'enforces native assertion and Factory rules through the project config',
+    { timeout: LINT_SPAWN_TIMEOUT_MS },
+    () => {
+      const result = lintSource(`
       export type ContractStatus = "ready" | "done";
 
       export function readStatus(value: unknown): ContractStatus {
@@ -47,12 +53,13 @@ describe('TypeScript standards lint contract', () => {
       }
     `);
 
-    expect(result.status).not.toBe(0);
-    expect(result.output).toContain('consistent-type-assertions');
-    expect(result.output).toContain('no-exported-string-union-types');
-  });
+      expect(result.status).not.toBe(0);
+      expect(result.output).toContain('consistent-type-assertions');
+      expect(result.output).toContain('no-exported-string-union-types');
+    },
+  );
 
-  it('preserves as const literal narrowing', () => {
+  it('preserves as const literal narrowing', { timeout: LINT_SPAWN_TIMEOUT_MS }, () => {
     const result = lintSource(
       `
         const contractStatuses = ['ready', 'done'] as const;
