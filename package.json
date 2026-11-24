@@ -10,6 +10,7 @@
   "license": "MIT",
   "files": [
     "src/",
+    "scripts/install-git-hooks.mjs",
     "banner.png",
     "screenshot.png",
     "screenshot-drilldown-agents.png",
@@ -23,15 +24,12 @@
   "scripts": {
     "lint": "oxlint --type-aware -c .oxlintrc.json .",
     "lint:fix": "oxlint -c .oxlintrc.json --fix .",
-    "sandcastle": "tsx .sandcastle/afk-runner.ts",
     "format": "oxfmt --config .oxfmtrc.jsonc",
     "format:check": "oxfmt --config .oxfmtrc.jsonc --check",
     "typecheck": "tsc --noEmit",
-    "typecheck:sandcastle": "tsc --noEmit -p .sandcastle/tsconfig.json",
     "test": "vitest run",
     "test:e2e": "vitest run --config vitest.config.e2e.ts",
-    "test:sandcastle": "vitest run .sandcastle",
-    "prepare": "husky",
+    "prepare": "node scripts/install-git-hooks.mjs",
     "deadcode": "knip",
     "duplicates": "jscpd src/",
     "check": "bash scripts/check.sh",
@@ -45,28 +43,29 @@
     "yaml": "^2.9.0"
   },
   "devDependencies": {
-    "@ai-hero/sandcastle": "0.12.0",
+    "@earendil-works/pi-coding-agent": "1.1.0",
+    "@earendil-works/pi-tui": "1.1.0",
     "@factory/eslint-plugin": "0.1.0",
     "@total-typescript/shoehorn": "0.1.2",
     "@types/node": "^25.3.2",
     "changelogen": "^0.6.2",
     "fast-check": "^4.5.3",
     "husky": "^9.1.7",
-    "jscpd": "^4.0.8",
-    "knip": "^6.25.0",
-    "lint-staged": "^16.2.7",
-    "oxfmt": "^0.58.0",
+    "jscpd": "^4.3.0",
+    "knip": "^6.40.0",
+    "lint-staged": "^16.4.0",
+    "oxfmt": "^0.72.0",
     "oxlint": "^1.73.0",
     "oxlint-plugin-eslint": "^1.73.0",
     "oxlint-tsgolint": "^0.24.0",
-    "tsx": "^4.21.0",
+    "tsx": "^4.23.15",
     "typescript": "^7.0.2",
-    "vitest": "^4.0.18"
+    "vite": "^7.3.5",
+    "vitest": "^4.1.11"
   },
   "peerDependencies": {
-    "@earendil-works/pi-coding-agent": "*",
-    "@earendil-works/pi-tui": "*",
-    "@sinclair/typebox": "*"
+    "@earendil-works/pi-coding-agent": "^1.1.0",
+    "@earendil-works/pi-tui": "^1.1.0"
   },
   "packageManager": "pnpm@10.3.0",
   "pnpm": {

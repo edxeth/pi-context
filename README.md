@@ -31,7 +31,7 @@ To try it for a single session without installing, use `pi -e npm:pi-token-burde
 
 ### Requirements
 
-- Requires [pi](https://github.com/mariozechner/pi) 0.99.2 or later; verified with 0.99.2
+- Pi 1.1.0 or later (`@earendil-works/pi-coding-agent`)
 
 ## Usage
 
@@ -166,6 +166,10 @@ every session start (`/reload` included). The settings list is desired state:
 remove Manual through the overlay, not by hand-editing the frontmatter, or the
 flag returns on the next start. Skills renamed by an update need Manual set
 once more.
+
+Development pins the Pi SDK and TUI to 1.1.0 to match the supported host APIs.
+See [dependency audit exceptions](docs/security-audit-exceptions.md) for the
+remaining development-tooling advisory and its review conditions.
 
 ## Contributing
 

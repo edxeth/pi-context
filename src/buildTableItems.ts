@@ -7,17 +7,15 @@ export function buildTableItems(parsed: ParsedPrompt): TableItem[] {
     const pct = parsed.totalTokens > 0 ? (section.tokens / parsed.totalTokens) * 100 : 0;
 
     const children: TableItem[] | undefined = section.children?.length
-      ? section.children.map(
-          (child): TableItem => ({
-            label: child.label,
-            tokens: child.tokens,
-            chars: child.chars,
-            pct: parsed.totalTokens > 0 ? (child.tokens / parsed.totalTokens) * 100 : 0,
-            drillable: false,
-            content: child.content,
-            editPath: child.editPath,
-          }),
-        )
+      ? section.children.map((child): TableItem => ({
+          label: child.label,
+          tokens: child.tokens,
+          chars: child.chars,
+          pct: parsed.totalTokens > 0 ? (child.tokens / parsed.totalTokens) * 100 : 0,
+          drillable: false,
+          content: child.content,
+          editPath: child.editPath,
+        }))
       : undefined;
 
     return {
