@@ -1,39 +1,32 @@
-import { isRecord } from '../utils.js';
 import type { ExtensionToolContribution } from './types.js';
 
-interface LoadedExtensionLike {
-  path: string;
-  tools: ReadonlyMap<string, { definition: unknown }>;
+/** A registered tool as the running Pi session reports it through `pi.getAllTools()`. */
+interface LiveToolLike {
+  name: string;
+  sourceInfo: { path: string };
 }
 
-function stringArray(value: unknown): string[] {
-  return Array.isArray(value) && value.every((item) => typeof item === 'string') ? value : [];
+/** The per-tool prompt text Pi used for the current system prompt. */
+interface ToolPromptText {
+  toolSnippets: Readonly<Record<string, string>>;
+  toolGuidelines: Readonly<Record<string, readonly string[]>>;
 }
 
 /**
- * Extract tool contributions from loaded extension objects.
- *
- * Each tool's promptSnippet and promptGuidelines are collected along
- * with the extension path that registered them.
+ * Pair each live tool's source path with the prompt snippet and guidelines that
+ * Pi rendered for it. Reads only the running session's state; loads no extension.
  */
 export function extractContributions(
-  extensions: LoadedExtensionLike[],
+  tools: readonly LiveToolLike[],
+  promptText: ToolPromptText,
 ): ExtensionToolContribution[] {
-  const contributions: ExtensionToolContribution[] = [];
-
-  for (const ext of extensions) {
-    for (const [toolName, registered] of ext.tools) {
-      const definition = isRecord(registered.definition) ? registered.definition : {};
-      const snippet =
-        typeof definition.promptSnippet === 'string' ? definition.promptSnippet : undefined;
-      contributions.push({
-        toolName,
-        ...(snippet === undefined ? {} : { snippet }),
-        guidelines: stringArray(definition.promptGuidelines),
-        extensionPath: ext.path,
-      });
-    }
-  }
-
-  return contributions;
+  return tools.map((tool) => {
+    const snippet = promptText.toolSnippets[tool.name];
+    return {
+      toolName: tool.name,
+      ...(snippet === undefined ? {} : { snippet }),
+      guidelines: [...(promptText.toolGuidelines[tool.name] ?? [])],
+      extensionPath: tool.sourceInfo.path,
+    };
+  });
 }

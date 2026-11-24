@@ -1,11 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import * as path from 'node:path';
 
-import {
-  DefaultResourceLoader,
-  getAgentDir,
-  SettingsManager,
-} from '@earendil-works/pi-coding-agent';
+import { getAgentDir } from '@earendil-works/pi-coding-agent';
 import type { ExtensionFactory } from '@earendil-works/pi-coding-agent';
 
 import { attributeBasePrompt, extractBaseLines, extractContributions } from './base-trace/index.js';
@@ -45,6 +41,44 @@ function getSystemPromptOptions(ctx: unknown): SystemPromptOptions | undefined {
 
 function isSystemPromptOptions(value: unknown): value is SystemPromptOptions {
   return isRecord(value) && typeof value.cwd === 'string';
+}
+
+function isStringRecord(value: unknown): value is Record<string, string> {
+  return isRecord(value) && Object.values(value).every((item) => typeof item === 'string');
+}
+
+function isStringArrayRecord(value: unknown): value is Record<string, string[]> {
+  return (
+    isRecord(value) &&
+    Object.values(value).every(
+      (item) => Array.isArray(item) && item.every((entry) => typeof entry === 'string'),
+    )
+  );
+}
+
+/** Per-tool prompt text that Pi rendered into the current system prompt. */
+interface ToolPromptText {
+  toolSnippets: Record<string, string>;
+  toolGuidelines: Record<string, string[]>;
+}
+
+/**
+ * Read the per-tool snippets and guidelines from Pi's structured prompt options.
+ * Returns undefined when the host does not expose them in the expected shape.
+ */
+function readToolPromptText(ctx: unknown): ToolPromptText | undefined {
+  if (!isRecord(ctx) || typeof ctx.getSystemPromptOptions !== 'function') {
+    return undefined;
+  }
+  const value: unknown = ctx.getSystemPromptOptions.call(ctx);
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const { toolSnippets, toolGuidelines } = value;
+  if (!isStringRecord(toolSnippets) || !isStringArrayRecord(toolGuidelines)) {
+    return undefined;
+  }
+  return { toolSnippets, toolGuidelines };
 }
 
 /** Minimal Pi surface needed to re-apply persisted tool activation state. */
@@ -239,25 +273,19 @@ const EXTENSION: ExtensionFactory = (pi) => {
       const settings = loadSettings(settingsPath);
       const { skills, byName } = loadAllSkills(settings, undefined, agentDir);
 
-      const onRunTrace = async (): Promise<BasePromptTraceResult> => {
-        // Load the extension set the way Pi does at startup: packages, auto-discovered
-        // directories and settings entries, with "-path", "+path" and "!pattern" applied.
-        const cwd = process.cwd();
-        const loader = new DefaultResourceLoader({
-          cwd,
-          agentDir,
-          settingsManager: SettingsManager.create(cwd, agentDir),
-        });
-        await loader.reload();
-        const { extensions, errors: loadErrors } = loader.getExtensions();
-
-        const contributions = extractContributions(extensions);
+      // Source Trace reads only the running session: each live tool's recorded source
+      // path and the prompt text Pi rendered for it. It loads no extension and installs
+      // nothing, so it honors project trust, --no-extensions and settings filters.
+      const onRunTrace = (): Promise<BasePromptTraceResult> => {
+        const liveTools = pi.getAllTools();
+        const promptText = readToolPromptText(ctx);
 
         const baseSection = parsed.sections.find((s) => s.label.startsWith('System prompt'));
         const baseText = baseSection?.content ?? '';
         const { toolLines, guidelineLines } = extractBaseLines(baseText);
         const baseTokens = estimateTokens(baseText);
 
+        const contributions = promptText ? extractContributions(liveTools, promptText) : [];
         const { buckets, evidence } = attributeBasePrompt(
           toolLines,
           guidelineLines,
@@ -266,22 +294,25 @@ const EXTENSION: ExtensionFactory = (pi) => {
           estimateTokens,
         );
 
-        const traceErrors = loadErrors.map((e) => ({
-          source: e.path,
-          message: e.error,
-        }));
-
-        return {
-          fingerprint: extensions
-            .map((e) => e.path)
+        return Promise.resolve({
+          fingerprint: liveTools
+            .map((tool) => `${tool.name}@${tool.sourceInfo.path}`)
             .toSorted()
             .join('|'),
           generatedAt: new Date().toISOString(),
           baseTokens,
           buckets,
           evidence,
-          errors: traceErrors,
-        };
+          errors: promptText
+            ? []
+            : [
+                {
+                  source: 'ctx.getSystemPromptOptions()',
+                  message:
+                    'Pi did not expose per-tool prompt text (toolSnippets, toolGuidelines); extension lines stay unattributed.',
+                },
+              ],
+        });
       };
 
       await showReport(parsed, ctx, {

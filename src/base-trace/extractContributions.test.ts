@@ -1,104 +1,42 @@
-import { getRequiredItem } from '../utils.js';
 import { extractContributions } from './extractContributions.js';
 
-// We test with mock data that mirrors the shape of loaded Extension objects
-// from pi's loader. No actual extension loading in unit tests.
-
-function makeExtension(
-  path: string,
-  tools: { name: string; snippet?: string; guidelines?: string[] }[],
-) {
-  const toolsMap = new Map<
-    string,
-    {
-      definition: { promptSnippet?: string; promptGuidelines?: string[] };
-      extensionPath: string;
-    }
-  >();
-  for (const t of tools) {
-    toolsMap.set(t.name, {
-      definition: {
-        promptSnippet: t.snippet,
-        promptGuidelines: t.guidelines,
-      },
-      extensionPath: path,
-    });
-  }
-  return {
-    path,
-    resolvedPath: path,
-    tools: toolsMap,
-    handlers: new Map(),
-    commands: new Map(),
-    flags: new Map(),
-    shortcuts: new Map(),
-    messageRenderers: new Map(),
-  };
+function tool(name: string, path: string) {
+  return { name, sourceInfo: { path } };
 }
 
 describe('extractContributions()', () => {
-  it('extracts tool snippet and guidelines from a single extension', () => {
-    const ext = makeExtension('/ext/web.ts', [
+  // Requirement: attribution uses the source path Pi recorded for each live tool and the
+  // prompt text Pi rendered for it, without loading extensions again.
+  it('pairs each live tool with its rendered snippet, guidelines and source path', () => {
+    const result = extractContributions(
+      [tool('web_search', '/ext/web.ts'), tool('read', 'builtin:read')],
       {
-        name: 'web_search',
+        toolSnippets: { web_search: 'Search the web', read: 'Read files' },
+        toolGuidelines: { web_search: ['Verify results before citing'] },
+      },
+    );
+
+    expect(result).toStrictEqual([
+      {
+        toolName: 'web_search',
         snippet: 'Search the web',
         guidelines: ['Verify results before citing'],
+        extensionPath: '/ext/web.ts',
       },
+      { toolName: 'read', snippet: 'Read files', guidelines: [], extensionPath: 'builtin:read' },
     ]);
-
-    const result = extractContributions([ext]);
-
-    expect(result).toHaveLength(1);
-    const contribution = getRequiredItem(result, 0);
-    expect(contribution.toolName).toBe('web_search');
-    expect(contribution.snippet).toBe('Search the web');
-    expect(contribution.guidelines).toStrictEqual(['Verify results before citing']);
-    expect(contribution.extensionPath).toBe('/ext/web.ts');
   });
 
-  it('extracts multiple tools from one extension', () => {
-    const ext = makeExtension('/ext/multi.ts', [
-      { name: 'tool_a', snippet: 'Tool A' },
-      { name: 'tool_b', snippet: 'Tool B', guidelines: ['Be careful'] },
-    ]);
+  it('leaves the snippet out for a tool that Pi rendered without one', () => {
+    const [contribution] = extractContributions([tool('hidden_tool', '/ext/hidden.ts')], {
+      toolSnippets: {},
+      toolGuidelines: {},
+    });
 
-    const result = extractContributions([ext]);
-
-    expect(result).toHaveLength(2);
-    expect(result.map((c) => c.toolName)).toStrictEqual(['tool_a', 'tool_b']);
-  });
-
-  it('extracts contributions from multiple extensions', () => {
-    const ext1 = makeExtension('/ext/a.ts', [{ name: 'tool_a', snippet: 'Snippet A' }]);
-    const ext2 = makeExtension('/ext/b.ts', [{ name: 'tool_b', snippet: 'Snippet B' }]);
-
-    const result = extractContributions([ext1, ext2]);
-
-    expect(result).toHaveLength(2);
-    expect(getRequiredItem(result, 0).extensionPath).toBe('/ext/a.ts');
-    expect(getRequiredItem(result, 1).extensionPath).toBe('/ext/b.ts');
-  });
-
-  it('skips tools without promptSnippet', () => {
-    const ext = makeExtension('/ext/no-snippet.ts', [{ name: 'hidden_tool' }]);
-
-    const result = extractContributions([ext]);
-
-    expect(result).toHaveLength(1);
-    expect(getRequiredItem(result, 0).snippet).toBeUndefined();
-  });
-
-  it('returns empty guidelines array when tool has none', () => {
-    const ext = makeExtension('/ext/no-guidelines.ts', [
-      { name: 'simple_tool', snippet: 'Simple' },
-    ]);
-
-    const result = extractContributions([ext]);
-
-    expect(getRequiredItem(result, 0).guidelines).toStrictEqual([]);
-  });
-
-  it('returns empty array for no extensions', () => {
-    expect(extractContributions([])).toStrictEqual([]);
+    expect(contribution).toStrictEqual({
+      toolName: 'hidden_tool',
+      guidelines: [],
+      extensionPath: '/ext/hidden.ts',
+    });
   });
 });

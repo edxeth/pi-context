@@ -4,6 +4,7 @@ import { join } from 'node:path';
 
 import { fromPartial } from '@total-typescript/shoehorn';
 
+import type { BasePromptTraceResult } from './base-trace/index.js';
 import type { ParsedPrompt, PromptSection } from './types.js';
 
 type CommandHandler = (
@@ -48,6 +49,7 @@ interface ReportViewModule {
     options?: {
       onToolToggle?: (toolName: string, activeToolNames: string[]) => PromptSection | null;
       persistedDisabledTools?: readonly string[];
+      onRunTrace?: () => Promise<BasePromptTraceResult>;
     },
   ): Promise<void>;
 }
@@ -640,5 +642,115 @@ describe('extension', () => {
       process.env.PI_CODING_AGENT_DIR = savedAgentDir;
       rmSync(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe('source trace', () => {
+  const SYSTEM_PROMPT = [
+    'You are an expert coding assistant.',
+    '',
+    '<tools>',
+    '- read: Read file contents',
+    '- web_search: Search the web',
+    '</tools>',
+    '',
+    '<rules>',
+    '- Verify results before citing',
+    '</rules>',
+  ].join('\n');
+
+  async function runTrace(promptOptions: unknown): Promise<BasePromptTraceResult> {
+    const root = mkdtempSync(join(tmpdir(), 'pi-token-burden-trace-'));
+    const savedAgentDir = process.env.PI_CODING_AGENT_DIR;
+    process.env.PI_CODING_AGENT_DIR = root;
+    try {
+      PARSE_SYSTEM_PROMPT_MOCK.mockReturnValue({
+        sections: [
+          {
+            label: 'System prompt [SYSTEM.md]',
+            chars: SYSTEM_PROMPT.length,
+            tokens: SYSTEM_PROMPT.length,
+            content: SYSTEM_PROMPT,
+          },
+        ],
+        totalChars: SYSTEM_PROMPT.length,
+        totalTokens: SYSTEM_PROMPT.length,
+        skills: [],
+      });
+      BUILD_TOOL_DEFINITIONS_SECTION_MOCK.mockReturnValue(null);
+      ESTIMATE_TOKENS_MOCK.mockImplementation((text) => text.length);
+      SHOW_REPORT_MOCK.mockResolvedValue(undefined);
+
+      let registeredCommand: { handler: CommandHandler } | undefined;
+      const pi = {
+        on: vi.fn(),
+        registerCommand: vi.fn((_name: string, command: { handler: CommandHandler }) => {
+          registeredCommand = command;
+        }),
+        getAllTools: vi.fn(() => [
+          {
+            name: 'read',
+            description: 'Read',
+            parameters: {},
+            sourceInfo: { path: 'builtin:read' },
+          },
+          {
+            name: 'web_search',
+            description: 'Search',
+            parameters: {},
+            sourceInfo: { path: '/ext/web-search/index.ts' },
+          },
+        ]),
+        getActiveTools: vi.fn(() => ['read', 'web_search']),
+        setActiveTools: vi.fn(),
+      };
+
+      const { default: extension } = await import('./index.js');
+      await extension(fromPartial(pi));
+      await requireHandler(registeredCommand?.handler ?? null)(
+        [],
+        fromPartial({
+          getSystemPrompt: () => SYSTEM_PROMPT,
+          getSystemPromptOptions: () => promptOptions,
+          getContextUsage: () => null,
+          hasUI: true,
+        }),
+      );
+
+      const onRunTrace = SHOW_REPORT_MOCK.mock.calls.at(-1)?.[2]?.onRunTrace;
+      if (!onRunTrace) {
+        throw new Error('showReport received no onRunTrace callback');
+      }
+      return await onRunTrace();
+    } finally {
+      process.env.PI_CODING_AGENT_DIR = savedAgentDir;
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+
+  // Requirement: the trace attributes prompt lines from the running session's live tools
+  // (source path plus the prompt text Pi rendered), not from a second extension load.
+  it('attributes extension lines to the live tool source path', async () => {
+    const trace = await runTrace({
+      cwd: '/repo',
+      toolSnippets: { read: 'Read file contents', web_search: 'Search the web' },
+      toolGuidelines: { web_search: ['Verify results before citing'] },
+    });
+
+    expect(trace.errors).toStrictEqual([]);
+    const webBucket = trace.buckets.find((bucket) => bucket.id === '/ext/web-search/index.ts');
+    expect(webBucket?.lineCount).toBe(2);
+    expect(trace.buckets.find((bucket) => bucket.id === 'built-in')?.lineCount).toBe(1);
+  });
+
+  // Requirement: when Pi does not expose per-tool prompt text, the trace reports itself as
+  // partial instead of claiming a complete attribution.
+  it('reports a partial trace when Pi exposes no per-tool prompt text', async () => {
+    const trace = await runTrace({ cwd: '/repo' });
+
+    expect(trace.errors).toHaveLength(1);
+    expect(
+      trace.buckets.find((bucket) => bucket.id === '/ext/web-search/index.ts'),
+    ).toBeUndefined();
   });
 });
