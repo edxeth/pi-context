@@ -43,8 +43,8 @@
     "yaml": "^2.9.0"
   },
   "devDependencies": {
-    "@earendil-works/pi-coding-agent": "1.1.0",
-    "@earendil-works/pi-tui": "1.1.0",
+    "@earendil-works/pi-coding-agent": "1.6.0",
+    "@earendil-works/pi-tui": "1.6.0",
     "@factory/eslint-plugin": "0.1.0",
     "@total-typescript/shoehorn": "0.1.2",
     "@types/node": "^25.3.2",
@@ -61,11 +61,11 @@
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vite": "^7.3.5",
-    "vitest": "^4.1.11"
+    "vitest": "^4.1.12"
   },
   "peerDependencies": {
-    "@earendil-works/pi-coding-agent": "^1.1.0",
-    "@earendil-works/pi-tui": "^1.1.0"
+    "@earendil-works/pi-coding-agent": "^1.6.0",
+    "@earendil-works/pi-tui": "^1.6.0"
   },
   "packageManager": "pnpm@10.3.0",
   "pnpm": {

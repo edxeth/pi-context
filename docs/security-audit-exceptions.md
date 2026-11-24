@@ -4,7 +4,7 @@
 
 The full development audit is not clean. This document records a specific residual risk; it does not suppress `pnpm audit`, alter lint rules, or accept unrelated future findings.
 
-Development uses `@earendil-works/pi-coding-agent` and `@earendil-works/pi-tui` 1.1.0. The extension requires the corresponding 1.x host APIs from 1.1.0. Run `pnpm audit --json` after dependency changes and reassess the actual dependency paths.
+Development uses `@earendil-works/pi-coding-agent` and `@earendil-works/pi-tui` 1.6.0. The extension requires the corresponding 1.x host APIs from 1.6.0. Run `pnpm audit --json` after dependency changes and reassess the actual dependency paths.
 
 ## Braces stack-exhaustion denial of service
 

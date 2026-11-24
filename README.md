@@ -31,7 +31,7 @@ To try it for a single session without installing, use `pi -e npm:pi-token-burde
 
 ### Requirements
 
-- Pi 1.1.0 or later (`@earendil-works/pi-coding-agent`)
+- Pi 1.6.0 or later (`@earendil-works/pi-coding-agent`)
 
 ## Usage
 
@@ -167,7 +167,7 @@ remove Manual through the overlay, not by hand-editing the frontmatter, or the
 flag returns on the next start. Skills renamed by an update need Manual set
 once more.
 
-Development pins the Pi SDK and TUI to 1.1.0 to match the supported host APIs.
+Development pins the Pi SDK and TUI to 1.6.0 to match the supported host APIs.
 See [dependency audit exceptions](docs/security-audit-exceptions.md) for the
 remaining development-tooling advisory and its review conditions.
 
