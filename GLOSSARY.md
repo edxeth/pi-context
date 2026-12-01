@@ -25,20 +25,24 @@ The effective tool/function schema payload assembled from active pi core tools, 
 _Avoid_: tool prompt, tool text, tools in prompt
 
 **Skill Management Session**:
-A pending editing session for skill visibility states before changes are saved to pi settings and skill frontmatter.
+A pending editing session for skill visibility states before changes are saved to pi settings (Disabled) and the extension's settings file (Manual/Enabled).
 _Avoid_: skill toggle state, skill UI state
 
 **Skill Visibility State**:
-The user-visible state of a skill: Enabled, Manual, or Disabled. Manual maps to Pi's native `disable-model-invocation: true` frontmatter (the model cannot see or call the skill; the user can via `/skill:name`); Disabled maps to Pi's native `-path` denylist entry in settings.
+The user-visible state of a skill: Enabled, Manual, or Disabled. Manual has the meaning of Pi's native `disable-model-invocation: true` (the model cannot see or call the skill; the user can via `/skill:name`); the extension applies it at runtime from its settings file or honours it from the skill's own frontmatter. Disabled maps to Pi's native `-path` denylist entry in settings.
 _Avoid_: disable mode, toggle value
 
 **Skill Visibility Store**:
-The durable persistence module for Skill Visibility State in pi settings and skill frontmatter.
+The durable persistence module for Skill Visibility State: `-path` entries in pi settings for Disabled, and the `skills["disable-model-invocation"]` map in `pi-token-burden.json` for Manual (`true`) and for Enabled over an author-shipped flag (`false`). It never writes a SKILL.md.
 _Avoid_: skill persistence, toggle storage
 
-**Manual Desired State**:
-The update-proof record of Manual skill names in settings (`tokenBurdenManualSkills`), healed back into SKILL.md frontmatter at session start after skill managers reinstall directories.
-_Avoid_: manual cache, frontmatter backup
+**Skill Invocation Override**:
+The runtime application of the `skills["disable-model-invocation"]` map in `pi-token-burden.json` to the run's skill list (`before_agent_start`) and to the measured idle prompt. A pi-subagents helper annotation (`PI_SUBAGENT_SKILL_VISIBILITY`) wins for the names it annotates. Applies only in sessions that load the extension.
+_Avoid_: manual cache, frontmatter heal, hidden skills
+
+**Token Burden Settings File**:
+`<agentDir>/pi-token-burden.json`, the extension's own state: `skills["disable-model-invocation"]` and `tools` (`-name` entries). Replaces the settings.json keys `tokenBurdenManualSkills` and `tokenBurdenDisabledTools`, which a one-time migration moves.
+_Avoid_: extension keys in settings.json
 
 **Source Trace**:
 An attribution report for the exact Tool Prompt Text spans. It connects visible `Available tools` and `Guidelines` text to Pi Core, SDK/custom, extension, shared, or unattributed evidence.
@@ -56,6 +60,7 @@ _Avoid_: trace UI state, attribution helper
 - **Combined Tool Definitions** child rows explain tool-schema contributors.
 - A **Skill Management Session** changes **Skill Visibility State** values before persistence.
 - A **Skill Visibility Store** persists **Skill Visibility State** values after a **Skill Management Session** save.
+- The **Skill Invocation Override** applies the Manual part of the **Token Burden Settings File** at runtime.
 - **Skill Visibility State** affects the Skill Catalog **Budget Section** token count.
 - A **Source Trace** explains the selected Tool Prompt Text **Budget Section** spans.
 - A **Source Trace Report** presents **Source Trace** buckets and evidence to the overlay.
