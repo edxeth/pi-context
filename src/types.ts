@@ -191,3 +191,17 @@ export interface MigrationInput {
   /** SKILL.md path of each discovered skill, by name; called only when old Manual names exist. */
   readonly discoverSkillFiles: () => ReadonlyMap<string, string>;
 }
+
+/** Where to look for skills; mirrors the inputs of Pi's own skill discovery. */
+export interface LoadSkillsOptions {
+  /** Pi's agent directory (`getAgentDir()`, honours PI_CODING_AGENT_DIR): user skills, settings base, packages. */
+  agentDir: string;
+  /** The session's working directory (`ctx.cwd`): root of project skills. */
+  cwd: string;
+  /** `ctx.isProjectTrusted()`: Pi loads project skills only when true. */
+  projectTrusted: boolean;
+  /** Scan only these paths instead of the default roots (tests). */
+  overrideDirs?: string[];
+  /** The extension's `disable-model-invocation` map. */
+  skillInvocation?: ReadonlyMap<string, boolean>;
+}

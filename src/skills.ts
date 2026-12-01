@@ -15,7 +15,7 @@ import { parse as parseYaml } from 'yaml';
 
 import { DisableMode } from './enums.js';
 import { estimateTokens } from './parser.js';
-import type { Settings, SkillInfo } from './types.js';
+import type { LoadSkillsOptions, Settings, SkillInfo } from './types.js';
 import { getRequiredItem, isRecord } from './utils.js';
 
 // ---------------------------------------------------------------------------
@@ -908,19 +908,15 @@ function collectAncestorAgentsSkillDirs(startDir: string): string[] {
 /**
  * Discover all skills from the filesystem, matching pi scan order.
  *
- * `agentDir` is Pi's agent directory (`getAgentDir()`, which honours
- * PI_CODING_AGENT_DIR): it holds the user skills and is the base for relative
- * settings paths and packages. Pass `overrideDirs` to limit default scanning
- * (used by tests). Mode precedence: a Disabled `-path` entry, then
- * `skillInvocation` (the extension's `disable-model-invocation` map, true =
- * Manual), then frontmatter.
+ * Mode precedence: a Disabled `-path` entry, then `skillInvocation` (the
+ * extension's `disable-model-invocation` map, true = Manual), then frontmatter.
  */
 export function loadAllSkills(
   settings: Settings,
-  overrideDirs: string[] | undefined,
-  agentDir: string,
-  skillInvocation: ReadonlyMap<string, boolean> = new Map(),
+  options: LoadSkillsOptions,
 ): { skills: SkillInfo[]; byName: Map<string, SkillInfo> } {
+  const { agentDir, cwd, projectTrusted, overrideDirs } = options;
+  const skillInvocation: ReadonlyMap<string, boolean> = options.skillInvocation ?? new Map();
   const resolvedSettingsBaseDir = agentDir;
 
   const disableRules = createSkillDisableRules(settings, resolvedSettingsBaseDir);
@@ -928,8 +924,10 @@ export function loadAllSkills(
   const visitedRealPaths = new Set<string>();
 
   const defaultScanDirs = [
-    path.join(process.cwd(), '.pi', 'skills'),
-    ...collectAncestorAgentsSkillDirs(process.cwd()),
+    // Pi loads project skills only from a trusted project.
+    ...(projectTrusted
+      ? [path.join(cwd, '.pi', 'skills'), ...collectAncestorAgentsSkillDirs(cwd)]
+      : []),
     // Pi's user skill roots: <agentDir>/skills and ~/.agents/skills.
     path.join(agentDir, 'skills'),
     path.join(os.homedir(), '.agents', 'skills'),

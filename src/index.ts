@@ -178,13 +178,14 @@ function createProblemReporter(): (
 async function runLegacyMigration(
   agentDir: string,
   settingsPath: string,
+  project: { cwd: string; projectTrusted: boolean },
 ): Promise<MigrationReport> {
   try {
     return await migrateLegacySettings({
       settingsPath,
       stateFilePath: tokenBurdenSettingsPath(agentDir),
       discoverSkillFiles: () => {
-        const { byName } = loadAllSkills(loadSettings(settingsPath), undefined, agentDir);
+        const { byName } = loadAllSkills(loadSettings(settingsPath), { agentDir, ...project });
         return new Map([...byName].map(([name, skill]) => [name, skill.filePath]));
       },
     });
@@ -290,7 +291,10 @@ const EXTENSION: ExtensionFactory = (pi) => {
   pi.on('session_start', async (_event, ctx) => {
     const agentDir = getAgentDir();
     const settingsPath = path.join(agentDir, 'settings.json');
-    const migration = await runLegacyMigration(agentDir, settingsPath);
+    const migration = await runLegacyMigration(agentDir, settingsPath, {
+      cwd: ctx.cwd,
+      projectTrusted: ctx.isProjectTrusted(),
+    });
     notifyMigration(migration, ctx);
     const { settings, problems } = readTokenBurdenSettings(tokenBurdenSettingsPath(agentDir));
     // One deduplicated path: a file error the migration hit is shown once.
@@ -423,7 +427,12 @@ const EXTENSION: ExtensionFactory = (pi) => {
 
       const visibilityStore = new SkillVisibilityStore(settingsPath, stateFilePath, agentDir);
       const settings = loadSettings(settingsPath);
-      const { skills, byName } = loadAllSkills(settings, undefined, agentDir, skillInvocation);
+      const { skills, byName } = loadAllSkills(settings, {
+        agentDir,
+        cwd: ctx.cwd,
+        projectTrusted: ctx.isProjectTrusted(),
+        skillInvocation,
+      });
 
       // Source Trace reads only the running session: each live tool's recorded source and
       // the prompt text Pi rendered for it. It loads no extension and installs nothing, so it

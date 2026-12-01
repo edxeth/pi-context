@@ -16,6 +16,8 @@ type CommandHandler = (
     getContextUsage(): { contextWindow?: number } | null;
     hasUI: boolean;
     isIdle(): boolean;
+    cwd: string;
+    isProjectTrusted(): boolean;
     model?: { api?: string; provider?: string; contextWindow?: number };
     ui?: { notify: (message: string, level?: string) => void };
   },
@@ -146,11 +148,20 @@ async function mountExtensionInAgentDir(
       throw new Error(`no handler registered for ${event}`);
     }
     return (arg?: unknown) =>
-      Promise.resolve(handler(arg ?? { type: event, reason: 'startup' }, { ui: { notify } }));
+      Promise.resolve(
+        handler(arg ?? { type: event, reason: 'startup' }, {
+          ui: { notify },
+          cwd: root,
+          isProjectTrusted: () => true,
+        }),
+      );
   };
 
   return { pi, handlerFor, notify, root };
 }
+
+/** A working directory without project skills, for command contexts. */
+const NO_PROJECT_DIR = '/nonexistent-pi-token-burden-project';
 
 // Source Trace must never load extensions or resolve packages; these spies record any attempt.
 const RESOURCE_LOADER_SPY = vi.fn();
@@ -317,6 +328,8 @@ describe('extension', () => {
           getContextUsage: () => null,
           hasUI: true,
           isIdle: () => true,
+          cwd: NO_PROJECT_DIR,
+          isProjectTrusted: () => true,
         }),
       );
 
@@ -388,6 +401,8 @@ describe('extension', () => {
           getContextUsage: () => null,
           hasUI: true,
           isIdle: () => true,
+          cwd: NO_PROJECT_DIR,
+          isProjectTrusted: () => true,
         }),
       );
 
@@ -446,6 +461,8 @@ describe('extension', () => {
       getContextUsage: () => null,
       hasUI: false,
       isIdle: () => true,
+      cwd: NO_PROJECT_DIR,
+      isProjectTrusted: () => true,
       model: { api: 'anthropic-messages', provider: 'openrouter' },
     });
 
@@ -508,6 +525,8 @@ describe('extension', () => {
       getContextUsage: () => null,
       hasUI: true,
       isIdle: () => true,
+      cwd: NO_PROJECT_DIR,
+      isProjectTrusted: () => true,
     });
 
     const parsed = PARSE_SYSTEM_PROMPT_MOCK.mock.results.at(-1);
@@ -578,6 +597,8 @@ describe('extension', () => {
       getContextUsage: () => null,
       hasUI: true,
       isIdle: () => true,
+      cwd: NO_PROJECT_DIR,
+      isProjectTrusted: () => true,
     });
 
     const reportCall = SHOW_REPORT_MOCK.mock.calls.at(-1);
@@ -650,6 +671,8 @@ describe('extension', () => {
         getContextUsage: () => null,
         hasUI: true,
         isIdle: () => true,
+        cwd: NO_PROJECT_DIR,
+        isProjectTrusted: () => true,
       });
 
       const reportCall = SHOW_REPORT_MOCK.mock.calls.at(-1);
@@ -841,6 +864,8 @@ describe('extension', () => {
         getContextUsage: () => null,
         hasUI: true,
         isIdle: () => true,
+        cwd: NO_PROJECT_DIR,
+        isProjectTrusted: () => true,
         ui: { notify },
       }),
     );
@@ -1036,6 +1061,8 @@ describe('extension', () => {
       getContextUsage: () => null,
       hasUI: true,
       isIdle: () => true,
+      cwd: NO_PROJECT_DIR,
+      isProjectTrusted: () => true,
     });
 
     expect(PARSE_SYSTEM_PROMPT_MOCK).toHaveBeenLastCalledWith(
@@ -1149,6 +1176,8 @@ describe('source trace', () => {
           getContextUsage: () => null,
           hasUI: true,
           isIdle: () => options.idle ?? true,
+          cwd: NO_PROJECT_DIR,
+          isProjectTrusted: () => true,
         }),
       );
 

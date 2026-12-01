@@ -18,6 +18,9 @@ import { getRequiredItem } from './utils.js';
 /** An agent dir with nothing in it, for tests that pass every skill path explicitly. */
 const NO_AGENT_DIR = path.join(os.tmpdir(), 'pi-token-burden-test-no-agent-dir');
 
+/** Skill roots for tests that pass every skill path explicitly. */
+const TEST_ROOTS = { agentDir: NO_AGENT_DIR, cwd: NO_AGENT_DIR, projectTrusted: true };
+
 function withTemporaryHome<T>(homePath: string, fn: () => T): T {
   const previousHome = process.env.HOME;
   process.env.HOME = homePath;
@@ -384,12 +387,46 @@ describe('loadAllSkills()', () => {
       writeSkill(path.join(home, '.agents', 'skills'), 'home-agents-skill');
       writeSkill(path.join(home, '.pi', 'agent', 'skills'), 'default-dir-skill');
 
-      const { byName } = withTemporaryHome(home, () => loadAllSkills({}, undefined, agentDir));
+      const { byName } = withTemporaryHome(home, () =>
+        loadAllSkills({}, { ...TEST_ROOTS, agentDir, cwd: path.join(tmpDir, 'no-project') }),
+      );
 
       expect([...byName.keys()].filter((name) => name.endsWith('-skill')).toSorted()).toEqual([
         'agent-dir-skill',
         'home-agents-skill',
       ]);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  // Pi loads .pi/skills and ancestor .agents/skills only from a trusted project.
+  it('lists project skills only when the project is trusted', () => {
+    const { tmpDir } = makeTmpDir();
+    try {
+      const home = path.join(tmpDir, 'home');
+      const agentDir = path.join(tmpDir, 'agent');
+      const project = path.join(tmpDir, 'project');
+      const writeSkill = (root: string, name: string) => {
+        fs.mkdirSync(path.join(root, name), { recursive: true });
+        fs.writeFileSync(
+          path.join(root, name, 'SKILL.md'),
+          `---\nname: ${name}\ndescription: ${name} skill\n---\n`,
+        );
+      };
+      writeSkill(path.join(agentDir, 'skills'), 'user-skill');
+      writeSkill(path.join(project, '.pi', 'skills'), 'project-pi-skill');
+      writeSkill(path.join(project, '.agents', 'skills'), 'project-agents-skill');
+
+      const names = (projectTrusted: boolean) =>
+        withTemporaryHome(home, () =>
+          [...loadAllSkills({}, { agentDir, cwd: project, projectTrusted }).byName.keys()]
+            .filter((name) => name.endsWith('-skill'))
+            .toSorted(),
+        );
+
+      expect(names(true)).toEqual(['project-agents-skill', 'project-pi-skill', 'user-skill']);
+      expect(names(false)).toEqual(['user-skill']);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -412,7 +449,10 @@ describe('loadAllSkills()', () => {
         '---\nname: dupe-skill\ndescription: Second copy\n---\n',
       );
 
-      const { skills, byName } = loadAllSkills({}, [userSkillsDir], NO_AGENT_DIR);
+      const { skills, byName } = loadAllSkills(
+        {},
+        { ...TEST_ROOTS, overrideDirs: [userSkillsDir] },
+      );
 
       const dupe = byName.get('dupe-skill');
       expect(dupe).toBeDefined();
@@ -440,7 +480,7 @@ describe('loadAllSkills()', () => {
         skills: [`-${skillDir}`],
       };
 
-      const { byName } = loadAllSkills(settings, [userSkillsDir], NO_AGENT_DIR);
+      const { byName } = loadAllSkills(settings, { ...TEST_ROOTS, overrideDirs: [userSkillsDir] });
       const skill = byName.get('my-skill');
 
       expect(skill?.mode).toBe(DisableMode.DISABLED);
@@ -466,7 +506,10 @@ describe('loadAllSkills()', () => {
           skills: ['-skills/my-skill'],
         };
 
-        const { byName } = loadAllSkills(settings, [agentSkillsDir], NO_AGENT_DIR);
+        const { byName } = loadAllSkills(settings, {
+          ...TEST_ROOTS,
+          overrideDirs: [agentSkillsDir],
+        });
         expect(byName.get('my-skill')?.mode).toBe(DisableMode.DISABLED);
       });
     } finally {
@@ -488,8 +531,7 @@ describe('loadAllSkills()', () => {
 
       const { byName } = loadAllSkills(
         { skills: ['!excluded-skill'] },
-        [userSkillsDir],
-        NO_AGENT_DIR,
+        { ...TEST_ROOTS, overrideDirs: [userSkillsDir] },
       );
 
       expect(byName.get('excluded-skill')?.mode).toBe(DisableMode.DISABLED);
@@ -514,7 +556,7 @@ describe('loadAllSkills()', () => {
         '---\nname: nested-skill\ndescription: Nested\n---\n',
       );
 
-      const { byName } = loadAllSkills({}, [agentsSkillsDir], NO_AGENT_DIR);
+      const { byName } = loadAllSkills({}, { ...TEST_ROOTS, overrideDirs: [agentsSkillsDir] });
 
       expect(byName.has('root-md')).toBeFalsy();
       expect(byName.has('nested-skill')).toBeTruthy();
@@ -533,7 +575,7 @@ describe('loadAllSkills()', () => {
         '---\nname: manual-skill\ndescription: Manual-only\ndisable-model-invocation: true\n---\n',
       );
 
-      const { byName } = loadAllSkills({}, [userSkillsDir], NO_AGENT_DIR);
+      const { byName } = loadAllSkills({}, { ...TEST_ROOTS, overrideDirs: [userSkillsDir] });
       const skill = byName.get('manual-skill');
 
       expect(skill?.mode).toBe(DisableMode.MANUAL);
@@ -562,13 +604,15 @@ describe('loadAllSkills()', () => {
 
       const { byName } = loadAllSkills(
         { skills: [`-${disabledDir}`] },
-        [userSkillsDir],
-        NO_AGENT_DIR,
-        new Map([
-          ['map-manual', true],
-          ['map-shown', false],
-          ['map-disabled', false],
-        ]),
+        {
+          ...TEST_ROOTS,
+          overrideDirs: [userSkillsDir],
+          skillInvocation: new Map([
+            ['map-manual', true],
+            ['map-shown', false],
+            ['map-disabled', false],
+          ]),
+        },
       );
 
       expect(byName.get('map-manual')?.mode).toBe(DisableMode.MANUAL);
@@ -590,7 +634,7 @@ describe('loadAllSkills()', () => {
         '---\nname: normal-skill\ndescription: Normal\n---\n',
       );
 
-      const { byName } = loadAllSkills({}, [userSkillsDir], NO_AGENT_DIR);
+      const { byName } = loadAllSkills({}, { ...TEST_ROOTS, overrideDirs: [userSkillsDir] });
       const skill = byName.get('normal-skill');
 
       expect(skill?.mode).toBe(DisableMode.ENABLED);
@@ -609,7 +653,7 @@ describe('loadAllSkills()', () => {
         '---\nname: token-skill\ndescription: A skill for testing token estimation\n---\n',
       );
 
-      const { byName } = loadAllSkills({}, [userSkillsDir], NO_AGENT_DIR);
+      const { byName } = loadAllSkills({}, { ...TEST_ROOTS, overrideDirs: [userSkillsDir] });
       const skill = byName.get('token-skill');
 
       expect(skill?.tokens).toBeGreaterThan(0);
@@ -634,7 +678,7 @@ describe('loadAllSkills()', () => {
         skills: [explicitDir],
       };
 
-      const { byName } = loadAllSkills(settings, [], NO_AGENT_DIR);
+      const { byName } = loadAllSkills(settings, { ...TEST_ROOTS, overrideDirs: [] });
       expect(byName.get('explicit-skill')).toBeDefined();
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -657,7 +701,7 @@ describe('loadAllSkills()', () => {
         packages: [packageDir],
       };
 
-      const { byName } = loadAllSkills(settings, [], NO_AGENT_DIR);
+      const { byName } = loadAllSkills(settings, { ...TEST_ROOTS, overrideDirs: [] });
       expect(byName.get('pkg-skill')).toBeDefined();
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -687,7 +731,7 @@ describe('loadAllSkills()', () => {
         packages: ['npm:test-npm-pkg'],
       };
 
-      const { byName } = loadAllSkills(settings, [], agentDir);
+      const { byName } = loadAllSkills(settings, { ...TEST_ROOTS, agentDir, overrideDirs: [] });
       expect(byName.get('npm-skill')).toBeDefined();
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -712,7 +756,7 @@ describe('loadAllSkills()', () => {
         packages: [{ source: packageDir, skills: ['!excluded-skill'] }],
       };
 
-      const { byName } = loadAllSkills(settings, [], NO_AGENT_DIR);
+      const { byName } = loadAllSkills(settings, { ...TEST_ROOTS, overrideDirs: [] });
       expect(byName.get('excluded-skill')?.mode).toBe(DisableMode.DISABLED);
       expect(byName.get('keep-skill')?.mode).toBe(DisableMode.ENABLED);
     } finally {
@@ -767,7 +811,7 @@ describe('property-based', () => {
             `---\nname: ${name}\ndescription: test skill\n---\n`,
           );
 
-          const { byName } = loadAllSkills({}, [dir], NO_AGENT_DIR);
+          const { byName } = loadAllSkills({}, { ...TEST_ROOTS, overrideDirs: [dir] });
           const skill = byName.get(name);
 
           expect(skill?.name).toBe(name);
