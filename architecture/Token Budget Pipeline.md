@@ -46,7 +46,10 @@ Tracing is user-triggered with `t` on the Base prompt so the default overlay sta
 - `src/types.ts` — shared types such as `ParsedPrompt`, `PromptSection`, and `TableItem`.
 - `src/enums.ts` — `DisableMode` enum for skill states.
 - `src/skills.ts` — filesystem skill discovery matching pi scan order.
-- `src/skills-persistence.ts` — settings/frontmatter persistence for skill toggles.
+- `src/skill-visibility-store.ts` — saves skill toggles: Disabled as `-path` entries in pi settings, Manual and Enabled in the `pi-token-burden.json` map; never writes a SKILL.md.
+- `src/token-burden-settings.ts` — reads, validates and writes `<agentDir>/pi-token-burden.json`.
+- `src/skill-invocation-override.ts` — applies the Manual map at runtime (`before_agent_start`) and to the measured idle prompt; pi-subagents helper annotations win.
+- `src/legacy-settings-migration.ts` — one-time move of the old settings.json keys and cleanup of the SKILL.md lines older versions wrote.
 - `src/base-trace/` — attribution subsystem for base-prompt source tracing.
 - `src/e2e/tmux-harness.ts` — tmux automation for e2e TUI tests.
 
