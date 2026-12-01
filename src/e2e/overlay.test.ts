@@ -277,10 +277,7 @@ describe('overlay — persisted tool activation', () => {
 
   it('keeps an explicit --tools launch in control of the active set', () => {
     const agentDir = createIsolatedAgentDir();
-    writeFileSync(
-      join(agentDir, 'settings.json'),
-      JSON.stringify({ tokenBurdenDisabledTools: ['read'] }),
-    );
+    writeFileSync(join(agentDir, 'pi-token-burden.json'), JSON.stringify({ tools: ['-read'] }));
 
     const harness = new TmuxHarness({
       sessionName: 'e2e-tools-cli-wins',
@@ -295,9 +292,9 @@ describe('overlay — persisted tool activation', () => {
       const sections = harness.capture().join('\n');
       // read stays active: the explicit flag wins over the persisted denylist.
       expect(sections).toMatch(/Tools \[\d+ total, 1 active\]/);
-      expect(JSON.parse(readFileSync(join(agentDir, 'settings.json'), 'utf8'))).toMatchObject({
-        tokenBurdenDisabledTools: ['read'],
-      });
+      expect(
+        JSON.parse(readFileSync(join(agentDir, 'pi-token-burden.json'), 'utf8')),
+      ).toMatchObject({ tools: ['-read'] });
     } finally {
       harness.stop();
       removeIsolatedAgentDir(agentDir);

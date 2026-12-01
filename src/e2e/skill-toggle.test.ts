@@ -1,4 +1,6 @@
 import { execSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 import { createIsolatedAgentDir, removeIsolatedAgentDir } from './agent-dir.js';
 import { TmuxHarness } from './tmux-harness.js';
@@ -90,7 +92,15 @@ describe('skill-toggle mode', () => {
     expect(text).toContain('2 pending changes');
   });
 
+  // Issue requirement (F10): Manual saved through the real overlay (Enter, Ctrl+S)
+  // lands in pi-token-burden.json and leaves the skill's SKILL.md bytes unchanged.
   it('should save changes with ctrl+s', () => {
+    const cursorLine = harness.capture().find((line) => line.includes('▸')) ?? '';
+    const skillName = cursorLine.match(/(fixture-skill-\d+)/)?.[1] ?? '';
+    expect(skillName).not.toBe('');
+    const skillPath = join(agentDir, '.agents', 'skills', skillName, 'SKILL.md');
+    const before = readFileSync(skillPath);
+
     harness.sendKeys('Enter');
 
     const beforeSave = harness.capture().join('\n');
@@ -102,6 +112,10 @@ describe('skill-toggle mode', () => {
     const afterSave = harness.capture().join('\n');
     expect(afterSave).not.toContain('pending change');
     expect(afterSave).toContain('Skills updated');
+    expect(JSON.parse(readFileSync(join(agentDir, 'pi-token-burden.json'), 'utf8'))).toMatchObject({
+      skills: { 'disable-model-invocation': { [skillName]: true } },
+    });
+    expect(readFileSync(skillPath)).toStrictEqual(before);
   });
 
   it('should show discard confirmation on esc with pending changes', () => {

@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { fromPartial } from '@total-typescript/shoehorn';
 
 import type { BasePromptTraceResult } from './base-trace/index.js';
+import { DisableMode } from './enums.js';
 import type { ParsedPrompt, PromptSection } from './types.js';
 
 type CommandHandler = (
@@ -16,6 +17,7 @@ type CommandHandler = (
     hasUI: boolean;
     isIdle(): boolean;
     model?: { api?: string; provider?: string; contextWindow?: number };
+    ui?: { notify: (message: string, level?: string) => void };
   },
 ) => Promise<void>;
 
@@ -51,6 +53,8 @@ interface ReportViewModule {
       onToolToggle?: (toolName: string, activeToolNames: string[]) => PromptSection | null;
       persistedDisabledTools?: readonly string[];
       onRunTrace?: () => Promise<BasePromptTraceResult>;
+      discoveredSkills?: { name: string; mode: string }[];
+      onToggleResult?: (result: { applied: boolean; changes: Map<string, DisableMode> }) => boolean;
     },
   ): Promise<void>;
 }
@@ -63,7 +67,7 @@ function requireHandler(handler: CommandHandler | null): CommandHandler {
   return handler;
 }
 
-type CapturedHandler = (event: unknown) => Promise<void> | void;
+type CapturedHandler = (event: unknown, ctx: unknown) => unknown;
 
 interface SessionStartExtensionMount {
   pi: {
@@ -73,7 +77,9 @@ interface SessionStartExtensionMount {
     getActiveTools: ReturnType<typeof vi.fn>;
     setActiveTools: ReturnType<typeof vi.fn>;
   };
-  handlerFor: (event: string) => (event?: unknown) => Promise<void>;
+  handlerFor: (event: string) => (event?: unknown) => Promise<unknown>;
+  notify: ReturnType<typeof vi.fn>;
+  root: string;
 }
 
 const pendingCleanups: Array<() => void> = [];
@@ -82,11 +88,25 @@ async function mountExtensionWithPersistedTools(
   disabledTools: string[],
   options: { argv: string[]; allTools: string[]; activeTools: string[] },
 ): Promise<SessionStartExtensionMount> {
-  const root = mkdtempSync(join(tmpdir(), 'pi-token-burden-session-start-'));
-  writeFileSync(
-    join(root, 'settings.json'),
-    JSON.stringify({ tokenBurdenDisabledTools: disabledTools }),
+  return mountExtensionInAgentDir(
+    { 'pi-token-burden.json': { tools: disabledTools.map((name) => `-${name}`) } },
+    options,
   );
+}
+
+/** Mount the extension on a fresh agent directory holding `files` (name -> JSON content). */
+async function mountExtensionInAgentDir(
+  files: Record<string, unknown>,
+  options: { argv: string[]; allTools: string[]; activeTools: string[] } = {
+    argv: ['node', 'pi'],
+    allTools: [],
+    activeTools: [],
+  },
+): Promise<SessionStartExtensionMount> {
+  const root = mkdtempSync(join(tmpdir(), 'pi-token-burden-session-start-'));
+  for (const [name, content] of Object.entries(files)) {
+    writeFileSync(join(root, name), JSON.stringify(content));
+  }
 
   const savedAgentDir = process.env.PI_CODING_AGENT_DIR;
   const savedArgv = process.argv;
@@ -119,15 +139,17 @@ async function mountExtensionWithPersistedTools(
     rmSync(root, { recursive: true, force: true });
   });
 
-  const handlerFor = (event: string): ((event?: unknown) => Promise<void>) => {
+  const notify = vi.fn();
+  const handlerFor = (event: string): ((event?: unknown) => Promise<unknown>) => {
     const handler = handlers.get(event);
     if (!handler) {
       throw new Error(`no handler registered for ${event}`);
     }
-    return (arg?: unknown) => Promise.resolve(handler(arg ?? { type: event, reason: 'startup' }));
+    return (arg?: unknown) =>
+      Promise.resolve(handler(arg ?? { type: event, reason: 'startup' }, { ui: { notify } }));
   };
 
-  return { pi, handlerFor };
+  return { pi, handlerFor, notify, root };
 }
 
 // Source Trace must never load extensions or resolve packages; these spies record any attempt.
@@ -168,6 +190,25 @@ vi.mock<SkillsModule>(import('./skills.js'), async (importOriginal) => ({
   formatSkillPromptEntry: FORMAT_SKILL_PROMPT_ENTRY_MOCK,
   formatSkillsPromptSection: FORMAT_SKILLS_PROMPT_SECTION_MOCK,
 }));
+
+// Every test reads and writes a throwaway agent directory, never the real ~/.pi/agent.
+let isolatedAgentDir: string | undefined;
+let agentDirBeforeTest: string | undefined;
+beforeEach(() => {
+  agentDirBeforeTest = process.env.PI_CODING_AGENT_DIR;
+  isolatedAgentDir = mkdtempSync(join(tmpdir(), 'pi-token-burden-agent-'));
+  process.env.PI_CODING_AGENT_DIR = isolatedAgentDir;
+});
+afterEach(() => {
+  if (agentDirBeforeTest === undefined) {
+    delete process.env.PI_CODING_AGENT_DIR;
+  } else {
+    process.env.PI_CODING_AGENT_DIR = agentDirBeforeTest;
+  }
+  if (isolatedAgentDir) {
+    rmSync(isolatedAgentDir, { recursive: true, force: true });
+  }
+});
 
 describe('extension', () => {
   afterEach(() => {
@@ -231,7 +272,7 @@ describe('extension', () => {
 
   it('persists overlay tool toggles through the report callback', async () => {
     const root = mkdtempSync(join(tmpdir(), 'pi-token-burden-toggle-persist-'));
-    const settingsPath = join(root, 'settings.json');
+    const stateFilePath = join(root, 'pi-token-burden.json');
     const savedAgentDir = process.env.PI_CODING_AGENT_DIR;
     process.env.PI_CODING_AGENT_DIR = root;
 
@@ -285,15 +326,15 @@ describe('extension', () => {
       // Disabling bash removes it from the active set and persists the denylist entry.
       onToolToggle?.('bash', ['read']);
       expect(setActiveTools).toHaveBeenCalledWith(['read']);
-      expect(JSON.parse(readFileSync(settingsPath, 'utf8'))).toMatchObject({
-        tokenBurdenDisabledTools: ['bash'],
+      expect(JSON.parse(readFileSync(stateFilePath, 'utf8'))).toMatchObject({
+        tools: ['-bash'],
       });
 
       // Re-enabling bash removes the denylist entry.
       onToolToggle?.('bash', ['read', 'bash']);
       expect(setActiveTools).toHaveBeenCalledWith(['read', 'bash']);
-      expect(JSON.parse(readFileSync(settingsPath, 'utf8'))).toMatchObject({
-        tokenBurdenDisabledTools: [],
+      expect(JSON.parse(readFileSync(stateFilePath, 'utf8'))).toMatchObject({
+        tools: [],
       });
     } finally {
       process.env.PI_CODING_AGENT_DIR = savedAgentDir;
@@ -303,8 +344,7 @@ describe('extension', () => {
 
   it('passes the persisted disabled-tool denylist to the report view', async () => {
     const root = mkdtempSync(join(tmpdir(), 'pi-token-burden-denylist-'));
-    const settingsPath = join(root, 'settings.json');
-    writeFileSync(settingsPath, JSON.stringify({ tokenBurdenDisabledTools: ['bash'] }));
+    writeFileSync(join(root, 'pi-token-burden.json'), JSON.stringify({ tools: ['-bash'] }));
     const savedAgentDir = process.env.PI_CODING_AGENT_DIR;
     process.env.PI_CODING_AGENT_DIR = root;
 
@@ -622,45 +662,397 @@ describe('extension', () => {
     }
   });
 
-  it('heals clobbered manual skills at session start', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'pi-token-burden-heal-'));
-    const skillDir = join(root, 'skills', 'my-skill');
+  function skillFixture(root: string, name: string, extraFrontmatter = ''): string {
+    const skillDir = join(root, 'skills', name);
     mkdirSync(skillDir, { recursive: true });
     const skillPath = join(skillDir, 'SKILL.md');
-    // Registry reinstalled the skill: flag gone, content fresh.
-    writeFileSync(skillPath, '---\nname: my-skill\ndescription: fresh\n---\n\nNew body.\n');
     writeFileSync(
-      join(root, 'settings.json'),
-      JSON.stringify({ tokenBurdenManualSkills: ['my-skill'] }),
+      skillPath,
+      `---\nname: ${name}\ndescription: ${name} help\n${extraFrontmatter}---\n\nBody.\n`,
+    );
+    return skillPath;
+  }
+
+  function promptSkill(root: string, name: string, disableModelInvocation = false) {
+    return {
+      name,
+      description: `${name} help`,
+      filePath: join(root, 'skills', name, 'SKILL.md'),
+      disableModelInvocation,
+    };
+  }
+
+  function beforeAgentStartEvent(skills: unknown[], forceSystemPrompt?: string) {
+    return {
+      type: 'before_agent_start',
+      messageType: 'user',
+      prompt: 'hi',
+      systemPromptOptions: {
+        cwd: '/repo',
+        selectedTools: ['read'],
+        hiddenTools: [],
+        skills,
+        forceSystemPrompt,
+      },
+    };
+  }
+
+  // Issue requirement: a Manual-list skill is absent from the model-visible skill list
+  // and its SKILL.md bytes are unchanged after session start.
+  it('hides a Manual-list skill at run start and never writes its SKILL.md', async () => {
+    const { handlerFor, root } = await mountExtensionInAgentDir({
+      'settings.json': { tokenBurdenManualSkills: ['my-skill'] },
+    });
+    const skillPath = skillFixture(root, 'my-skill');
+    const before = readFileSync(skillPath);
+
+    await handlerFor('session_start')();
+    expect(readFileSync(skillPath)).toStrictEqual(before);
+
+    const event = beforeAgentStartEvent([
+      promptSkill(root, 'my-skill'),
+      promptSkill(root, 'other'),
+    ]);
+    await handlerFor('before_agent_start')(event);
+    await handlerFor('session_start')();
+
+    expect(event.systemPromptOptions.skills).toStrictEqual([
+      promptSkill(root, 'my-skill', true),
+      promptSkill(root, 'other'),
+    ]);
+    expect(readFileSync(skillPath)).toStrictEqual(before);
+  });
+
+  // Issue requirement: an author-shipped flag is honoured and untouched; `false` shows it.
+  it('honours an author-shipped flag and shows it when the map says false, without writes', async () => {
+    const { handlerFor, root } = await mountExtensionInAgentDir({});
+    const shippedPath = skillFixture(root, 'shipped', 'disable-model-invocation: true\n');
+    const before = readFileSync(shippedPath);
+
+    await handlerFor('session_start')();
+    const untouched = beforeAgentStartEvent([promptSkill(root, 'shipped', true)]);
+    await handlerFor('before_agent_start')(untouched);
+    expect(untouched.systemPromptOptions.skills).toStrictEqual([
+      promptSkill(root, 'shipped', true),
+    ]);
+
+    writeFileSync(
+      join(root, 'pi-token-burden.json'),
+      JSON.stringify({ skills: { 'disable-model-invocation': { shipped: false } } }),
+    );
+    const shown = beforeAgentStartEvent([promptSkill(root, 'shipped', true)]);
+    await handlerFor('before_agent_start')(shown);
+
+    expect(shown.systemPromptOptions.skills).toStrictEqual([promptSkill(root, 'shipped', false)]);
+    expect(readFileSync(shippedPath)).toStrictEqual(before);
+  });
+
+  // Requirement: a pi-subagents helper annotation wins for the names it annotates.
+  it('skips skills a pi-subagents helper annotates', async () => {
+    const { handlerFor, root } = await mountExtensionInAgentDir({
+      'pi-token-burden.json': {
+        skills: { 'disable-model-invocation': { annotated: true, plain: true } },
+      },
+    });
+    const saved = process.env.PI_SUBAGENT_SKILL_VISIBILITY;
+    process.env.PI_SUBAGENT_SKILL_VISIBILITY = 'annotated=auto, plain';
+    try {
+      const event = beforeAgentStartEvent([
+        promptSkill(root, 'annotated'),
+        promptSkill(root, 'plain'),
+      ]);
+      await handlerFor('before_agent_start')(event);
+      expect(event.systemPromptOptions.skills).toStrictEqual([
+        promptSkill(root, 'annotated'),
+        promptSkill(root, 'plain', true),
+      ]);
+    } finally {
+      if (saved === undefined) {
+        delete process.env.PI_SUBAGENT_SKILL_VISIBILITY;
+      } else {
+        process.env.PI_SUBAGENT_SKILL_VISIBILITY = saved;
+      }
+    }
+  });
+
+  it('rewrites the catalog of a prompt an earlier handler replaced', async () => {
+    const { handlerFor, root } = await mountExtensionInAgentDir({
+      'pi-token-burden.json': { skills: { 'disable-model-invocation': { 'my-skill': true } } },
+    });
+    const skills = [promptSkill(root, 'my-skill'), promptSkill(root, 'other')];
+    const { formatSkillsForPrompt } = await vi.importActual<{
+      formatSkillsForPrompt: (skills: unknown[], tool: string) => string;
+    }>('@earendil-works/pi-coding-agent');
+    const section = (list: unknown[]): string =>
+      `<skills>\n${formatSkillsForPrompt(list, 'read').trim()}\n</skills>`;
+    const forced = `Forced preamble\n\n${section(skills)}\n\n<cwd>\n/repo\n</cwd>`;
+
+    const result = await handlerFor('before_agent_start')(beforeAgentStartEvent(skills, forced));
+
+    expect(result).toStrictEqual({
+      systemPrompt: `Forced preamble\n\n${section([promptSkill(root, 'other')])}\n\n<cwd>\n/repo\n</cwd>`,
+    });
+  });
+
+  // Requirement: settings-file problems show once, not on every turn, and apply nothing.
+  it('reports a broken settings file once and applies nothing from it', async () => {
+    const { handlerFor, notify, root } = await mountExtensionInAgentDir({});
+    writeFileSync(join(root, 'pi-token-burden.json'), '{ "skills": ');
+    const first = beforeAgentStartEvent([promptSkill(root, 'a')]);
+
+    await handlerFor('before_agent_start')(first);
+    await handlerFor('before_agent_start')(beforeAgentStartEvent([promptSkill(root, 'a')]));
+
+    expect(notify).toHaveBeenCalledOnce();
+    expect(notify).toHaveBeenCalledWith(expect.stringContaining('not valid JSON'), 'error');
+    expect(first.systemPromptOptions.skills).toStrictEqual([promptSkill(root, 'a')]);
+  });
+
+  /** Open /token-burden on the mounted agent dir and return the report options and notify spy. */
+  async function openReport(root: string, skills: unknown[] = []) {
+    PARSE_SYSTEM_PROMPT_MOCK.mockReturnValue({
+      sections: [],
+      totalChars: 0,
+      totalTokens: 0,
+      skills: [],
+      skillsCatalogPresent: true,
+    });
+    BUILD_TOOL_DEFINITIONS_SECTION_MOCK.mockReturnValue(null);
+    SHOW_REPORT_MOCK.mockResolvedValue(undefined);
+    let handler: CommandHandler | null = null;
+    const pi = {
+      on: vi.fn(),
+      registerCommand: vi.fn(
+        (_name: string, { handler: registeredHandler }: { handler: CommandHandler }) => {
+          handler = registeredHandler;
+        },
+      ),
+      getAllTools: vi.fn(() => []),
+      getActiveTools: vi.fn(() => ['read']),
+    };
+    const { default: extension } = await import('./index.js');
+    await extension(fromPartial(pi));
+    const notify = vi.fn();
+    await requireHandler(handler)(
+      [],
+      fromPartial({
+        getSystemPrompt: () => 'prompt',
+        getSystemPromptOptions: () => ({ cwd: root, selectedTools: ['read'], skills }),
+        getContextUsage: () => null,
+        hasUI: true,
+        isIdle: () => true,
+        ui: { notify },
+      }),
+    );
+    const options = SHOW_REPORT_MOCK.mock.calls.at(-1)?.[2];
+    return { options, notify };
+  }
+
+  // F10 + issue requirement: Manual saved through the overlay's save callback
+  // lands in the map and leaves SKILL.md bytes unchanged. F7: the notice says
+  // Manual applies from the next message, and a move into or out of Disabled needs /reload.
+  it('saves Manual through the overlay save callback without touching SKILL.md', async () => {
+    const { root } = await mountExtensionInAgentDir({});
+    const skillPath = skillFixture(root, 'my-skill');
+    const before = readFileSync(skillPath);
+
+    const first = await openReport(root);
+    expect(
+      first.options?.onToggleResult?.({
+        applied: true,
+        changes: new Map([['my-skill', DisableMode.MANUAL]]),
+      }),
+    ).toBeTruthy();
+
+    expect(JSON.parse(readFileSync(join(root, 'pi-token-burden.json'), 'utf8'))).toMatchObject({
+      skills: { 'disable-model-invocation': { 'my-skill': true } },
+    });
+    expect(readFileSync(skillPath)).toStrictEqual(before);
+    expect(first.notify).toHaveBeenLastCalledWith(
+      expect.stringContaining('apply from the next message'),
+      'info',
+    );
+    expect(String(first.notify.mock.calls.at(-1)?.[0])).not.toContain('/reload');
+
+    first.options?.onToggleResult?.({
+      applied: true,
+      changes: new Map([['my-skill', DisableMode.DISABLED]]),
+    });
+    expect(first.notify).toHaveBeenLastCalledWith(expect.stringContaining('/reload'), 'info');
+    expect(String(first.notify.mock.calls.at(-1)?.[0])).not.toContain('next message');
+
+    // Reopened: the skill is now Disabled; switching it back also needs /reload.
+    const second = await openReport(root);
+    second.options?.onToggleResult?.({
+      applied: true,
+      changes: new Map([['my-skill', DisableMode.ENABLED]]),
+    });
+    expect(second.notify).toHaveBeenLastCalledWith(expect.stringContaining('/reload'), 'info');
+    expect(String(second.notify.mock.calls.at(-1)?.[0])).not.toContain('next message');
+    expect(readFileSync(skillPath)).toStrictEqual(before);
+  });
+
+  // F8: in a pi-subagents helper the report shows the helper's own annotation.
+  it('reports a helper-annotated skill with the annotation value', async () => {
+    const { root } = await mountExtensionInAgentDir({
+      'pi-token-burden.json': { skills: { 'disable-model-invocation': { a: false } } },
+    });
+    skillFixture(root, 'a');
+    skillFixture(root, 'b', 'disable-model-invocation: true\n');
+    const saved = process.env.PI_SUBAGENT_SKILL_VISIBILITY;
+    process.env.PI_SUBAGENT_SKILL_VISIBILITY = 'a=manual,b=auto';
+    try {
+      const { options } = await openReport(root);
+      const modes = new Map(
+        (options?.discoveredSkills ?? []).map((skill) => [skill.name, skill.mode]),
+      );
+      expect(modes.get('a')).toBe('manual');
+      expect(modes.get('b')).toBe('enabled');
+    } finally {
+      if (saved === undefined) {
+        delete process.env.PI_SUBAGENT_SKILL_VISIBILITY;
+      } else {
+        process.env.PI_SUBAGENT_SKILL_VISIBILITY = saved;
+      }
+    }
+  });
+
+  // F5: a replaced prompt whose catalog is not Pi's rendering is not edited; warn once.
+  it('warns once when another extension replaced the prompt with an unmatched catalog', async () => {
+    const { handlerFor, notify, root } = await mountExtensionInAgentDir({
+      'pi-token-burden.json': { skills: { 'disable-model-invocation': { 'my-skill': true } } },
+    });
+    const forced =
+      'Custom prompt\n<available_skills><skill><name>my-skill</name></skill></available_skills>';
+
+    const first = await handlerFor('before_agent_start')(
+      beforeAgentStartEvent([promptSkill(root, 'my-skill')], forced),
+    );
+    await handlerFor('before_agent_start')(
+      beforeAgentStartEvent([promptSkill(root, 'my-skill')], forced),
     );
 
-    const savedAgentDir = process.env.PI_CODING_AGENT_DIR;
-    process.env.PI_CODING_AGENT_DIR = root;
+    expect(first).toBeUndefined();
+    expect(notify).toHaveBeenCalledOnce();
+    expect(notify).toHaveBeenCalledWith(
+      expect.stringContaining('Another extension replaced the system prompt'),
+      'warning',
+    );
+  });
 
-    const handlers = new Map<string, (event?: unknown) => Promise<void> | void>();
-    const pi = {
-      registerCommand: vi.fn(),
-      on: vi.fn((event: string, handler: (event?: unknown) => Promise<void> | void) => {
-        handlers.set(event, handler);
-      }),
-      getAllTools: vi.fn(() => []),
-      getActiveTools: vi.fn(() => []),
-      setActiveTools: vi.fn(),
-    };
+  // F5 (owner decision): a forced prompt never gets a catalog inserted.
+  it('leaves a forced prompt alone when Pi rendered no catalog to replace', async () => {
+    const { handlerFor, notify, root } = await mountExtensionInAgentDir({
+      'pi-token-burden.json': { skills: { 'disable-model-invocation': { shipped: false } } },
+    });
+    const forced = 'Custom prompt\n\n<skills>custom catalog</skills>\n\n<cwd>\n/repo\n</cwd>';
+    const event = beforeAgentStartEvent([promptSkill(root, 'shipped', true)], forced);
 
-    try {
-      const { default: extension } = await import('./index.js');
-      await extension(fromPartial(pi));
+    const result = await handlerFor('before_agent_start')(event);
 
-      await handlers.get('session_start')?.({ type: 'session_start', reason: 'startup' });
+    expect(result).toBeUndefined();
+    expect(event.systemPromptOptions.skills).toStrictEqual([promptSkill(root, 'shipped', false)]);
+    expect(notify).not.toHaveBeenCalled();
+  });
 
-      const content = readFileSync(skillPath, 'utf8');
-      expect(content).toContain('disable-model-invocation: true');
-      expect(content).toContain('New body.');
-    } finally {
-      process.env.PI_CODING_AGENT_DIR = savedAgentDir;
-      rmSync(root, { recursive: true, force: true });
+  // F5: the flags already say Manual, but the forced prompt lists the skill; warn once.
+  it('warns once when a forced prompt lists a Manual skill whose flag already matches', async () => {
+    const { handlerFor, notify, root } = await mountExtensionInAgentDir({
+      'pi-token-burden.json': { skills: { 'disable-model-invocation': { 'my-skill': true } } },
+    });
+    const forced =
+      'Custom\n<skills><available_skills><skill><name>my-skill</name></skill></available_skills></skills>';
+
+    for (let run = 0; run < 2; run++) {
+      const result = await handlerFor('before_agent_start')(
+        beforeAgentStartEvent([promptSkill(root, 'my-skill', true)], forced),
+      );
+      expect(result).toBeUndefined();
     }
+
+    expect(notify).toHaveBeenCalledOnce();
+    expect(notify).toHaveBeenCalledWith(
+      expect.stringContaining('Another extension replaced the system prompt'),
+      'warning',
+    );
+  });
+
+  // F9: one session start shows each distinct problem once.
+  it('shows a broken settings file once when the migration also hits it', async () => {
+    const { handlerFor, notify, root } = await mountExtensionInAgentDir({
+      'settings.json': { tokenBurdenManualSkills: ['a'] },
+    });
+    writeFileSync(join(root, 'pi-token-burden.json'), '{ broken');
+
+    await handlerFor('session_start')();
+
+    const messages = notify.mock.calls.map((call) => String(call[0]));
+    expect(messages.filter((message) => message.includes('not valid JSON'))).toHaveLength(1);
+    expect(new Set(messages).size).toBe(messages.length);
+  });
+
+  // Issue requirement 4: the report counts a settings-Manual skill as Manual while idle.
+  it('measures the idle prompt and discovered skills with the Manual map applied', async () => {
+    const { root } = await mountExtensionInAgentDir({
+      'pi-token-burden.json': { skills: { 'disable-model-invocation': { 'my-skill': true } } },
+    });
+    skillFixture(root, 'my-skill');
+    skillFixture(root, 'other');
+    const skills = [promptSkill(root, 'my-skill'), promptSkill(root, 'other')];
+    const { formatSkillsForPrompt } = await vi.importActual<{
+      formatSkillsForPrompt: (skills: unknown[], tool: string) => string;
+    }>('@earendil-works/pi-coding-agent');
+    const promptWith = (list: unknown[]): string =>
+      `Preamble\n\n<skills>\n${formatSkillsForPrompt(list, 'read').trim()}\n</skills>\n\n<cwd>\n/repo\n</cwd>`;
+
+    PARSE_SYSTEM_PROMPT_MOCK.mockReturnValue({
+      sections: [],
+      totalChars: 0,
+      totalTokens: 0,
+      skills: [],
+      skillsCatalogPresent: true,
+    });
+    BUILD_TOOL_DEFINITIONS_SECTION_MOCK.mockReturnValue(null);
+    SHOW_REPORT_MOCK.mockResolvedValue(undefined);
+
+    let handler: CommandHandler | null = null;
+    const pi = {
+      on: vi.fn(),
+      registerCommand: vi.fn(
+        (_name: string, { handler: registeredHandler }: { handler: CommandHandler }) => {
+          handler = registeredHandler;
+        },
+      ),
+      getAllTools: vi.fn(() => []),
+      getActiveTools: vi.fn(() => ['read']),
+    };
+    const { default: extension } = await import('./index.js');
+    await extension(fromPartial(pi));
+
+    const options = { cwd: '/repo', selectedTools: ['read'], hiddenTools: [], skills };
+    await requireHandler(handler)([], {
+      getSystemPrompt: () => promptWith(skills),
+      getSystemPromptOptions: () => options,
+      getContextUsage: () => null,
+      hasUI: true,
+      isIdle: () => true,
+    });
+
+    expect(PARSE_SYSTEM_PROMPT_MOCK).toHaveBeenLastCalledWith(
+      promptWith([promptSkill(root, 'other')]),
+      expect.objectContaining({
+        skills: [promptSkill(root, 'my-skill', true), promptSkill(root, 'other')],
+      }),
+    );
+    // Pi's base options stay as Pi gave them.
+    expect(options.skills).toStrictEqual([
+      promptSkill(root, 'my-skill'),
+      promptSkill(root, 'other'),
+    ]);
+    const discovered = SHOW_REPORT_MOCK.mock.calls.at(-1)?.[2]?.discoveredSkills ?? [];
+    const modes = new Map(discovered.map((skill) => [skill.name, skill.mode]));
+    expect(modes.get('my-skill')).toBe('manual');
+    expect(modes.get('other')).toBe('enabled');
   });
 });
 

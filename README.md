@@ -112,10 +112,10 @@ Tool definitions are the function schemas sent to the LLM alongside the system p
 - Press `e` on any tool row to see its full JSON definition in your editor.
 - Press `Enter` (or `Space`) on a tool row to enable or disable it. Changes
   apply immediately via Pi's active-tool set and persist across sessions in
-  `settings.json` (`tokenBurdenDisabledTools`) wherever this extension is
-  loaded. Launching Pi with an explicit `--tools` list ignores the persisted
-  state for that session, and persisted tools that no longer exist are
-  ignored. `Enter` on the `Inactive` header still expands or collapses the
+  `pi-token-burden.json` (`"tools": ["-name"]`, see
+  [Settings file](#settings-file)) wherever this extension is loaded.
+  Launching Pi with an explicit `--tools` list ignores the persisted state for
+  that session, and persisted tools that no longer exist are ignored. `Enter` on the `Inactive` header still expands or collapses the
   group.
 
 Tool-related guideline text remains accounted under **System prompt**. The **Tools** section is limited to schema payload.
@@ -160,17 +160,70 @@ with `PI_E2E_CURRENT_BIN`), `src/e2e/current-pi.test.ts` additionally exercises
 the overlay against it — tool and skill denylists must be honored by the pi you
 actually launch. Those tests skip automatically when the binary is absent.
 
-### Update-proof Manual skills
+### Settings file
 
-The Manual state edits the skill's own `SKILL.md`, which makes it vulnerable to
-skill managers that reinstall skill directories (for example Vercel's `skills`
-CLI wipes the directory on every update). To keep Manual durable, the extension
-also records manual skill names in `settings.json` under
-`tokenBurdenManualSkills` and re-asserts `disable-model-invocation: true` at
-every session start (`/reload` included). The settings list is desired state:
-remove Manual through the overlay, not by hand-editing the frontmatter, or the
-flag returns on the next start. Skills renamed by an update need Manual set
-once more.
+The extension keeps its state in `<agentDir>/pi-token-burden.json` (the agent
+directory is `~/.pi/agent` unless `PI_CODING_AGENT_DIR` says otherwise):
+
+```json
+{
+  "skills": {
+    "disable-model-invocation": { "pen-design": true, "evidence-of-work": false }
+  },
+  "tools": ["-mcpScript"]
+}
+```
+
+- `skills["disable-model-invocation"]` maps a skill name to the value of Pi's
+  frontmatter key of the same name. `true` is Manual: the model does not see
+  the skill, and `/skill:name` still loads it. `false` shows the skill to the
+  model even when its `SKILL.md` ships `disable-model-invocation: true`. A
+  name that is absent leaves the decision to the `SKILL.md`.
+- `tools` lists tools switched off in the Tools view, in Pi's `-name` form.
+  Other entries are ignored with a warning.
+
+A missing file means no settings. An unreadable file, invalid JSON or a value
+of the wrong type is an error: nothing from the file applies and the extension
+does not write to it until it is fixed. An unknown key is a warning. Each
+problem is shown once, not on every message. Writes keep unknown keys.
+
+### Manual skills at runtime
+
+Manual never changes a `SKILL.md`. Before each run the extension sets
+`disableModelInvocation` on the run's skill list from the map, and Pi renders
+the model's `<available_skills>` from that list, so a change between Manual and
+Enabled made in the overlay applies from the next message without a restart.
+Any change that moves a skill into or out of Disabled needs `/reload` or a
+restart, because Pi applies `-path` entries only when it loads resources. The
+`/token-burden` numbers and the overlay show the same state.
+
+Precedence, highest first: a Disabled `-path` entry in `settings.json`; a
+pi-subagents helper agent's own annotation (`name=auto` or `name=manual` in
+`PI_SUBAGENT_SKILL_VISIBILITY`), only for the names it annotates; the map in
+`pi-token-burden.json`; the skill's `SKILL.md` frontmatter.
+
+Limit: the map applies only where this extension is loaded. Another Pi without
+this extension, pi-subagents helpers whose agent file does not list it,
+pi-better-skills' `globs` auto-injection (it reads `SKILL.md` directly) and
+other harnesses see each skill as its `SKILL.md` says.
+
+### Migration from 0.6.5 and earlier
+
+Earlier versions kept Manual names in `settings.json` under
+`tokenBurdenManualSkills`, disabled tools under `tokenBurdenDisabledTools`, and
+wrote `disable-model-invocation: true` into each Manual skill's `SKILL.md`. At
+the first session start with either key present, the extension:
+
+1. copies the names into `pi-token-burden.json` (an entry already there wins);
+2. removes the `disable-model-invocation: true` line from each listed skill's
+   `SKILL.md`, except when the file (after resolving symlinks) is in a Git
+   checkout whose committed `HEAD` version has that line, which means the author
+   shipped it. In a checkout whose `HEAD` is not a readable commit (no commit
+   yet, or a missing or corrupt object) the file is left alone and reported;
+3. deletes both keys from `settings.json`, keeping every other key.
+
+A file that cannot be cleaned is reported and does not stop the rest. Once the
+keys are gone the migration does nothing.
 
 Development pins the Pi SDK and TUI to 1.6.0 to match the supported host APIs.
 See [dependency audit exceptions](docs/security-audit-exceptions.md) for the

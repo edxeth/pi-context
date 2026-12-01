@@ -128,7 +128,11 @@ function buildSkillSection(
   };
 }
 
-/** Add a manageable skill Budget Section when discovery found manual skills. */
+/**
+ * Add a zero-token skill Budget Section when skills exist but the measured
+ * prompt lists none (for example every skill is Manual), so they can still be
+ * switched back. Totals stay as measured.
+ */
 export function ensureSkillsSectionForManagement(
   parsed: ParsedPrompt,
   discoveredSkills: SkillInfo[],
@@ -140,7 +144,16 @@ export function ensureSkillsSectionForManagement(
     return parsed;
   }
 
-  return parsed;
+  const section: PromptSection = {
+    label: `${SKILLS_BUDGET_SECTION_LABEL} [${String(discoveredSkills.length)} total, 0 model-visible]`,
+    chars: 0,
+    tokens: 0,
+    children: [],
+  };
+  const metadataIndex = parsed.sections.findIndex((entry) => entry.label.startsWith('Metadata'));
+  const sections = [...parsed.sections];
+  sections.splice(metadataIndex === -1 ? sections.length : metadataIndex, 0, section);
+  return { ...parsed, sections };
 }
 
 /** Project pending Skill Management Session changes into parsed budget data. */

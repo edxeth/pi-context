@@ -1,9 +1,13 @@
+import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
+import fsModule from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
 import { DisableMode } from './enums.js';
-import { loadSettings, SkillVisibilityStore } from './skill-visibility-store.js';
+import { loadSettings, saveSettings, SkillVisibilityStore } from './skill-visibility-store.js';
+import { readTokenBurdenSettings } from './token-burden-settings.js';
 import type { Settings, SkillInfo } from './types.js';
 
 function makeSkill(name: string, filePath: string, allPaths?: string[]): SkillInfo {
@@ -18,121 +22,292 @@ function makeSkill(name: string, filePath: string, allPaths?: string[]): SkillIn
   };
 }
 
-function readSettings(settingsPath: string): Settings {
-  return loadSettings(settingsPath);
-}
-
 function isDisableEntry(entry: string): boolean {
   return entry.startsWith('-');
 }
 
-describe('skill visibility store', () => {
-  it('persists duplicate Disabled state and removes it when re-enabled', () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'visibility-store-'));
-    try {
-      const settingsPath = path.join(tmpDir, 'settings.json');
-      const firstDir = path.join(tmpDir, 'first', 'dupe');
-      const secondDir = path.join(tmpDir, 'second', 'dupe');
-      const firstPath = path.join(firstDir, 'SKILL.md');
-      const secondPath = path.join(secondDir, 'SKILL.md');
-      fs.mkdirSync(firstDir, { recursive: true });
-      fs.mkdirSync(secondDir, { recursive: true });
-      fs.writeFileSync(firstPath, '---\nname: dupe\ndescription: test\n---\n');
-      fs.writeFileSync(secondPath, '---\nname: dupe\ndescription: test\n---\n');
+interface Fixture {
+  tmpDir: string;
+  settingsPath: string;
+  stateFilePath: string;
+  store: SkillVisibilityStore;
+}
 
-      const store = new SkillVisibilityStore(settingsPath, tmpDir);
-      const byName = new Map([['dupe', makeSkill('dupe', firstPath, [firstPath, secondPath])]]);
+const fixtures: Fixture[] = [];
 
-      store.applyChanges(new Map([['dupe', DisableMode.DISABLED]]), byName);
-      const disabledEntries = readSettings(settingsPath).skills?.filter(isDisableEntry);
-      expect(disabledEntries).toHaveLength(2);
+function fixture(): Fixture {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'visibility-store-'));
+  const settingsPath = path.join(tmpDir, 'settings.json');
+  const stateFilePath = path.join(tmpDir, 'pi-token-burden.json');
+  const created = {
+    tmpDir,
+    settingsPath,
+    stateFilePath,
+    store: new SkillVisibilityStore(settingsPath, stateFilePath, tmpDir),
+  };
+  fixtures.push(created);
+  return created;
+}
 
-      store.applyChanges(new Map([['dupe', DisableMode.ENABLED]]), byName);
-      expect(readSettings(settingsPath).skills?.filter(Boolean)).toStrictEqual([]);
-    } finally {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
-    }
+function writeSkill(f: Fixture, name: string, frontmatterExtra = ''): string {
+  const skillDir = path.join(f.tmpDir, name);
+  fs.mkdirSync(skillDir, { recursive: true });
+  const skillPath = path.join(skillDir, 'SKILL.md');
+  fs.writeFileSync(
+    skillPath,
+    `---\nname: ${name}\ndescription: test\n${frontmatterExtra}---\n\nBody.\n`,
+  );
+  return skillPath;
+}
+
+function invocation(f: Fixture): ReadonlyMap<string, boolean> {
+  return readTokenBurdenSettings(f.stateFilePath).settings.skillInvocation;
+}
+
+afterEach(() => {
+  for (const created of fixtures.splice(0)) {
+    fs.rmSync(created.tmpDir, { recursive: true, force: true });
+  }
+});
+
+describe('loadSettings() / saveSettings()', () => {
+  it('returns an empty object when the file does not exist', () => {
+    expect(loadSettings(fixture().settingsPath)).toStrictEqual({});
+  });
+
+  it('round-trips settings through save and load', () => {
+    const { settingsPath } = fixture();
+    const original: Settings = { skills: ['-some/path', 'other/path'] };
+    saveSettings(original, settingsPath);
+    expect(loadSettings(settingsPath)).toStrictEqual(original);
+  });
+
+  it('preserves other keys when saving', () => {
+    const { settingsPath } = fixture();
+    saveSettings({ skills: ['-path'], packages: ['some-package'], theme: 'dark' }, settingsPath);
+    const loaded = loadSettings(settingsPath);
+    expect(loaded.packages).toStrictEqual(['some-package']);
+    expect(loaded.theme).toBe('dark');
+  });
+
+  it('discards malformed known fields while preserving other keys', () => {
+    const { settingsPath } = fixture();
+    fs.writeFileSync(
+      settingsPath,
+      JSON.stringify({ skills: [1, 'valid'], packages: 'invalid', theme: 'dark' }),
+    );
+    expect(loadSettings(settingsPath)).toStrictEqual({ theme: 'dark' });
   });
 });
 
-describe('manual-skill desired state', () => {
-  function setup(): {
-    settingsPath: string;
-    skillPath: string;
-    store: SkillVisibilityStore;
-    byName: Map<string, SkillInfo>;
-  } {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'manual-state-'));
-    const settingsPath = path.join(tmpDir, 'settings.json');
-    fs.writeFileSync(settingsPath, '{}');
-    const skillDir = path.join(tmpDir, 'my-skill');
-    fs.mkdirSync(skillDir);
-    const skillPath = path.join(skillDir, 'SKILL.md');
-    fs.writeFileSync(skillPath, '---\nname: my-skill\ndescription: test\n---\n\nBody.\n');
-    const store = new SkillVisibilityStore(settingsPath, tmpDir);
+describe('skill visibility store: Disabled', () => {
+  it('adds -path entries for every duplicate path and removes them when re-enabled', () => {
+    const f = fixture();
+    const firstPath = writeSkill(f, path.join('first', 'dupe'));
+    const secondPath = writeSkill(f, path.join('second', 'dupe'));
+    const byName = new Map([['dupe', makeSkill('dupe', firstPath, [firstPath, secondPath])]]);
+
+    f.store.applyChanges(new Map([['dupe', DisableMode.DISABLED]]), byName);
+    expect(loadSettings(f.settingsPath).skills?.filter(isDisableEntry)).toHaveLength(2);
+
+    f.store.applyChanges(new Map([['dupe', DisableMode.ENABLED]]), byName);
+    expect(loadSettings(f.settingsPath).skills).toStrictEqual([]);
+  });
+
+  it('removes relative -path entries based on the settings file directory', () => {
+    const f = fixture();
+    const skillPath = writeSkill(f, path.join('skills', 'my-skill'));
+    saveSettings({ skills: ['-skills/my-skill', 'keep/this'] }, f.settingsPath);
+
+    f.store.applyChanges(
+      new Map([['my-skill', DisableMode.MANUAL]]),
+      new Map([['my-skill', makeSkill('my-skill', skillPath)]]),
+    );
+
+    expect(loadSettings(f.settingsPath).skills).toStrictEqual(['keep/this']);
+  });
+
+  it('drops the Manual entry when the skill becomes Disabled', () => {
+    const f = fixture();
+    const skillPath = writeSkill(f, 'my-skill');
     const byName = new Map([['my-skill', makeSkill('my-skill', skillPath)]]);
-    return { settingsPath, skillPath, store, byName };
-  }
 
-  it('records manual skill names in settings and removes them on enable', () => {
-    const { settingsPath, skillPath, store, byName } = setup();
-    try {
-      store.applyChanges(new Map([['my-skill', DisableMode.MANUAL]]), byName);
-      expect(SkillVisibilityStore.loadManualSkills(settingsPath)).toEqual(['my-skill']);
-      expect(fs.readFileSync(skillPath, 'utf8')).toContain('disable-model-invocation: true');
+    f.store.applyChanges(new Map([['my-skill', DisableMode.MANUAL]]), byName);
+    f.store.applyChanges(new Map([['my-skill', DisableMode.DISABLED]]), byName);
 
-      store.applyChanges(new Map([['my-skill', DisableMode.ENABLED]]), byName);
-      expect(SkillVisibilityStore.loadManualSkills(settingsPath)).toEqual([]);
-    } finally {
-      fs.rmSync(path.dirname(settingsPath), { recursive: true, force: true });
-    }
+    expect(invocation(f)).toStrictEqual(new Map());
+  });
+});
+
+describe('skill visibility store: Manual and Enabled', () => {
+  // Requirement: setting Manual through the overlay leaves the SKILL.md bytes unchanged.
+  it('records Manual in pi-token-burden.json and leaves SKILL.md and settings.json alone', () => {
+    const f = fixture();
+    const skillPath = writeSkill(f, 'my-skill');
+    const before = fs.readFileSync(skillPath);
+    const byName = new Map([['my-skill', makeSkill('my-skill', skillPath)]]);
+
+    f.store.applyChanges(new Map([['my-skill', DisableMode.MANUAL]]), byName);
+
+    expect(invocation(f)).toStrictEqual(new Map([['my-skill', true]]));
+    expect(fs.readFileSync(skillPath)).toStrictEqual(before);
+    expect(fs.existsSync(f.settingsPath)).toBeFalsy();
+
+    f.store.applyChanges(new Map([['my-skill', DisableMode.ENABLED]]), byName);
+
+    expect(invocation(f)).toStrictEqual(new Map());
+    expect(fs.readFileSync(skillPath)).toStrictEqual(before);
   });
 
-  it('drops the manual claim when the skill becomes disabled', () => {
-    const { settingsPath, store, byName } = setup();
-    try {
-      store.applyChanges(new Map([['my-skill', DisableMode.MANUAL]]), byName);
-      store.applyChanges(new Map([['my-skill', DisableMode.DISABLED]]), byName);
-      expect(SkillVisibilityStore.loadManualSkills(settingsPath)).toEqual([]);
-    } finally {
-      fs.rmSync(path.dirname(settingsPath), { recursive: true, force: true });
-    }
+  // Requirement: `false` shows an author-Manual skill without touching its file.
+  it('records Enabled as false over an author-shipped flag and leaves the file', () => {
+    const f = fixture();
+    const skillPath = writeSkill(f, 'shipped', 'disable-model-invocation: true\n');
+    const before = fs.readFileSync(skillPath);
+    const byName = new Map([['shipped', makeSkill('shipped', skillPath)]]);
+
+    f.store.applyChanges(new Map([['shipped', DisableMode.ENABLED]]), byName);
+    expect(invocation(f)).toStrictEqual(new Map([['shipped', false]]));
+
+    f.store.applyChanges(new Map([['shipped', DisableMode.MANUAL]]), byName);
+    expect(invocation(f)).toStrictEqual(new Map([['shipped', true]]));
+    expect(fs.readFileSync(skillPath)).toStrictEqual(before);
   });
 
-  it('re-writes the frontmatter flag when an update clobbered it', () => {
-    const { settingsPath, skillPath, store, byName } = setup();
-    try {
-      store.applyChanges(new Map([['my-skill', DisableMode.MANUAL]]), byName);
-      // Simulate `skills update` reinstalling the directory wholesale.
-      fs.writeFileSync(
-        skillPath,
-        '---\nname: my-skill\ndescription: fresh from registry\n---\n\nNew body.\n',
+  it('keeps unrelated entries and keys in pi-token-burden.json', () => {
+    const f = fixture();
+    fs.writeFileSync(
+      f.stateFilePath,
+      JSON.stringify({ skills: { 'disable-model-invocation': { other: true } }, tools: ['-bash'] }),
+    );
+    const skillPath = writeSkill(f, 'my-skill');
+
+    f.store.applyChanges(
+      new Map([['my-skill', DisableMode.MANUAL]]),
+      new Map([['my-skill', makeSkill('my-skill', skillPath)]]),
+    );
+
+    expect(JSON.parse(fs.readFileSync(f.stateFilePath, 'utf8'))).toStrictEqual({
+      skills: { 'disable-model-invocation': { other: true, 'my-skill': true } },
+      tools: ['-bash'],
+    });
+  });
+
+  // F3: the settings.json -path write runs under Pi's lock; on failure the map change is undone.
+  it('fails while Pi holds the settings.json lock and restores the earlier map entry', () => {
+    const f = fixture();
+    const skillPath = writeSkill(f, 'my-skill');
+    fs.writeFileSync(
+      f.stateFilePath,
+      JSON.stringify({ skills: { 'disable-model-invocation': { 'my-skill': true, other: true } } }),
+    );
+    saveSettings({ theme: 'dark' }, f.settingsPath);
+    fs.mkdirSync(`${f.settingsPath}.lock`);
+
+    expect(() => {
+      f.store.applyChanges(
+        new Map([['my-skill', DisableMode.DISABLED]]),
+        new Map([['my-skill', makeSkill('my-skill', skillPath)]]),
       );
-
-      const healed = SkillVisibilityStore.healManualSkills(['my-skill'], byName);
-
-      expect(healed).toBe(1);
-      const content = fs.readFileSync(skillPath, 'utf8');
-      expect(content).toContain('disable-model-invocation: true');
-      expect(content).toContain('New body.');
-      expect(content).toContain('fresh from registry');
-    } finally {
-      fs.rmSync(path.dirname(settingsPath), { recursive: true, force: true });
-    }
+    }).toThrow(/Cannot lock .*settings\.json/);
+    expect(loadSettings(f.settingsPath)).toStrictEqual({ theme: 'dark' });
+    expect(invocation(f)).toStrictEqual(
+      new Map([
+        ['my-skill', true],
+        ['other', true],
+      ]),
+    );
   });
 
-  it('leaves intact files untouched and skips unknown names', () => {
-    const { settingsPath, skillPath, store, byName } = setup();
+  // F3a: a failed save never undoes a change another session made meanwhile; the
+  // whole save holds the pi-token-burden.json lock, so the other writer waits.
+  it('does not roll back a map change another process made during a failed save', async () => {
+    const f = fixture();
+    const skillPath = writeSkill(f, 'my-skill');
+    saveSettings({ theme: 'dark' }, f.settingsPath);
+    fs.mkdirSync(`${f.settingsPath}.lock`);
+    const lock = `${f.stateFilePath}.lock`;
+    // The other session: after 300 ms, take the lock (waiting for it) and set my-skill to false.
+    const other = spawn(process.execPath, [
+      '-e',
+      `const fs = require('node:fs');
+       const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+       sleep(300);
+       for (let i = 0; ; i++) { try { fs.mkdirSync(${JSON.stringify(lock)}); break; } catch { if (i > 400) process.exit(2); sleep(10); } }
+       fs.writeFileSync(${JSON.stringify(f.stateFilePath)}, JSON.stringify({ skills: { 'disable-model-invocation': { 'my-skill': false } } }));
+       fs.rmSync(${JSON.stringify(lock)}, { recursive: true });`,
+    ]);
+    const exited = new Promise<number | null>((resolve) => {
+      other.on('exit', resolve);
+    });
+
+    expect(() => {
+      f.store.applyChanges(
+        new Map([['my-skill', DisableMode.MANUAL]]),
+        new Map([['my-skill', makeSkill('my-skill', skillPath)]]),
+      );
+    }).toThrow(/Cannot lock/);
+    expect(await exited).toBe(0);
+
+    expect(invocation(f)).toStrictEqual(new Map([['my-skill', false]]));
+  });
+
+  // F3a: two overlay saves never interleave; a Manual save and a Disabled save of the
+  // same skill end in one of those two states, never in Enabled.
+  it('serializes a Disabled save that starts while a Manual save is under way', () => {
+    const f = fixture();
+    const skillPath = writeSkill(f, 'my-skill');
+    const byName = new Map([['my-skill', makeSkill('my-skill', skillPath)]]);
+    const settingsLock = `${f.settingsPath}.lock`;
+    const realMkdir = fsModule.mkdirSync;
+    let otherSave: 'not-run' | 'running' | 'saved' | 'refused' = 'not-run';
+    // The other save runs when the Manual save goes for the settings.json lock.
+    fsModule.mkdirSync = (
+      target: fs.PathLike,
+      options?: fs.Mode | fs.MakeDirectoryOptions | null,
+    ): string | undefined => {
+      if (String(target) === settingsLock && otherSave === 'not-run') {
+        otherSave = 'running';
+        try {
+          f.store.applyChanges(new Map([['my-skill', DisableMode.DISABLED]]), byName);
+          otherSave = 'saved';
+        } catch (error) {
+          expect(String(error)).toMatch(/Cannot lock .*pi-token-burden\.json/);
+          otherSave = 'refused';
+        }
+      }
+      return realMkdir(target, options);
+    };
+    syncBuiltinESMExports();
     try {
-      store.applyChanges(new Map([['my-skill', DisableMode.MANUAL]]), byName);
-      const before = fs.readFileSync(skillPath, 'utf8');
-
-      const healed = SkillVisibilityStore.healManualSkills(['my-skill', 'vanished-skill'], byName);
-
-      expect(healed).toBe(0);
-      expect(fs.readFileSync(skillPath, 'utf8')).toBe(before);
+      f.store.applyChanges(new Map([['my-skill', DisableMode.MANUAL]]), byName);
     } finally {
-      fs.rmSync(path.dirname(settingsPath), { recursive: true, force: true });
+      fsModule.mkdirSync = realMkdir;
+      syncBuiltinESMExports();
     }
+
+    expect(['saved', 'refused']).toContain(otherSave);
+    const disabledEntries = (loadSettings(f.settingsPath).skills ?? []).filter(isDisableEntry);
+    const manual = { map: [['my-skill', true]], disabledEntries: 0 };
+    const disabled = { map: [], disabledEntries: 1 };
+    expect([manual, disabled]).toContainEqual({
+      map: [...invocation(f)],
+      disabledEntries: disabledEntries.length,
+    });
+  });
+
+  it('fails without writing anything when pi-token-burden.json has an error', () => {
+    const f = fixture();
+    fs.writeFileSync(f.stateFilePath, '{ broken');
+    const skillPath = writeSkill(f, 'my-skill');
+
+    expect(() => {
+      f.store.applyChanges(
+        new Map([['my-skill', DisableMode.MANUAL]]),
+        new Map([['my-skill', makeSkill('my-skill', skillPath)]]),
+      );
+    }).toThrow(/has an error/);
+    expect(fs.readFileSync(f.stateFilePath, 'utf8')).toBe('{ broken');
+    expect(fs.existsSync(f.settingsPath)).toBeFalsy();
   });
 });

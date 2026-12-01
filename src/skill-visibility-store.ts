@@ -1,9 +1,14 @@
 /**
  * Skill Visibility Store.
  *
- * Persists Skill Visibility State to two durable locations:
- *   1. settings.json — `-path` entries for Disabled skills
- *   2. SKILL.md frontmatter — `disable-model-invocation: true` for Manual skills
+ * Persists Skill Visibility State without writing to any SKILL.md:
+ *   1. Pi's settings.json — native `-path` entries for Disabled skills
+ *      (Pi applies them at /reload or the next start);
+ *   2. pi-token-burden.json — `skills["disable-model-invocation"]`: `true` for
+ *      Manual, `false` for Enabled when the skill's SKILL.md ships `true`. The
+ *      extension applies this map at runtime (see skill-invocation-override.ts),
+ *      from the next message on, in every session that loads the extension.
+ *      Sessions and tools without the extension see each skill as its SKILL.md says.
  */
 
 import * as fs from 'node:fs';
@@ -11,11 +16,11 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 
 import { DisableMode } from './enums.js';
-import type { Settings, SkillInfo } from './types.js';
+import { parseFrontmatter } from './skills.js';
+import { updateTokenBurdenSettingsWhileLocked } from './token-burden-settings.js';
+import type { Settings, SkillInfo, TokenBurdenSettings } from './types.js';
 import { isRecord } from './utils.js';
-
-/** settings.json key holding Manual skill names as update-proof desired state. */
-const MANUAL_SKILLS_KEY = 'tokenBurdenManualSkills';
+import { withFileLock } from './withFileLock.js';
 
 // ---------------------------------------------------------------------------
 // Settings file I/O
@@ -70,75 +75,6 @@ export function saveSettings(settings: Settings, settingsPath: string): void {
 }
 
 // ---------------------------------------------------------------------------
-// Frontmatter manipulation
-// ---------------------------------------------------------------------------
-
-/** Set or create one scalar field in a skill's YAML frontmatter. */
-export function setFrontmatterField(content: string, key: string, value: string): string {
-  if (!content.startsWith('---')) {
-    return `---\n${key}: ${value}\n---\n${content}`;
-  }
-
-  const endIndex = content.indexOf('\n---', 3);
-  if (endIndex === -1) {
-    return `---\n${key}: ${value}\n---\n${content}`;
-  }
-
-  const frontmatter = content.slice(4, endIndex);
-  const rest = content.slice(endIndex + 4);
-  const lines = frontmatter.split('\n');
-
-  let found = false;
-  for (const [index, line] of lines.entries()) {
-    const colonIndex = line.indexOf(':');
-    if (colonIndex === -1) {
-      continue;
-    }
-
-    const lineKey = line.slice(0, colonIndex).trim();
-    if (lineKey === key) {
-      lines[index] = `${key}: ${value}`;
-      found = true;
-      break;
-    }
-  }
-
-  if (!found) {
-    lines.push(`${key}: ${value}`);
-  }
-
-  return `---\n${lines.join('\n')}\n---${rest}`;
-}
-
-/** Remove one field from a skill's YAML frontmatter when present. */
-export function removeFrontmatterField(content: string, key: string): string {
-  if (!content.startsWith('---')) {
-    return content;
-  }
-
-  const endIndex = content.indexOf('\n---', 3);
-  if (endIndex === -1) {
-    return content;
-  }
-
-  const frontmatter = content.slice(4, endIndex);
-  const rest = content.slice(endIndex + 4);
-  const lines = frontmatter.split('\n');
-
-  const filteredLines = lines.filter((line) => {
-    const colonIndex = line.indexOf(':');
-    if (colonIndex === -1) {
-      return true;
-    }
-
-    const lineKey = line.slice(0, colonIndex).trim();
-    return lineKey !== key;
-  });
-
-  return `---\n${filteredLines.join('\n')}\n---${rest}`;
-}
-
-// ---------------------------------------------------------------------------
 // Apply changes
 // ---------------------------------------------------------------------------
 
@@ -170,97 +106,72 @@ function getSkillRelativePath(skillFilePath: string, agentDir: string): string {
   return skillDir;
 }
 
-function buildFrontmatterContent(content: string, disableModelInvocation: boolean): string {
-  return disableModelInvocation
-    ? setFrontmatterField(content, 'disable-model-invocation', 'true')
-    : removeFrontmatterField(content, 'disable-model-invocation');
-}
-
-function rollbackFrontmatterWrites(
-  writtenPaths: string[],
-  originalContents: Map<string, string>,
-): void {
-  for (const filePath of writtenPaths.toReversed()) {
-    const original = originalContents.get(filePath);
-    if (original === undefined) {
-      continue;
-    }
-
-    try {
-      fs.writeFileSync(filePath, original);
-    } catch {
-      // Best-effort rollback.
-    }
-  }
-}
-
 function normalizeChangePath(filePath: string): string {
   return path.normalize(path.resolve(filePath));
 }
 
-/** Apply durable Skill Visibility State changes. */
-function applyChanges(
+/** Whether a skill's own SKILL.md ships `disable-model-invocation: true`. */
+function frontmatterHidesSkill(skill: SkillInfo): boolean {
+  let content: string;
+  try {
+    content = fs.readFileSync(skill.filePath, 'utf8');
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`Cannot read ${skill.filePath} for skill "${skill.name}": ${message}`, {
+      cause: error,
+    });
+  }
+  return parseFrontmatter(content, skill.name).disableModelInvocation;
+}
+
+/** The settings-file map after the changes: Manual = true, Enabled = false only over a shipped flag. */
+function nextSkillInvocation(
+  current: ReadonlyMap<string, boolean>,
   changes: Map<string, DisableMode>,
   skillsByName: Map<string, SkillInfo>,
-  settingsPath: string,
-  agentDir?: string,
-): void {
-  const resolvedAgentDir = agentDir ?? path.join(process.env.HOME ?? '', '.pi', 'agent');
-  const settingsBaseDir = path.dirname(settingsPath);
-
-  const settings = loadSettings(settingsPath);
-  const existingSkills = settings.skills ?? [];
-  const newSkills: string[] = [];
-  const existingManualNames = new Set(readManualNames(settings));
+): Map<string, boolean> {
+  const next = new Map(current);
   for (const [skillName, newMode] of changes) {
     const skill = skillsByName.get(skillName);
     if (!skill) {
       continue;
     }
     if (newMode === DisableMode.MANUAL) {
-      existingManualNames.add(skillName);
+      next.set(skillName, true);
+    } else if (newMode === DisableMode.ENABLED && frontmatterHidesSkill(skill)) {
+      next.set(skillName, false);
     } else {
-      existingManualNames.delete(skillName);
+      next.delete(skillName);
     }
   }
+  return next;
+}
 
-  // Collect paths to disable / undisable.
+/** Pi's `skills` settings entries after the changes: `-path` for Disabled, none otherwise. */
+function nextSkillEntries(
+  existingSkills: string[],
+  changes: Map<string, DisableMode>,
+  skillsByName: Map<string, SkillInfo>,
+  settingsBaseDir: string,
+  agentDir: string,
+): string[] {
   const pathsToDisable = new Set<string>();
   const pathsToUndisable = new Set<string>();
-  const frontmatterUpdates = new Map<string, boolean>();
 
   for (const [skillName, newMode] of changes) {
     const skill = skillsByName.get(skillName);
     if (!skill) {
       continue;
     }
-
-    if (newMode === DisableMode.DISABLED) {
-      for (const fp of skill.allPaths) {
-        pathsToDisable.add(normalizeChangePath(fp));
-      }
-      continue;
-    }
-
+    const target = newMode === DisableMode.DISABLED ? pathsToDisable : pathsToUndisable;
     for (const fp of skill.allPaths) {
-      pathsToUndisable.add(normalizeChangePath(fp));
-    }
-
-    if (newMode === DisableMode.MANUAL) {
-      frontmatterUpdates.set(skill.filePath, true);
-    }
-
-    if (newMode === DisableMode.ENABLED) {
-      frontmatterUpdates.set(skill.filePath, false);
+      target.add(normalizeChangePath(fp));
     }
   }
 
-  // Filter existing entries — remove disable entries for skills being re-enabled or set back to manual.
+  // Remove disable entries for skills set to Enabled or Manual.
+  const newSkills: string[] = [];
   for (const entry of existingSkills) {
-    if (typeof entry !== 'string') {
-      continue;
-    }
-
     if (!entry.startsWith('-')) {
       newSkills.push(entry);
       continue;
@@ -290,103 +201,93 @@ function applyChanges(
       continue;
     }
 
-    const relPath = getSkillRelativePath(fp, resolvedAgentDir);
+    const relPath = getSkillRelativePath(fp, agentDir);
     newSkills.push(`-${relPath}`);
     existingDisableDirs.add(skillDir);
   }
 
-  const originalContents = new Map<string, string>();
-  const writtenFrontmatterPaths: string[] = [];
-
-  // Apply frontmatter updates first. If this fails, settings are left untouched.
-  try {
-    for (const [filePath, disableModelInvocation] of frontmatterUpdates) {
-      const originalContent = fs.readFileSync(filePath, 'utf8');
-      originalContents.set(filePath, originalContent);
-
-      const newContent = buildFrontmatterContent(originalContent, disableModelInvocation);
-
-      if (newContent !== originalContent) {
-        fs.writeFileSync(filePath, newContent);
-        writtenFrontmatterPaths.push(filePath);
-      }
-    }
-  } catch (error) {
-    rollbackFrontmatterWrites(writtenFrontmatterPaths, originalContents);
-    const message = error instanceof Error ? error.message : String(error);
-    throw new Error(`Failed to update skill frontmatter: ${message}`, {
-      cause: error,
-    });
-  }
-
-  // Persist settings; roll back frontmatter if this write fails.
-  settings.skills = newSkills;
-  settings[MANUAL_SKILLS_KEY] = [...existingManualNames];
-  try {
-    saveSettings(settings, settingsPath);
-  } catch (error) {
-    rollbackFrontmatterWrites(writtenFrontmatterPaths, originalContents);
-    const message = error instanceof Error ? error.message : String(error);
-    throw new Error(`Failed to save settings: ${message}`, {
-      cause: error,
-    });
-  }
+  return newSkills;
 }
 
-/** Read string names from the Manual desired-state list, ignoring malformed entries. */
-function readManualNames(settings: Settings): string[] {
-  const value: unknown = settings[MANUAL_SKILLS_KEY];
-  if (!Array.isArray(value)) {
-    return [];
-  }
-  return value.filter((entry): entry is string => typeof entry === 'string');
+function sameEntries(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((entry, index) => entry === b[index]);
 }
 
-/** Persist Skill Visibility State changes across settings and skill files. */
+/** Persist Skill Visibility State changes to settings.json and pi-token-burden.json. */
 export class SkillVisibilityStore {
   private readonly settingsPath: string;
+  private readonly stateFilePath: string;
   private readonly agentDir?: string;
 
-  constructor(settingsPath: string, agentDir?: string) {
+  constructor(settingsPath: string, stateFilePath: string, agentDir?: string) {
     this.settingsPath = settingsPath;
+    this.stateFilePath = stateFilePath;
     this.agentDir = agentDir;
   }
 
-  applyChanges(changes: Map<string, DisableMode>, skillsByName: Map<string, SkillInfo>): void {
-    applyChanges(changes, skillsByName, this.settingsPath, this.agentDir);
-  }
-
-  /** Read the persisted Manual desired-state list for this settings file. */
-  static loadManualSkills(settingsPath: string): string[] {
-    return readManualNames(loadSettings(settingsPath));
-  }
-
   /**
-   * Re-assert `disable-model-invocation: true` on Manual skills whose file
-   * lost the flag (for example after `skills update` reinstalls the directory).
-   * Returns the number of files healed; unknown names are skipped silently.
+   * Apply the changes as one transaction: both locks are held for the whole
+   * save, always in the order pi-token-burden.json, then settings.json (the
+   * migration uses the same order). Fresh reads, the computation, both writes
+   * and any rollback happen inside them, so a concurrent save can neither
+   * interleave nor be undone by this one's rollback. Never writes a SKILL.md.
    */
-  static healManualSkills(manualNames: string[], skillsByName: Map<string, SkillInfo>): number {
-    let healed = 0;
-    for (const name of manualNames) {
-      const skill = skillsByName.get(name);
-      if (!skill?.filePath) {
-        continue;
+  applyChanges(changes: Map<string, DisableMode>, skillsByName: Map<string, SkillInfo>): void {
+    const agentDir = this.agentDir ?? path.join(process.env.HOME ?? '', '.pi', 'agent');
+    withFileLock(this.stateFilePath, () => {
+      withFileLock(this.settingsPath, () => {
+        this.applyWhileLocked(changes, skillsByName, agentDir);
+      });
+    });
+  }
+
+  private applyWhileLocked(
+    changes: Map<string, DisableMode>,
+    skillsByName: Map<string, SkillInfo>,
+    agentDir: string,
+  ): void {
+    const settings = loadSettings(this.settingsPath);
+    const existingSkills = settings.skills ?? [];
+    const newSkills = nextSkillEntries(
+      existingSkills,
+      changes,
+      skillsByName,
+      path.dirname(this.settingsPath),
+      agentDir,
+    );
+
+    const before = new Map<string, boolean | undefined>();
+    updateTokenBurdenSettingsWhileLocked(this.stateFilePath, (current): TokenBurdenSettings => {
+      for (const name of changes.keys()) {
+        before.set(name, current.skillInvocation.get(name));
       }
-      try {
-        const content = fs.readFileSync(skill.filePath, 'utf8');
-        if (content.includes('disable-model-invocation: true')) {
-          continue;
-        }
-        fs.writeFileSync(
-          skill.filePath,
-          setFrontmatterField(content, 'disable-model-invocation', 'true'),
-        );
-        healed += 1;
-      } catch {
-        // Unreadable or missing file: nothing to heal.
-      }
+      return {
+        ...current,
+        skillInvocation: nextSkillInvocation(current.skillInvocation, changes, skillsByName),
+      };
+    });
+
+    if (sameEntries(existingSkills, newSkills)) {
+      return;
     }
-    return healed;
+    try {
+      settings.skills = newSkills;
+      saveSettings(settings, this.settingsPath);
+    } catch (error) {
+      // Still under both locks: only this save's entries are put back.
+      updateTokenBurdenSettingsWhileLocked(this.stateFilePath, (current): TokenBurdenSettings => {
+        const skillInvocation = new Map(current.skillInvocation);
+        for (const [name, value] of before) {
+          if (value === undefined) {
+            skillInvocation.delete(name);
+          } else {
+            skillInvocation.set(name, value);
+          }
+        }
+        return { ...current, skillInvocation };
+      });
+      const message = error instanceof Error ? error.message : String(error);
+      throw new Error(`Failed to save settings: ${message}`, { cause: error });
+    }
   }
 }

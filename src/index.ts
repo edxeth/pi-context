@@ -2,10 +2,12 @@ import { existsSync, readFileSync } from 'node:fs';
 import * as path from 'node:path';
 
 import { getAgentDir } from '@earendil-works/pi-coding-agent';
-import type { ExtensionFactory } from '@earendil-works/pi-coding-agent';
+import type { ExtensionContext, ExtensionFactory } from '@earendil-works/pi-coding-agent';
 
 import { attributeBasePrompt, extractBaseLines, extractContributions } from './base-trace/index.js';
 import type { BasePromptTraceResult, ToolPromptSnapshot } from './base-trace/index.js';
+import { DisableMode } from './enums.js';
+import { migrateLegacySettings } from './legacy-settings-migration.js';
 import {
   buildToolDefinitionsSection,
   estimateTokens,
@@ -14,11 +16,26 @@ import {
 } from './parser.js';
 import { showReport } from './report-view.js';
 import { saveSkillToggleResult } from './saveSkillToggleResult.js';
+import {
+  applySkillInvocation,
+  applySkillInvocationToForcedPrompt,
+  applySkillInvocationToPrompt,
+  effectiveSkillInvocation,
+  reportSkillInvocation,
+  withSkillInvocation,
+} from './skill-invocation-override.js';
 import { buildEstimatedSkillsBudgetSection } from './skill-management-session.js';
 import { SkillVisibilityStore, loadSettings } from './skill-visibility-store.js';
 import { loadAllSkills } from './skills.js';
+import { readTokenBurdenSettings, tokenBurdenSettingsPath } from './token-burden-settings.js';
 import { ToolActivationStore } from './tool-activation-store.js';
-import type { PromptSection, SystemPromptOptions } from './types.js';
+import type {
+  MigrationReport,
+  PromptSection,
+  SettingsProblem,
+  SkillInfo,
+  SystemPromptOptions,
+} from './types.js';
 import { isRecord } from './utils.js';
 
 function getSystemPromptOptions(ctx: unknown): SystemPromptOptions | undefined {
@@ -114,8 +131,7 @@ function launchedWithExplicitToolsFlag(argv: readonly string[]): boolean {
  * persisted names that no longer resolve to registered tools are ignored
  * silently.
  */
-function applyPersistedToolState(pi: ToolActivationPi, settingsPath: string): void {
-  const disabled = ToolActivationStore.loadDisabledTools(settingsPath);
+function applyPersistedToolState(pi: ToolActivationPi, disabled: readonly string[]): void {
   if (disabled.length === 0 || launchedWithExplicitToolsFlag(process.argv)) {
     return;
   }
@@ -133,23 +149,83 @@ function applyPersistedToolState(pi: ToolActivationPi, settingsPath: string): vo
   }
 }
 
-/**
- * Re-assert Manual visibility on skills whose SKILL.md lost the frontmatter
- * flag — for example after `skills update` reinstalls a directory. Desired
- * state lives in settings.json, outside the reinstalled directory.
- */
-function healPersistedManualSkills(settingsPath: string, agentDir: string): void {
-  try {
-    const manualNames = SkillVisibilityStore.loadManualSkills(settingsPath);
-    if (manualNames.length === 0) {
-      return;
+type Notify = ExtensionContext['ui']['notify'];
+
+/** The part of an extension context that shows notifications. */
+interface NotifyingContext {
+  readonly ui: { readonly notify: Notify };
+}
+
+/** Show each settings-file problem once per process, not on every turn. */
+function createProblemReporter(): (
+  problems: readonly SettingsProblem[],
+  ctx: NotifyingContext,
+) => void {
+  const shown = new Set<string>();
+  return (problems, ctx) => {
+    for (const problem of problems) {
+      const key = `${problem.level}:${problem.message}`;
+      if (shown.has(key)) {
+        continue;
+      }
+      shown.add(key);
+      ctx.ui.notify(`pi-token-burden: ${problem.message}`, problem.level);
     }
-    const { byName } = loadAllSkills(loadSettings(settingsPath), undefined, agentDir);
-    SkillVisibilityStore.healManualSkills(manualNames, byName);
-  } catch {
-    // Healing is best-effort: startup must never fail on it.
+  };
+}
+
+/** Move old settings.json keys once; startup never fails on it. */
+async function runLegacyMigration(
+  agentDir: string,
+  settingsPath: string,
+): Promise<MigrationReport> {
+  try {
+    return await migrateLegacySettings({
+      settingsPath,
+      stateFilePath: tokenBurdenSettingsPath(agentDir),
+      discoverSkillFiles: () => {
+        const { byName } = loadAllSkills(loadSettings(settingsPath), undefined, agentDir);
+        return new Map([...byName].map(([name, skill]) => [name, skill.filePath]));
+      },
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return {
+      migrated: false,
+      cleanedFiles: [],
+      authorShippedFiles: [],
+      problems: [{ level: 'warning', message: `Settings migration failed: ${message}` }],
+    };
   }
 }
+
+function notifyMigration(report: MigrationReport, ctx: NotifyingContext): void {
+  if (!report.migrated) {
+    return;
+  }
+  const cleaned = report.cleanedFiles.length;
+  const kept = report.authorShippedFiles.length;
+  ctx.ui.notify(
+    `pi-token-burden moved its settings from settings.json to pi-token-burden.json` +
+      `; removed the old disable-model-invocation line from ${String(cleaned)} SKILL.md file(s)` +
+      (kept > 0 ? `; kept ${String(kept)} the skill author ships` : ''),
+    'info',
+  );
+}
+
+/** Whether a save moves any skill into or out of Disabled, which only a resource reload applies. */
+function changesDisabledState(
+  changes: ReadonlyMap<string, DisableMode>,
+  skillsByName: ReadonlyMap<string, SkillInfo>,
+): boolean {
+  return [...changes].some(
+    ([name, mode]) =>
+      mode === DisableMode.DISABLED || skillsByName.get(name)?.mode === DisableMode.DISABLED,
+  );
+}
+
+const FORCED_PROMPT_WARNING =
+  'Another extension replaced the system prompt, and it lists skills that pi-token-burden.json sets to Manual; the model may see them in this session.';
 
 function findMatchingPromptFile(
   filename: 'SYSTEM.md' | 'APPEND_SYSTEM.md',
@@ -209,20 +285,76 @@ function attachPromptEditPaths(
 }
 
 const EXTENSION: ExtensionFactory = (pi) => {
-  pi.on('session_start', () => {
+  const reportProblems = createProblemReporter();
+
+  pi.on('session_start', async (_event, ctx) => {
     const agentDir = getAgentDir();
     const settingsPath = path.join(agentDir, 'settings.json');
-    applyPersistedToolState(pi, settingsPath);
-    healPersistedManualSkills(settingsPath, agentDir);
+    const migration = await runLegacyMigration(agentDir, settingsPath);
+    notifyMigration(migration, ctx);
+    const { settings, problems } = readTokenBurdenSettings(tokenBurdenSettingsPath(agentDir));
+    // One deduplicated path: a file error the migration hit is shown once.
+    reportProblems([...migration.problems, ...problems], ctx);
+    applyPersistedToolState(pi, settings.disabledTools);
+  });
+
+  // Manual at runtime: correct the run's skill list, from which Pi renders the
+  // model's skill catalog. No SKILL.md is written; /skill:name ignores the flag.
+  pi.on('before_agent_start', (event, ctx) => {
+    const { settings, problems } = readTokenBurdenSettings(tokenBurdenSettingsPath(getAgentDir()));
+    reportProblems(problems, ctx);
+    const overrides = effectiveSkillInvocation(settings.skillInvocation);
+    if (overrides.size === 0) {
+      return undefined;
+    }
+    const options = event.systemPromptOptions;
+    const forced = options.forceSystemPrompt;
+    if (forced === undefined) {
+      applySkillInvocation(options.skills, overrides);
+      return undefined;
+    }
+    // An earlier handler replaced the prompt text: replace its catalog only when
+    // it is exactly Pi's rendering; never insert one. Otherwise leave the prompt
+    // and warn (once) when it still lists a skill the map sets to Manual.
+    const rewrite = applySkillInvocationToForcedPrompt(forced, options.skills, overrides, options);
+    applySkillInvocation(options.skills, overrides);
+    if (rewrite.kind === 'unchanged' && rewrite.listedManual.length > 0) {
+      reportProblems([{ level: 'warning', message: FORCED_PROMPT_WARNING }], ctx);
+    }
+    return rewrite.kind === 'rewritten' ? { systemPrompt: rewrite.prompt } : undefined;
   });
 
   pi.registerCommand('token-burden', {
     description: 'Show token budget breakdown and manage skills',
     handler: async (args, ctx) => {
-      const prompt = ctx.getSystemPrompt();
-      const promptOptions = getSystemPromptOptions(ctx);
-      const parsed = parseSystemPrompt(prompt, promptOptions);
       const agentDir = getAgentDir();
+      const stateFilePath = tokenBurdenSettingsPath(agentDir);
+      const tokenBurdenSettings = readTokenBurdenSettings(stateFilePath);
+      reportProblems(tokenBurdenSettings.problems, ctx);
+      // The report also shows a pi-subagents helper's own annotations, which its
+      // hook applies to the run; the hook here skips those names.
+      const skillInvocation = reportSkillInvocation(tokenBurdenSettings.settings.skillInvocation);
+
+      // Outside a run Pi returns its base prompt, which lacks the per-run
+      // override of before_agent_start; apply it here so the report shows what
+      // the next message sends. During a run the run prompt already has it.
+      const basePromptOptions = getSystemPromptOptions(ctx);
+      const baseSkills = basePromptOptions?.skills;
+      const idleRewrite =
+        baseSkills && ctx.isIdle()
+          ? applySkillInvocationToPrompt(
+              ctx.getSystemPrompt(),
+              baseSkills,
+              skillInvocation,
+              basePromptOptions,
+            )
+          : undefined;
+      const prompt = idleRewrite?.kind === 'rewritten' ? idleRewrite.prompt : ctx.getSystemPrompt();
+      const promptOptions =
+        basePromptOptions && baseSkills
+          ? { ...basePromptOptions, skills: withSkillInvocation(baseSkills, skillInvocation) }
+          : basePromptOptions;
+      const parsed = parseSystemPrompt(prompt, promptOptions);
       attachPromptEditPaths(parsed, promptOptions, agentDir);
 
       // Skip the native-catalog estimate when runtime rewrites appended
@@ -265,13 +397,18 @@ const EXTENSION: ExtensionFactory = (pi) => {
       const contextWindow = usage?.contextWindow ?? ctx.model?.contextWindow;
 
       const settingsPath = path.join(agentDir, 'settings.json');
-      const toolActivationStore = new ToolActivationStore(settingsPath);
+      const toolActivationStore = new ToolActivationStore(stateFilePath);
       const onToolToggle = (toolName: string, activeToolNames: string[]): PromptSection | null => {
         pi.setActiveTools(activeToolNames);
-        if (activeToolNames.includes(toolName)) {
-          toolActivationStore.enable(toolName);
-        } else {
-          toolActivationStore.disable(toolName);
+        try {
+          if (activeToolNames.includes(toolName)) {
+            toolActivationStore.enable(toolName);
+          } else {
+            toolActivationStore.disable(toolName);
+          }
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          ctx.ui.notify(`Tool change applies to this session only: ${message}`, 'error');
         }
         return buildToolDefinitionsSection(
           allTools,
@@ -284,9 +421,9 @@ const EXTENSION: ExtensionFactory = (pi) => {
         return;
       }
 
-      const visibilityStore = new SkillVisibilityStore(settingsPath, agentDir);
+      const visibilityStore = new SkillVisibilityStore(settingsPath, stateFilePath, agentDir);
       const settings = loadSettings(settingsPath);
-      const { skills, byName } = loadAllSkills(settings, undefined, agentDir);
+      const { skills, byName } = loadAllSkills(settings, undefined, agentDir, skillInvocation);
 
       // Source Trace reads only the running session: each live tool's recorded source and
       // the prompt text Pi rendered for it. It loads no extension and installs nothing, so it
@@ -360,7 +497,9 @@ const EXTENSION: ExtensionFactory = (pi) => {
 
           if (outcome.saved) {
             ctx.ui.notify(
-              `Skills updated: ${outcome.summary}. Use /reload or restart for changes to take effect.`,
+              changesDisabledState(result.changes, byName)
+                ? `Skills updated: ${outcome.summary}. A skill moved into or out of Disabled: use /reload or restart for that to take effect.`
+                : `Skills updated: ${outcome.summary}. Manual and Enabled apply from the next message.`,
               'info',
             );
           }
@@ -369,7 +508,7 @@ const EXTENSION: ExtensionFactory = (pi) => {
         },
         onRunTrace,
         onToolToggle,
-        persistedDisabledTools: ToolActivationStore.loadDisabledTools(settingsPath),
+        persistedDisabledTools: tokenBurdenSettings.settings.disabledTools,
       });
     },
   });

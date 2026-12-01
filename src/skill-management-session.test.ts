@@ -1,6 +1,7 @@
 import { DisableMode } from './enums.js';
 import { estimateTokens } from './parser.js';
 import {
+  ensureSkillsSectionForManagement,
   applySkillManagementToParsed,
   buildSkillsBudgetSection,
   buildEstimatedSkillsBudgetSection,
@@ -442,5 +443,31 @@ describe('skill management session', () => {
     const projected = estimated.totalTokens - estimatedSkills.tokens;
     expect(adjusted.totalTokens).toBeGreaterThanOrEqual(projected - 1);
     expect(adjusted.totalTokens).toBeLessThanOrEqual(projected + 1);
+  });
+});
+
+// F6: with every skill Manual the prompt has no catalog; a zero-token row keeps them manageable.
+describe('skills management row without a measured catalog', () => {
+  it('adds a zero-token Agent skills row before Metadata and keeps the totals', () => {
+    const parsed: ParsedPrompt = {
+      sections: [
+        { label: 'System prompt [SYSTEM.md]', chars: 10, tokens: 3 },
+        { label: 'Metadata [date/time, cwd]', chars: 5, tokens: 1 },
+      ],
+      totalChars: 15,
+      totalTokens: 4,
+      skills: [],
+    };
+    const result = ensureSkillsSectionForManagement(parsed, [
+      skill({ name: 'pen-design', mode: DisableMode.MANUAL }),
+    ]);
+    expect(result.sections.map((section) => [section.label, section.tokens])).toStrictEqual([
+      ['System prompt [SYSTEM.md]', 3],
+      ['Agent skills [1 total, 0 model-visible]', 0],
+      ['Metadata [date/time, cwd]', 1],
+    ]);
+    expect(result.totalTokens).toBe(4);
+    expect(result.totalChars).toBe(15);
+    expect(ensureSkillsSectionForManagement(parsed, [])).toBe(parsed);
   });
 });

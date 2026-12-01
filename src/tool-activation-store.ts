@@ -1,50 +1,39 @@
 /**
  * Tool Activation Store.
  *
- * Persists tool names the user disabled in the /token-burden Tools view to
- * `settings.json` under the extension-owned key `tokenBurdenDisabledTools`.
- * The stored list is a denylist: tools not listed stay at their launch
- * default. Names that no longer resolve to registered tools are ignored
- * silently when the list is applied.
+ * Persists tools the user switched off in the /token-burden Tools view to
+ * `<agentDir>/pi-token-burden.json` under `tools`, in Pi's `defaultTools` /
+ * `--tools` `-name` form (`"tools": ["-bash"]`). The list is a denylist: tools
+ * not listed stay at their launch default. The extension subtracts it from the
+ * active set at session start; an explicit `--tools` launch wins, and names that
+ * no longer resolve to registered tools are ignored.
  */
 
-import { loadSettings, saveSettings } from './skill-visibility-store.js';
-
-/** settings.json key owned by this extension. */
-const DISABLED_TOOLS_KEY = 'tokenBurdenDisabledTools';
+import { updateTokenBurdenSettings } from './token-burden-settings.js';
+import type { TokenBurdenSettings } from './types.js';
 
 /** Persist tool activation state across sessions. */
 export class ToolActivationStore {
-  private readonly settingsPath: string;
+  private readonly stateFilePath: string;
 
-  constructor(settingsPath: string) {
-    this.settingsPath = settingsPath;
-  }
-
-  /** Read the persisted disabled-tool denylist, ignoring malformed data. */
-  static loadDisabledTools(settingsPath: string): string[] {
-    const value: unknown = loadSettings(settingsPath)[DISABLED_TOOLS_KEY];
-    if (!Array.isArray(value)) {
-      return [];
-    }
-    return [...new Set(value.filter((entry): entry is string => typeof entry === 'string'))];
+  constructor(stateFilePath: string) {
+    this.stateFilePath = stateFilePath;
   }
 
   /** Record a tool as disabled. */
   disable(toolName: string): void {
-    this.write([...ToolActivationStore.loadDisabledTools(this.settingsPath), toolName]);
+    this.write((tools) => (tools.includes(toolName) ? tools : [...tools, toolName]));
   }
 
   /** Remove a tool from the disabled list. Unknown names are a no-op. */
   enable(toolName: string): void {
-    this.write(
-      ToolActivationStore.loadDisabledTools(this.settingsPath).filter((name) => name !== toolName),
-    );
+    this.write((tools) => tools.filter((name) => name !== toolName));
   }
 
-  private write(disabledTools: string[]): void {
-    const settings = loadSettings(this.settingsPath);
-    settings[DISABLED_TOOLS_KEY] = [...new Set(disabledTools)];
-    saveSettings(settings, this.settingsPath);
+  private write(change: (tools: readonly string[]) => readonly string[]): void {
+    updateTokenBurdenSettings(this.stateFilePath, (current): TokenBurdenSettings => ({
+      ...current,
+      disabledTools: change(current.disabledTools),
+    }));
   }
 }

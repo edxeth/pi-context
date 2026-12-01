@@ -3,7 +3,8 @@
  *
  * Scans the same directories pi uses to find skills, reads SKILL.md
  * frontmatter, deduplicates by name (first wins), and computes each
- * skill's disable state from settings.json + frontmatter.
+ * skill's disable state from settings.json, the extension's
+ * `disable-model-invocation` map and frontmatter, in that order.
  */
 
 import * as fs from 'node:fs';
@@ -907,12 +908,15 @@ function collectAncestorAgentsSkillDirs(startDir: string): string[] {
 /**
  * Discover all skills from the filesystem, matching pi scan order.
  *
- * Pass `overrideDirs` to limit default scanning (used by tests).
+ * Pass `overrideDirs` to limit default scanning (used by tests). Mode
+ * precedence: a Disabled `-path` entry, then `skillInvocation` (the
+ * extension's `disable-model-invocation` map, true = Manual), then frontmatter.
  */
 export function loadAllSkills(
   settings: Settings,
   overrideDirs?: string[],
   settingsBaseDir?: string,
+  skillInvocation: ReadonlyMap<string, boolean> = new Map(),
 ): { skills: SkillInfo[]; byName: Map<string, SkillInfo> } {
   const resolvedSettingsBaseDir = settingsBaseDir ?? path.join(os.homedir(), '.pi', 'agent');
 
@@ -973,9 +977,13 @@ export function loadAllSkills(
       isSkillDisabled(path.resolve(p), name, disableRules, resolvedSettingsBaseDir),
     );
 
+    const hidden =
+      skillInvocation.get(name) ??
+      rawSkills.find((r) => r.name === name)?.disableModelInvocation ??
+      false;
     if (allDisabled) {
       skill.mode = DisableMode.DISABLED;
-    } else if (rawSkills.find((r) => r.name === name)?.disableModelInvocation) {
+    } else if (hidden) {
       skill.mode = DisableMode.MANUAL;
     }
   }

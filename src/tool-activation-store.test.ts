@@ -2,113 +2,112 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
+import { readTokenBurdenSettings } from './token-burden-settings.js';
 import { ToolActivationStore } from './tool-activation-store.js';
 
-function createSettingsFile(initial: Record<string, unknown>): string {
-  const root = mkdtempSync(join(tmpdir(), 'pi-token-burden-tools-'));
-  const settingsPath = join(root, 'settings.json');
-  writeFileSync(settingsPath, JSON.stringify(initial, null, 2));
-  return settingsPath;
+function loadDisabledTools(stateFilePath: string): readonly string[] {
+  return readTokenBurdenSettings(stateFilePath).settings.disabledTools;
 }
 
-function cleanup(settingsPath: string): void {
-  rmSync(dirname(settingsPath), { recursive: true, force: true });
+function createStateFile(initial: Record<string, unknown>): string {
+  const root = mkdtempSync(join(tmpdir(), 'pi-token-burden-tools-'));
+  const stateFilePath = join(root, 'pi-token-burden.json');
+  writeFileSync(stateFilePath, JSON.stringify(initial, null, 2));
+  return stateFilePath;
+}
+
+function cleanup(stateFilePath: string): void {
+  rmSync(dirname(stateFilePath), { recursive: true, force: true });
 }
 
 describe('loadDisabledTools', () => {
-  it('returns an empty list when settings do not exist', () => {
+  it('returns an empty list when the settings file does not exist', () => {
     const root = mkdtempSync(join(tmpdir(), 'pi-token-burden-tools-'));
 
-    expect(ToolActivationStore.loadDisabledTools(join(root, 'settings.json'))).toEqual([]);
+    expect(loadDisabledTools(join(root, 'pi-token-burden.json'))).toEqual([]);
 
     rmSync(root, { recursive: true, force: true });
   });
 
-  it('reads persisted disabled tool names', () => {
-    const settingsPath = createSettingsFile({ tokenBurdenDisabledTools: ['bash', 'edit'] });
+  it('reads the -name entries of tools', () => {
+    const stateFilePath = createStateFile({ tools: ['-bash', '-edit'] });
 
-    expect(ToolActivationStore.loadDisabledTools(settingsPath)).toEqual(['bash', 'edit']);
+    expect(loadDisabledTools(stateFilePath)).toEqual(['bash', 'edit']);
 
-    cleanup(settingsPath);
+    cleanup(stateFilePath);
   });
 
-  it('ignores malformed values silently', () => {
-    const notAnArray = createSettingsFile({ tokenBurdenDisabledTools: 'bash' });
-    expect(ToolActivationStore.loadDisabledTools(notAnArray)).toEqual([]);
-
-    const mixedEntries = createSettingsFile({ tokenBurdenDisabledTools: ['bash', 7, null] });
-    expect(ToolActivationStore.loadDisabledTools(mixedEntries)).toEqual(['bash']);
+  it('applies nothing from a file with a wrong type', () => {
+    const notAnArray = createStateFile({ tools: '-bash' });
+    expect(loadDisabledTools(notAnArray)).toEqual([]);
 
     cleanup(notAnArray);
-    cleanup(mixedEntries);
   });
 });
 
 describe('ToolActivationStore', () => {
   it('persists a disabled tool and creates the settings file when missing', () => {
     const root = mkdtempSync(join(tmpdir(), 'pi-token-burden-tools-'));
-    const settingsPath = join(root, 'nested', 'settings.json');
-    const store = new ToolActivationStore(settingsPath);
+    const stateFilePath = join(root, 'nested', 'pi-token-burden.json');
+    const store = new ToolActivationStore(stateFilePath);
 
     store.disable('bash');
 
-    expect(ToolActivationStore.loadDisabledTools(settingsPath)).toEqual(['bash']);
-    expect(JSON.parse(readFileSync(settingsPath, 'utf8'))).toEqual({
-      tokenBurdenDisabledTools: ['bash'],
+    expect(loadDisabledTools(stateFilePath)).toEqual(['bash']);
+    expect(JSON.parse(readFileSync(stateFilePath, 'utf8'))).toEqual({
+      skills: { 'disable-model-invocation': {} },
+      tools: ['-bash'],
     });
 
     rmSync(root, { recursive: true, force: true });
   });
 
   it('removes a tool from the persisted list when enabled', () => {
-    const settingsPath = createSettingsFile({ tokenBurdenDisabledTools: ['bash', 'edit'] });
-    const store = new ToolActivationStore(settingsPath);
+    const stateFilePath = createStateFile({ tools: ['-bash', '-edit'] });
+    const store = new ToolActivationStore(stateFilePath);
 
     store.enable('bash');
 
-    expect(ToolActivationStore.loadDisabledTools(settingsPath)).toEqual(['edit']);
+    expect(loadDisabledTools(stateFilePath)).toEqual(['edit']);
 
-    cleanup(settingsPath);
+    cleanup(stateFilePath);
   });
 
   it('enabling an unknown tool is a silent no-op', () => {
-    const settingsPath = createSettingsFile({ tokenBurdenDisabledTools: ['bash'] });
-    const store = new ToolActivationStore(settingsPath);
+    const stateFilePath = createStateFile({ tools: ['-bash'] });
+    const store = new ToolActivationStore(stateFilePath);
 
     store.enable('grep');
 
-    expect(ToolActivationStore.loadDisabledTools(settingsPath)).toEqual(['bash']);
+    expect(loadDisabledTools(stateFilePath)).toEqual(['bash']);
 
-    cleanup(settingsPath);
+    cleanup(stateFilePath);
   });
 
   it('does not duplicate an already-disabled tool', () => {
-    const settingsPath = createSettingsFile({ tokenBurdenDisabledTools: ['bash'] });
-    const store = new ToolActivationStore(settingsPath);
+    const stateFilePath = createStateFile({ tools: ['-bash'] });
+    const store = new ToolActivationStore(stateFilePath);
 
     store.disable('bash');
 
-    expect(ToolActivationStore.loadDisabledTools(settingsPath)).toEqual(['bash']);
+    expect(loadDisabledTools(stateFilePath)).toEqual(['bash']);
 
-    cleanup(settingsPath);
+    cleanup(stateFilePath);
   });
 
-  it('preserves unrelated settings keys when writing', () => {
-    const settingsPath = createSettingsFile({
-      theme: 'dark',
-      skills: ['-~/skills/unused'],
+  it('preserves the skills map when writing', () => {
+    const stateFilePath = createStateFile({
+      skills: { 'disable-model-invocation': { 'pen-design': true } },
     });
-    const store = new ToolActivationStore(settingsPath);
+    const store = new ToolActivationStore(stateFilePath);
 
     store.disable('read');
 
-    const saved: unknown = JSON.parse(readFileSync(settingsPath, 'utf8'));
-    expect(saved).toMatchObject({
-      theme: 'dark',
-      skills: ['-~/skills/unused'],
-      tokenBurdenDisabledTools: ['read'],
+    expect(JSON.parse(readFileSync(stateFilePath, 'utf8'))).toStrictEqual({
+      skills: { 'disable-model-invocation': { 'pen-design': true } },
+      tools: ['-read'],
     });
 
-    cleanup(settingsPath);
+    cleanup(stateFilePath);
   });
 });

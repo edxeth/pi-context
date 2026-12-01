@@ -1,4 +1,3 @@
-import { execSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -14,6 +13,9 @@ import { TmuxHarness } from './tmux-harness.js';
 const CURRENT_PI = process.env.PI_E2E_CURRENT_BIN ?? join(homedir(), '.bun', 'bin', 'pi');
 const currentPiAvailable = existsSync(CURRENT_PI);
 
+const MANUAL_SKILL_AUTHORED =
+  '---\nname: fixture-manual-skill\ndescription: Manual fixture for current-pi e2e.\n---\n\nBody.\n';
+
 describe.skipIf(!currentPiAvailable)('overlay — current pi', () => {
   let root: string;
   let agentDir: string;
@@ -27,7 +29,7 @@ describe.skipIf(!currentPiAvailable)('overlay — current pi', () => {
     agentDir = join(root, 'agent');
     home = join(root, 'home');
     mkdirSync(join(agentDir, 'skills', 'fixture-agent-skill'), { recursive: true });
-    mkdirSync(join(agentDir, 'skills', 'fixture-clobbered-skill'), { recursive: true });
+    mkdirSync(join(agentDir, 'skills', 'fixture-manual-skill'), { recursive: true });
     mkdirSync(join(agentDir, 'skills', 'fixture-visible-skill'), { recursive: true });
     mkdirSync(join(home, '.agents', 'skills', 'fixture-home-skill'), { recursive: true });
     writeFileSync(
@@ -42,10 +44,9 @@ describe.skipIf(!currentPiAvailable)('overlay — current pi', () => {
       join(agentDir, 'skills', 'fixture-visible-skill', 'SKILL.md'),
       '---\nname: fixture-visible-skill\ndescription: Visible fixture for current-pi e2e.\n---\n\nBody.\n',
     );
-    // Simulates a `skills update` reinstall that wiped the manual flag.
     writeFileSync(
-      join(agentDir, 'skills', 'fixture-clobbered-skill', 'SKILL.md'),
-      '---\nname: fixture-clobbered-skill\ndescription: Fresh from registry.\n---\n\nNew body.\n',
+      join(agentDir, 'skills', 'fixture-manual-skill', 'SKILL.md'),
+      MANUAL_SKILL_AUTHORED,
     );
 
     harness = new TmuxHarness({
@@ -66,6 +67,10 @@ describe.skipIf(!currentPiAvailable)('overlay — current pi', () => {
     writeFileSync(join(agentDir, 'settings.json'), JSON.stringify(settings, null, 2));
   }
 
+  function writeTokenBurdenSettings(settings: Record<string, unknown>): void {
+    writeFileSync(join(agentDir, 'pi-token-burden.json'), JSON.stringify(settings, null, 2));
+  }
+
   function startHarness(): void {
     harness.start();
     harness.waitForReady(120_000, /glm-5-turbo/);
@@ -74,7 +79,7 @@ describe.skipIf(!currentPiAvailable)('overlay — current pi', () => {
   }
 
   it('renders the overlay and honors the persisted tool denylist', () => {
-    writeSettings({ tokenBurdenDisabledTools: ['read'] });
+    writeTokenBurdenSettings({ tools: ['-read'] });
     startHarness();
 
     for (let i = 0; i < 8; i++) {
@@ -94,7 +99,7 @@ describe.skipIf(!currentPiAvailable)('overlay — current pi', () => {
     writeSettings({
       skills: [
         '-skills/fixture-agent-skill',
-        '-skills/fixture-clobbered-skill',
+        '-skills/fixture-manual-skill',
         `-${join(home, '.agents', 'skills', 'fixture-home-skill')}`,
       ],
     });
@@ -107,18 +112,38 @@ describe.skipIf(!currentPiAvailable)('overlay — current pi', () => {
     expect(sections).toMatch(/Agent skills \[1 total, 1 model-visible\]/);
   });
 
-  it('heals a clobbered manual skill back to disable-model-invocation at startup', () => {
-    const clobberedPath = join(agentDir, 'skills', 'fixture-clobbered-skill', 'SKILL.md');
-    writeSettings({ tokenBurdenManualSkills: ['fixture-clobbered-skill'] });
-    expect(readFileSync(clobberedPath, 'utf8')).not.toContain('disable-model-invocation');
+  // Issue requirement: Manual from the settings file hides the skill from the model's
+  // catalog in the pi people launch, and no SKILL.md is written.
+  it('counts a settings-Manual skill as Manual without writing its SKILL.md', () => {
+    const manualPath = join(agentDir, 'skills', 'fixture-manual-skill', 'SKILL.md');
+    writeTokenBurdenSettings({
+      skills: { 'disable-model-invocation': { 'fixture-manual-skill': true } },
+    });
+    startHarness();
 
-    harness.start();
-    harness.waitForReady(120_000, /glm-5-turbo/);
-    execSync('sleep 2');
+    const sections = harness.capture().join('\n');
+    expect(sections).toMatch(/Agent skills \[4 total, 3 model-visible\]/);
+    expect(readFileSync(manualPath, 'utf8')).toBe(MANUAL_SKILL_AUTHORED);
+  });
 
-    const healed = readFileSync(clobberedPath, 'utf8');
-    expect(healed).toContain('disable-model-invocation: true');
-    expect(healed).toContain('New body.');
-    expect(healed).toContain('Fresh from registry.');
+  // Requirement: the one-time migration moves the old key and removes the line 0.6.5 wrote.
+  it('migrates tokenBurdenManualSkills and removes the old frontmatter line at startup', () => {
+    const manualPath = join(agentDir, 'skills', 'fixture-manual-skill', 'SKILL.md');
+    writeFileSync(
+      manualPath,
+      MANUAL_SKILL_AUTHORED.replace('\n---\n\n', '\ndisable-model-invocation: true\n---\n\n'),
+    );
+    writeSettings({ theme: 'dark', tokenBurdenManualSkills: ['fixture-manual-skill'] });
+    startHarness();
+
+    expect(readFileSync(manualPath, 'utf8')).toBe(MANUAL_SKILL_AUTHORED);
+    // Pi may add its own keys (for example lastChangelogVersion); ours must be gone.
+    const settings: unknown = JSON.parse(readFileSync(join(agentDir, 'settings.json'), 'utf8'));
+    expect(settings).toMatchObject({ theme: 'dark' });
+    expect(settings).not.toHaveProperty('tokenBurdenManualSkills');
+    expect(JSON.parse(readFileSync(join(agentDir, 'pi-token-burden.json'), 'utf8'))).toMatchObject({
+      skills: { 'disable-model-invocation': { 'fixture-manual-skill': true } },
+    });
+    expect(harness.capture().join('\n')).toMatch(/Agent skills \[4 total, 3 model-visible\]/);
   });
 });

@@ -147,3 +147,47 @@ export type SkillSaveOutcome =
   | { ok: true; saved: false }
   | { ok: true; saved: true; summary: string }
   | { ok: false; saved: false; errorMessage: string };
+
+// ---------------------------------------------------------------------------
+// Extension settings file (pi-token-burden.json)
+// ---------------------------------------------------------------------------
+
+/** One problem found while reading pi-token-burden.json. */
+export interface SettingsProblem {
+  readonly level: 'error' | 'warning';
+  readonly message: string;
+}
+
+/** Decoded content of pi-token-burden.json. */
+export interface TokenBurdenSettings {
+  /** Skill name to `disable-model-invocation` value; an absent name leaves it to SKILL.md. */
+  readonly skillInvocation: ReadonlyMap<string, boolean>;
+  /** Tools switched off in the Tools view, without the leading `-`. */
+  readonly disabledTools: readonly string[];
+}
+
+/** Settings plus the problems found; settings are empty when any problem is an error. */
+export interface SettingsReadResult {
+  readonly settings: TokenBurdenSettings;
+  readonly problems: readonly SettingsProblem[];
+}
+
+/** What one legacy-settings migration did; `migrated` is false when no old key was moved. */
+export interface MigrationReport {
+  readonly migrated: boolean;
+  /** SKILL.md files the old line was removed from. */
+  readonly cleanedFiles: readonly string[];
+  /** SKILL.md files left alone because their committed HEAD ships the line. */
+  readonly authorShippedFiles: readonly string[];
+  readonly problems: readonly SettingsProblem[];
+}
+
+/** Inputs of one legacy-settings migration run. */
+export interface MigrationInput {
+  /** Pi's settings.json. */
+  readonly settingsPath: string;
+  /** The extension's pi-token-burden.json. */
+  readonly stateFilePath: string;
+  /** SKILL.md path of each discovered skill, by name; called only when old Manual names exist. */
+  readonly discoverSkillFiles: () => ReadonlyMap<string, string>;
+}

@@ -506,6 +506,44 @@ describe('loadAllSkills()', () => {
     }
   });
 
+  // Requirement: /token-burden shows a settings-Manual skill as Manual; Disabled still wins.
+  it('should apply the disable-model-invocation map over frontmatter, below Disabled', () => {
+    const { tmpDir, userSkillsDir } = makeTmpDir();
+    try {
+      const write = (name: string, extra = ''): string => {
+        const skillDir = path.join(userSkillsDir, name);
+        fs.mkdirSync(skillDir);
+        fs.writeFileSync(
+          path.join(skillDir, 'SKILL.md'),
+          `---\nname: ${name}\ndescription: Test\n${extra}---\n`,
+        );
+        return skillDir;
+      };
+      write('map-manual');
+      write('map-shown', 'disable-model-invocation: true\n');
+      const disabledDir = write('map-disabled');
+      write('untouched', 'disable-model-invocation: true\n');
+
+      const { byName } = loadAllSkills(
+        { skills: [`-${disabledDir}`] },
+        [userSkillsDir],
+        undefined,
+        new Map([
+          ['map-manual', true],
+          ['map-shown', false],
+          ['map-disabled', false],
+        ]),
+      );
+
+      expect(byName.get('map-manual')?.mode).toBe(DisableMode.MANUAL);
+      expect(byName.get('map-shown')?.mode).toBe(DisableMode.ENABLED);
+      expect(byName.get('map-disabled')?.mode).toBe(DisableMode.DISABLED);
+      expect(byName.get('untouched')?.mode).toBe(DisableMode.MANUAL);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   it('should mark skills as enabled by default', () => {
     const { tmpDir, userSkillsDir } = makeTmpDir();
     try {
