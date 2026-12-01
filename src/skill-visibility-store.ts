@@ -217,9 +217,9 @@ function sameEntries(a: readonly string[], b: readonly string[]): boolean {
 export class SkillVisibilityStore {
   private readonly settingsPath: string;
   private readonly stateFilePath: string;
-  private readonly agentDir?: string;
+  private readonly agentDir: string;
 
-  constructor(settingsPath: string, stateFilePath: string, agentDir?: string) {
+  constructor(settingsPath: string, stateFilePath: string, agentDir: string) {
     this.settingsPath = settingsPath;
     this.stateFilePath = stateFilePath;
     this.agentDir = agentDir;
@@ -233,10 +233,9 @@ export class SkillVisibilityStore {
    * interleave nor be undone by this one's rollback. Never writes a SKILL.md.
    */
   applyChanges(changes: Map<string, DisableMode>, skillsByName: Map<string, SkillInfo>): void {
-    const agentDir = this.agentDir ?? path.join(process.env.HOME ?? '', '.pi', 'agent');
     withFileLock(this.stateFilePath, () => {
       withFileLock(this.settingsPath, () => {
-        this.applyWhileLocked(changes, skillsByName, agentDir);
+        this.applyWhileLocked(changes, skillsByName, this.agentDir);
       });
     });
   }

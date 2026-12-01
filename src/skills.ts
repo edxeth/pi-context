@@ -908,17 +908,20 @@ function collectAncestorAgentsSkillDirs(startDir: string): string[] {
 /**
  * Discover all skills from the filesystem, matching pi scan order.
  *
- * Pass `overrideDirs` to limit default scanning (used by tests). Mode
- * precedence: a Disabled `-path` entry, then `skillInvocation` (the
- * extension's `disable-model-invocation` map, true = Manual), then frontmatter.
+ * `agentDir` is Pi's agent directory (`getAgentDir()`, which honours
+ * PI_CODING_AGENT_DIR): it holds the user skills and is the base for relative
+ * settings paths and packages. Pass `overrideDirs` to limit default scanning
+ * (used by tests). Mode precedence: a Disabled `-path` entry, then
+ * `skillInvocation` (the extension's `disable-model-invocation` map, true =
+ * Manual), then frontmatter.
  */
 export function loadAllSkills(
   settings: Settings,
-  overrideDirs?: string[],
-  settingsBaseDir?: string,
+  overrideDirs: string[] | undefined,
+  agentDir: string,
   skillInvocation: ReadonlyMap<string, boolean> = new Map(),
 ): { skills: SkillInfo[]; byName: Map<string, SkillInfo> } {
-  const resolvedSettingsBaseDir = settingsBaseDir ?? path.join(os.homedir(), '.pi', 'agent');
+  const resolvedSettingsBaseDir = agentDir;
 
   const disableRules = createSkillDisableRules(settings, resolvedSettingsBaseDir);
   const rawSkills: RawSkill[] = [];
@@ -927,8 +930,8 @@ export function loadAllSkills(
   const defaultScanDirs = [
     path.join(process.cwd(), '.pi', 'skills'),
     ...collectAncestorAgentsSkillDirs(process.cwd()),
-    ...(settingsBaseDir ? [path.join(settingsBaseDir, 'skills')] : []),
-    path.join(os.homedir(), '.pi', 'agent', 'skills'),
+    // Pi's user skill roots: <agentDir>/skills and ~/.agents/skills.
+    path.join(agentDir, 'skills'),
     path.join(os.homedir(), '.agents', 'skills'),
   ];
 
