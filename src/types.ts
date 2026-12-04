@@ -1,3 +1,5 @@
+import type { Skill } from '@earendil-works/pi-coding-agent';
+
 import type { DisableMode, ToolEnvelope } from './enums.js';
 
 /** One model-facing skill catalog entry parsed from the system prompt. */
@@ -64,7 +66,7 @@ export interface ParsedPrompt {
   skills: SkillEntry[];
   /** Whether Pi's prompt string contains a measurable skill-catalog span. */
   skillsCatalogPresent?: boolean;
-  /** Whether runtime prompt rewrites appended content after Pi's footer. */
+  /** Whether runtime prompt rewrites appended untagged text after Pi's footer or `<cwd>` section. */
   runtimePromptRewrites?: boolean;
 }
 
@@ -76,6 +78,7 @@ export interface SystemPromptOptions {
   contextFiles?: { path: string; content: string }[];
   skills?: SystemPromptSkill[];
   selectedTools?: string[];
+  hiddenTools?: string[];
 }
 
 /** Skill metadata returned by Pi's structured system-prompt options. */
@@ -204,4 +207,16 @@ export interface LoadSkillsOptions {
   overrideDirs?: string[];
   /** The extension's `disable-model-invocation` map. */
   skillInvocation?: ReadonlyMap<string, boolean>;
+}
+
+/** The skill fields Pi's catalog renders. */
+export type PromptSkill = Pick<
+  Skill,
+  'name' | 'description' | 'filePath' | 'disableModelInvocation'
+>;
+
+/** Tool selection that decides whether and how Pi renders the skill catalog. */
+export interface PromptToolSelection {
+  readonly selectedTools?: readonly string[];
+  readonly hiddenTools?: readonly string[];
 }

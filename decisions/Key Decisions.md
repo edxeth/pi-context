@@ -36,7 +36,7 @@ Temp files are not explicitly deleted after editor launch because asynchronous e
 
 ## Source Trace
 
-Attach Source Trace to Tool Prompt Text, not to Combined System Prompt or Pi Core Prompt. Trace the exact `Available tools` and `Guidelines` spans. Use deterministic one-pass introspection for the fast path: normalize and match evidence, preserve shared evidence as `Shared (multiple sources)`, and label unmatched text `Unattributed`. Optional subprocess analysis remains a separate, user-triggered deep mode.
+Attach Source Trace to Tool Prompt Text, not to Combined System Prompt or Pi Core Prompt. Trace the exact tool-list and rules spans (Pi's `<tools>` and `<rules>` sections; `Available tools` and `Guidelines` on Pi before 0.86). Use deterministic one-pass introspection for the fast path: normalize and match evidence, preserve shared evidence as `Shared (multiple sources)`, and label unmatched text `Unattributed`. Optional subprocess analysis remains a separate, user-triggered deep mode.
 
 ## Tool definitions count
 

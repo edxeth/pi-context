@@ -11,13 +11,17 @@
  *      `<project_instructions path="...">`)
  *   4. Skills preamble + available-skills block
  *   5. Date/time + cwd metadata footer (`<cwd>` in the tagged shape)
- *   6. Runtime-appended trailing text (injected skill catalogs carved into
+ *   6. Tagged sections after `<cwd>` (`systemPromptOptions.sections`, such as
+ *      `<mcp_servers>`): one row each
+ *   7. Runtime-appended untagged text (injected skill catalogs carved into
  *      the Agent skills section; the rest absorbed into the System prompt row)
+ * Text that fits none of these is counted as Unattributed prompt text.
  */
 
 import { encode } from 'gpt-tokenizer/encoding/o200k_base';
 
 import { ToolEnvelope } from './enums.js';
+import { renderSkillsCatalog, skillFileReadTool } from './skill-catalog-prompt.js';
 import type {
   ParsedPrompt,
   PromptSection,
@@ -402,14 +406,19 @@ function contextFileSummary(paths: string[]): string {
 /** Parse pi context-file entries inside the Project Context section. */
 function parseContextFileSpans(
   contextBlock: string,
-  structuredContextPaths?: ReadonlySet<string>,
+  structuredContextPaths: ReadonlySet<string> | undefined,
+  tagged: boolean,
 ): ContextFileSpan[] {
   const isContextPath = (filePath: string): boolean =>
     structuredContextPaths?.has(filePath) ?? isPiContextFilePath(filePath);
+  // Tagged Project Context wraps every file in <project_instructions>; a
+  // "## <path>" line there is file content, not a file boundary.
   const headingPattern = /^## (\/[^\r\n]+)$/gm;
-  const headingMatches = [...contextBlock.matchAll(headingPattern)].filter((match) =>
-    isContextPath(getRequiredItem(match, 1)),
-  );
+  const headingMatches = tagged
+    ? []
+    : [...contextBlock.matchAll(headingPattern)].filter((match) =>
+        isContextPath(getRequiredItem(match, 1)),
+      );
   const headingSpans = headingMatches.map((match, index) => ({
     path: getRequiredItem(match, 1),
     start: match.index,
@@ -505,18 +514,76 @@ interface Span {
   end: number;
 }
 
-/** Where each System prompt row sits in the prompt; absent spans have no row. */
+/** One tagged section, `\n\n<name>\n…\n</name>`; the span includes the "\n\n" before it. */
+interface TaggedBlock extends Span {
+  name: string;
+}
+
+/** The Project Context span and how to find its files. */
+interface ContextLayout extends Span {
+  /** Pi's tagged `<project_context>`: files use only the `<project_instructions>` grammar. */
+  tagged: boolean;
+  /** Exact file spans in the prompt, when the structured options located them. */
+  files?: ContextFileSpan[];
+}
+
+/**
+ * Where each row's text sits in the prompt. Spans do not overlap; text that no
+ * span covers becomes the Unattributed prompt text row.
+ */
 interface PromptLayout {
+  baseLabel: string;
   /** Pi's base prompt, from the start of the prompt. */
   base: Span;
-  /** Further spans folded into the System prompt row. */
-  baseExtras: Span[];
   extraSystem?: Span & { label: string };
-  context?: Span;
+  context?: ContextLayout;
   skills?: Span;
-  metadata?: Span;
-  /** Start of the text that runtime rewrites appended after the metadata footer. */
-  rewriteStart?: number;
+  metadata?: Span & { label: string };
+  /** Tagged sections no Pi row owns, such as `<mcp_servers>` after `<cwd>`: one row each. */
+  extensionSections: TaggedBlock[];
+  /**
+   * Untagged text after the metadata section. Injected skill catalogs in it
+   * are carved into the Agent skills row; the rest joins the System prompt row.
+   */
+  rewrites: Span[];
+}
+
+const BUILT_IN_LABEL = 'System prompt [built-in]';
+const CUSTOM_PROMPT_LABEL = 'System prompt [SYSTEM.md]';
+const REPLACED_PROMPT_LABEL = 'System prompt [replaced by extension]';
+const APPEND_LABEL = 'Extra system prompt [APPEND_SYSTEM.md]';
+const TAGGED_METADATA_LABEL = 'Metadata [cwd]';
+const LEGACY_METADATA_LABEL = 'Metadata [date/time, cwd]';
+const UNATTRIBUTED_LABEL = 'Unattributed prompt text';
+
+/**
+ * Label of the System prompt row. With structured options the row names its
+ * source only when the text shows it: the custom prompt (SYSTEM.md) as the
+ * prefix, or Pi's built-in `<tools>`, `<rules>`, `<docs>` sections. Any other
+ * text was put there by an extension that replaced the prompt.
+ */
+function systemPromptLabel(
+  prompt: string,
+  options: SystemPromptOptions | undefined,
+  base: Span,
+): string {
+  if (!options) {
+    return BUILT_IN_LABEL;
+  }
+  if (options.customPrompt) {
+    return prompt.startsWith(options.customPrompt) ? CUSTOM_PROMPT_LABEL : REPLACED_PROMPT_LABEL;
+  }
+  return endsWithBuiltInSections(prompt.slice(base.start, base.end))
+    ? BUILT_IN_LABEL
+    : REPLACED_PROMPT_LABEL;
+}
+
+/** Whether the text ends with Pi's built-in `<tools>`, `<rules>` and `<docs>` sections. */
+function endsWithBuiltInSections(text: string): boolean {
+  const tools = text.indexOf('\n\n<tools>\n');
+  const rules = tools === -1 ? -1 : text.indexOf('\n\n<rules>\n', tools);
+  const docs = rules === -1 ? -1 : text.indexOf('\n\n<docs>\n', rules);
+  return docs !== -1 && text.endsWith('\n</docs>');
 }
 
 /**
@@ -551,8 +618,10 @@ function findLegacyLayout(prompt: string, options?: SystemPromptOptions): Prompt
     projectCtxIdx === -1 ? firstPositive(skillsPreambleIdx, dateLineIdx) : projectCtxIdx;
 
   const layout: PromptLayout = {
+    baseLabel: '',
     base: { start: 0, end: baseEnd >= 0 ? baseEnd : prompt.length },
-    baseExtras: [],
+    extensionSections: [],
+    rewrites: [],
   };
 
   if (baseEnd >= 0 && nextSectionStart >= 0 && nextSectionStart > baseEnd) {
@@ -562,7 +631,7 @@ function findLegacyLayout(prompt: string, options?: SystemPromptOptions): Prompt
         start: baseEnd,
         end: nextSectionStart,
         label: options?.appendSystemPrompt
-          ? 'Extra system prompt [APPEND_SYSTEM.md]'
+          ? APPEND_LABEL
           : 'Extra system prompt [SYSTEM.md / APPEND_SYSTEM.md]',
       };
     } else {
@@ -575,6 +644,7 @@ function findLegacyLayout(prompt: string, options?: SystemPromptOptions): Prompt
     layout.context = {
       start: projectCtxIdx,
       end: contextEndBoundary >= 0 ? contextEndBoundary : prompt.length,
+      tagged: false,
     };
   }
 
@@ -587,10 +657,16 @@ function findLegacyLayout(prompt: string, options?: SystemPromptOptions): Prompt
 
   if (dateLineIdx !== -1) {
     const metadataEnd = metadataFooter ? metadataFooter.end : prompt.length;
-    layout.metadata = { start: dateLineIdx, end: metadataEnd };
-    layout.rewriteStart = metadataEnd;
+    layout.metadata = { start: dateLineIdx, end: metadataEnd, label: LEGACY_METADATA_LABEL };
+    if (metadataEnd < prompt.length) {
+      layout.rewrites.push({ start: metadataEnd, end: prompt.length });
+    }
   }
 
+  // Pi >= 0.86 renders only the tagged shape: with structured options, an
+  // untagged prompt that does not start with the custom prompt is another
+  // extension's text.
+  layout.baseLabel = systemPromptLabel(prompt, options, layout.base);
   return layout;
 }
 
@@ -600,102 +676,401 @@ const TAGGED_SECTION_START_PATTERN = /\n\n<([a-z][a-z0-9_-]*)>\n/y;
 /** First tagged section Pi renders after the preamble. */
 const FIRST_PI_SECTION_PATTERN = /\n\n<(?:tools|rules|docs|addendum|project_context|skills|cwd)>\n/;
 
-/** Pi sections that get their own row; other sections fold into the System prompt row. */
-const PI_ROW_SECTIONS = new Set(['addendum', 'project_context', 'skills', 'cwd']);
-
-function startsTaggedSection(prompt: string, index: number): boolean {
-  TAGGED_SECTION_START_PATTERN.lastIndex = index;
-  return TAGGED_SECTION_START_PATTERN.test(prompt);
-}
+/** Sections of Pi's built-in base prompt, in the order Pi renders them. */
+const BUILT_IN_SECTIONS = ['tools', 'rules', 'docs'];
 
 /**
- * End of the tagged section `name` whose content starts at `contentStart`:
- * the first `\n</name>` that ends the prompt or precedes the next section,
- * else the first `\n</name>` at all (text a rewrite appended may follow it).
+ * The tagged section that opens at `start` and closes before `end`. Its close
+ * tag must end a line. Undefined when no section opens there or it never
+ * closes; "ambiguous" when the close tag also occurs inside the section, so
+ * the text alone cannot tell where it ends.
  */
-function findTaggedSectionEnd(prompt: string, name: string, contentStart: number): number {
+function taggedBlockAt(
+  prompt: string,
+  start: number,
+  end: number,
+): TaggedBlock | 'ambiguous' | undefined {
+  TAGGED_SECTION_START_PATTERN.lastIndex = start;
+  const open = TAGGED_SECTION_START_PATTERN.exec(prompt);
+  if (!open) {
+    return undefined;
+  }
+  const name = getRequiredItem(open, 1);
   const close = `\n</${name}>`;
-  let fallback = -1;
+  const closeEnds: number[] = [];
   for (
-    let idx = prompt.indexOf(close, contentStart);
-    idx !== -1;
+    let idx = prompt.indexOf(close, start + open[0].length);
+    idx !== -1 && idx + close.length <= end;
     idx = prompt.indexOf(close, idx + 1)
   ) {
-    const end = idx + close.length;
-    if (end === prompt.length || startsTaggedSection(prompt, end)) {
-      return end;
-    }
-    if (fallback === -1) {
-      fallback = end;
+    const closeEnd = idx + close.length;
+    if (closeEnd === end || prompt.charAt(closeEnd) === '\n') {
+      closeEnds.push(closeEnd);
     }
   }
-  return fallback;
+  if (closeEnds.length > 1) {
+    return 'ambiguous';
+  }
+  const closeEnd = closeEnds[0];
+  return closeEnd === undefined ? undefined : { name, start, end: closeEnd };
+}
+
+/** Split `[start, end)` into consecutive tagged sections; undefined unless they cover it exactly. */
+function parseTaggedBlocks(prompt: string, start: number, end: number): TaggedBlock[] | undefined {
+  const blocks: TaggedBlock[] = [];
+  let cursor = start;
+  while (cursor < end) {
+    const block = taggedBlockAt(prompt, cursor, end);
+    if (!block || block === 'ambiguous') {
+      return undefined;
+    }
+    blocks.push(block);
+    cursor = block.end;
+  }
+  return blocks;
 }
 
 /**
- * Layout of the tagged prompt shape: Pi's `buildSystemPrompt` joins its
- * sections with "\n\n" and wraps each section after the preamble in a tag
- * (`<tools>`, `<rules>`, `<docs>`, `<addendum>`, `<project_context>`,
- * `<skills>`, `<cwd>`). Each row owns the separator before its section.
- * Returns null unless the sections run from the preamble to a `<cwd>`
- * section; text after `<cwd>` is the rewrite region.
+ * Split the text after the metadata section into tagged sections and untagged
+ * text. After an ambiguous section the rest counts as untagged text.
  */
-function findTaggedLayout(prompt: string, options?: SystemPromptOptions): PromptLayout | null {
-  const customPrompt = options?.customPrompt;
+function scanSuffix(
+  prompt: string,
+  start: number,
+  end: number,
+): { blocks: TaggedBlock[]; untagged: Span[] } {
+  const blocks: TaggedBlock[] = [];
+  const untagged: Span[] = [];
+  let textStart = start;
+  let cursor = start;
+  while (cursor < end) {
+    const block = taggedBlockAt(prompt, cursor, end);
+    if (block === 'ambiguous') {
+      break;
+    }
+    if (block) {
+      if (textStart < cursor) {
+        untagged.push({ start: textStart, end: cursor });
+      }
+      blocks.push(block);
+      cursor = block.end;
+      textStart = block.end;
+      continue;
+    }
+    const next = prompt.indexOf('\n\n<', cursor + 1);
+    if (next === -1 || next >= end) {
+      break;
+    }
+    cursor = next;
+  }
+  if (textStart < end) {
+    untagged.push({ start: textStart, end });
+  }
+  return { blocks, untagged };
+}
+
+/** Give a tagged section its Pi row when that row is still free, else its own extension row. */
+function assignTaggedBlock(layout: PromptLayout, block: TaggedBlock): void {
+  const span = { start: block.start, end: block.end };
+  if (block.name === 'addendum' && !layout.extraSystem) {
+    layout.extraSystem = { ...span, label: APPEND_LABEL };
+  } else if (block.name === 'project_context' && !layout.context) {
+    layout.context = { ...span, tagged: true };
+  } else if (block.name === 'skills' && !layout.skills) {
+    layout.skills = span;
+  } else if (block.name === 'cwd' && !layout.metadata) {
+    layout.metadata = { ...span, label: TAGGED_METADATA_LABEL };
+  } else {
+    layout.extensionSections.push(block);
+  }
+}
+
+/**
+ * Lay out the text after the metadata section: tagged sections get rows,
+ * except blocks holding an injected skill catalog, which join the untagged
+ * text so the catalog is carved into the Agent skills row.
+ */
+function assignSuffix(
+  layout: PromptLayout,
+  prompt: string,
+  start: number,
+  knownSkills: readonly SystemPromptSkill[],
+): void {
+  const { blocks, untagged } = scanSuffix(prompt, start, prompt.length);
+  layout.rewrites.push(...untagged);
+  for (const block of blocks) {
+    const text = prompt.slice(block.start, block.end);
+    if (findInjectedSkillCatalogs(text, knownSkills).length > 0) {
+      layout.rewrites.push({ start: block.start, end: block.end });
+    } else {
+      assignTaggedBlock(layout, block);
+    }
+  }
+}
+
+/**
+ * Split the leading tagged sections that belong to Pi's built-in base prompt
+ * (`<tools>`, `<rules>`, `<docs>`) from the sections after them.
+ */
+function splitBuiltInBase(
+  blocks: TaggedBlock[],
+  firstSectionStart: number,
+): { base: Span; blocks: TaggedBlock[] } {
+  const firstOther = blocks.findIndex((block) => !BUILT_IN_SECTIONS.includes(block.name));
+  const baseCount = firstOther === -1 ? blocks.length : firstOther;
+  return {
+    base: { start: 0, end: blocks[baseCount - 1]?.end ?? firstSectionStart },
+    blocks: blocks.slice(baseCount),
+  };
+}
+
+/**
+ * Lay out the text before the first located section. A known custom prompt
+ * is the base; otherwise the base runs to the end of Pi's built-in sections.
+ * Text after the base that is not a sequence of tagged sections stays
+ * unclaimed.
+ */
+function layoutHead(
+  prompt: string,
+  end: number,
+  preambleEnd: number | undefined,
+): { base: Span; blocks: TaggedBlock[] } {
+  if (preambleEnd !== undefined) {
+    return {
+      base: { start: 0, end: preambleEnd },
+      blocks: parseTaggedBlocks(prompt, preambleEnd, end) ?? [],
+    };
+  }
+  const firstSection = FIRST_PI_SECTION_PATTERN.exec(prompt.slice(0, end))?.index;
+  const blocks =
+    firstSection === undefined ? undefined : parseTaggedBlocks(prompt, firstSection, end);
+  if (firstSection === undefined || !blocks) {
+    return { base: { start: 0, end }, blocks: [] };
+  }
+  return splitBuiltInBase(blocks, firstSection);
+}
+
+const PROJECT_CONTEXT_INTRO = 'Project-specific instructions and guidelines:';
+
+/** One context file as Pi's `renderProjectContext` wraps it. */
+function renderProjectInstructions(file: { path: string; content: string }): string {
+  return `<project_instructions path="${file.path}">\n${file.content}\n</project_instructions>`;
+}
+
+/** The text of Pi's `<project_context>` section for these files. */
+function renderProjectContext(files: readonly { path: string; content: string }[]): string {
+  return [PROJECT_CONTEXT_INTRO, ...files.map(renderProjectInstructions)].join('\n\n');
+}
+
+/** Exact file spans inside a located `<project_context>` section that starts at `blockStart`. */
+function renderedContextFileSpans(
+  blockStart: number,
+  files: readonly { path: string; content: string }[],
+): ContextFileSpan[] {
+  let cursor = blockStart + '\n\n<project_context>\n'.length + PROJECT_CONTEXT_INTRO.length;
+  return files.map((file) => {
+    const start = cursor + 2;
+    cursor = start + renderProjectInstructions(file).length;
+    return { path: file.path, start, end: cursor };
+  });
+}
+
+/**
+ * The sections Pi renders from these options after the base prompt, each
+ * with the "\n\n" before it, in Pi's order. Mirrors `buildSystemPromptSections`.
+ */
+function expectedPiSections(options: SystemPromptOptions): { name: string; text: string }[] {
+  const sections: [string, string][] = [];
+  if (options.appendSystemPrompt) {
+    sections.push(['addendum', options.appendSystemPrompt]);
+  }
+  const files = options.contextFiles ?? [];
+  if (files.length > 0) {
+    sections.push(['project_context', renderProjectContext(files)]);
+  }
+  const tool = skillFileReadTool(options);
+  const catalog = tool ? renderSkillsCatalog(options.skills ?? [], tool) : '';
+  if (catalog) {
+    sections.push(['skills', catalog]);
+  }
+  sections.push(['cwd', options.cwd.replaceAll('\\', '/')]);
+  return sections.map(([name, content]) => ({
+    name,
+    text: `\n\n<${name}>\n${content}\n</${name}>`,
+  }));
+}
+
+/**
+ * Layout anchored on the exact sections Pi renders from the structured
+ * options: each expected section is located by its whole text, in Pi's
+ * order, so delimiters quoted inside a file or the addendum cannot move a
+ * boundary. A section whose text occurs twice is not used as an anchor.
+ * Text between anchors must split into tagged sections; text after the last
+ * anchor is the suffix (extension sections and runtime rewrites).
+ * Undefined when no expected section is in the prompt.
+ */
+function findAnchoredLayout(
+  prompt: string,
+  options: SystemPromptOptions,
+): PromptLayout | undefined {
+  const customPrompt = options.customPrompt;
   const preambleEnd =
-    customPrompt && prompt.startsWith(customPrompt)
-      ? customPrompt.length
-      : (FIRST_PI_SECTION_PATTERN.exec(prompt)?.index ?? -1);
-  if (preambleEnd === -1) {
-    return null;
+    customPrompt && prompt.startsWith(customPrompt) ? customPrompt.length : undefined;
+  const anchors: TaggedBlock[] = [];
+  let cursor = preambleEnd ?? 0;
+  for (const expected of expectedPiSections(options)) {
+    const start = prompt.indexOf(expected.text, cursor);
+    if (start === -1 || prompt.includes(expected.text, start + 1)) {
+      continue;
+    }
+    anchors.push({ name: expected.name, start, end: start + expected.text.length });
+    cursor = start + expected.text.length;
+  }
+  const firstAnchor = anchors[0];
+  if (!firstAnchor) {
+    return undefined;
   }
 
-  const blocks: (Span & { name: string })[] = [];
-  let cursor = preambleEnd;
-  while (!blocks.some((block) => block.name === 'cwd')) {
-    TAGGED_SECTION_START_PATTERN.lastIndex = cursor;
-    const match = TAGGED_SECTION_START_PATTERN.exec(prompt);
-    if (!match) {
+  const head = layoutHead(prompt, firstAnchor.start, preambleEnd);
+  const layout: PromptLayout = {
+    baseLabel: systemPromptLabel(prompt, options, head.base),
+    base: head.base,
+    extensionSections: [],
+    rewrites: [],
+  };
+  // Anchors claim their rows first; other copies of a Pi section get their own row.
+  for (const anchor of anchors) {
+    assignTaggedBlock(layout, anchor);
+    if (anchor.name === 'project_context' && layout.context) {
+      layout.context.files = renderedContextFileSpans(anchor.start, options.contextFiles ?? []);
+    }
+  }
+  const gapBlocks = [...head.blocks];
+  for (const [index, anchor] of anchors.slice(1).entries()) {
+    const previous = getRequiredItem(anchors, index);
+    gapBlocks.push(...(parseTaggedBlocks(prompt, previous.end, anchor.start) ?? []));
+  }
+  for (const block of gapBlocks) {
+    assignTaggedBlock(layout, block);
+  }
+  const lastAnchor = getRequiredItem(anchors, anchors.length - 1);
+  assignSuffix(layout, prompt, lastAnchor.end, options.skills ?? []);
+  return layout;
+}
+
+/**
+ * Layout of the tagged shape read from the text alone (no structured
+ * options, or none of their sections is in the prompt): Pi's sections in a
+ * row from the preamble to `<cwd>`, then the suffix. Undefined when the
+ * sections do not reach a `<cwd>` section, when that section disagrees with
+ * the options' cwd, or when an untagged legacy footer follows it. When a
+ * section's end is ambiguous, the sections before it keep their rows and the
+ * rest stays unclaimed.
+ */
+function findTextualTaggedLayout(
+  prompt: string,
+  options?: SystemPromptOptions,
+): PromptLayout | undefined {
+  const customPrompt = options?.customPrompt;
+  const preambleEnd =
+    customPrompt && prompt.startsWith(customPrompt) ? customPrompt.length : undefined;
+  const firstSection = preambleEnd ?? FIRST_PI_SECTION_PATTERN.exec(prompt)?.index;
+  if (firstSection === undefined) {
+    return undefined;
+  }
+
+  const blocks: TaggedBlock[] = [];
+  let declined = false;
+  let cursor = firstSection;
+  while (cursor < prompt.length) {
+    const block = taggedBlockAt(prompt, cursor, prompt.length);
+    if (block === 'ambiguous') {
+      declined = true;
       break;
     }
-    const name = getRequiredItem(match, 1);
-    const end = findTaggedSectionEnd(prompt, name, cursor + match[0].length);
-    if (end === -1) {
+    if (!block) {
       break;
     }
-    blocks.push({ name, start: cursor, end });
-    cursor = end;
+    blocks.push(block);
+    cursor = block.end;
+    if (block.name === 'cwd') {
+      break;
+    }
   }
 
   const cwd = blocks.find((block) => block.name === 'cwd');
-  if (!cwd) {
-    return null;
-  }
-
-  const rows = new Map<string, Span>();
-  const baseExtras: Span[] = [];
-  for (const block of blocks) {
-    if (PI_ROW_SECTIONS.has(block.name) && !rows.has(block.name)) {
-      rows.set(block.name, { start: block.start, end: block.end });
-    } else if (rows.size > 0) {
-      baseExtras.push({ start: block.start, end: block.end });
+  if (cwd) {
+    const cwdText = prompt.slice(cwd.start, cwd.end);
+    const footer = findMetadataFooter(prompt);
+    if (
+      (options && cwdText !== `\n\n<cwd>\n${options.cwd.replaceAll('\\', '/')}\n</cwd>`) ||
+      (footer && footer.start >= cwd.end)
+    ) {
+      return undefined;
     }
+  } else if (!declined || blocks.length === 0) {
+    return undefined;
   }
-  const firstRowStart = getRequiredItem(
-    blocks,
-    blocks.findIndex((block) => rows.has(block.name)),
-  ).start;
-  const addendum = rows.get('addendum');
 
-  return {
-    base: { start: 0, end: firstRowStart },
-    baseExtras,
-    extraSystem: addendum && { ...addendum, label: 'Extra system prompt [APPEND_SYSTEM.md]' },
-    context: rows.get('project_context'),
-    skills: rows.get('skills'),
-    metadata: cwd,
-    rewriteStart: cwd.end,
+  const head =
+    preambleEnd === undefined
+      ? splitBuiltInBase(blocks, firstSection)
+      : { base: { start: 0, end: preambleEnd }, blocks };
+  const layout: PromptLayout = {
+    baseLabel: systemPromptLabel(prompt, options, head.base),
+    base: head.base,
+    extensionSections: [],
+    rewrites: [],
   };
+  for (const block of head.blocks) {
+    assignTaggedBlock(layout, block);
+  }
+  if (cwd) {
+    assignSuffix(layout, prompt, cwd.end, options?.skills ?? []);
+  }
+  return layout;
+}
+
+/** Every span the layout assigns to a row, in prompt order. */
+function layoutSpans(layout: PromptLayout): Span[] {
+  return [
+    layout.base,
+    layout.extraSystem,
+    layout.context,
+    layout.skills,
+    layout.metadata,
+    ...layout.extensionSections,
+    ...layout.rewrites,
+  ]
+    .filter((span): span is Span => span !== undefined)
+    .toSorted((a, b) => a.start - b.start);
+}
+
+/**
+ * Make the layout's spans disjoint (a span that starts inside an earlier one
+ * is cut to start where that one ends) and return the text no span covers.
+ * The untagged layout infers boundaries from markers that can disagree; rows
+ * must still partition the prompt so they sum to its total.
+ */
+function partitionLayout(layout: PromptLayout, promptLength: number): Span[] {
+  const uncovered: Span[] = [];
+  let covered = 0;
+  for (const span of layoutSpans(layout)) {
+    if (span.start < covered) {
+      span.start = Math.min(covered, span.end);
+      if (layout.context === span) {
+        layout.context.files = undefined;
+      }
+    }
+    if (span.start > covered) {
+      uncovered.push({ start: covered, end: span.start });
+    }
+    covered = Math.max(covered, span.end);
+  }
+  if (covered < promptLength) {
+    uncovered.push({ start: covered, end: promptLength });
+  }
+  return uncovered;
 }
 
 // ---------------------------------------------------------------------------
@@ -705,29 +1080,28 @@ function findTaggedLayout(prompt: string, options?: SystemPromptOptions): Prompt
 /**
  * Parse a system prompt string into sections with token estimates.
  *
- * Reads Pi's tagged section shape (`<addendum>`, `<project_context>`,
- * `<skills>`, `<cwd>`, ...) and falls back to the untagged shape's markers:
+ * With Pi's structured options, rows are anchored on the exact sections Pi
+ * renders from them (`<addendum>`, `<project_context>`, `<skills>`,
+ * `<cwd>`). Without them, or when none is in the prompt, the tagged shape is
+ * read from the text; failing that, the untagged shape's markers:
  *   - `# Project Context` heading or `<project_context>` wrapper
  *   - `The following skills provide specialized instructions` preamble
  *   - `<available_skills>` / `</available_skills>` XML block
  *   - `Current date:` / `Current date and time:` footer
+ * Rows partition the prompt: text no row claims is Unattributed prompt text.
  */
 export function parseSystemPrompt(prompt: string, options?: SystemPromptOptions): ParsedPrompt {
   const sections: PromptSection[] = [];
   const skills: SkillEntry[] = [];
 
-  const layout = findTaggedLayout(prompt, options) ?? findLegacyLayout(prompt, options);
+  const layout =
+    (options && findAnchoredLayout(prompt, options)) ??
+    findTextualTaggedLayout(prompt, options) ??
+    findLegacyLayout(prompt, options);
+  const unattributed = partitionLayout(layout, prompt.length);
 
-  // 1. Base system prompt: SYSTEM.md when a custom prompt replaces Pi's own.
-  const systemSection = measureSpan(
-    options?.customPrompt ? 'System prompt [SYSTEM.md]' : 'System prompt [built-in]',
-    prompt,
-    layout.base.start,
-    layout.base.end,
-  );
-  for (const extra of layout.baseExtras) {
-    absorbSpan(systemSection, prompt, extra.start, extra.end);
-  }
+  // 1. Base system prompt
+  const systemSection = measureSpan(layout.baseLabel, prompt, layout.base.start, layout.base.end);
   sections.push(systemSection);
 
   if (layout.extraSystem) {
@@ -748,7 +1122,11 @@ export function parseSystemPrompt(prompt: string, options?: SystemPromptOptions)
     const structuredContextPaths = options?.contextFiles
       ? new Set(options.contextFiles.map((file) => file.path))
       : undefined;
-    const contextFiles = parseContextFileSpans(contextBlock, structuredContextPaths);
+    const contextFiles =
+      layout.context.files ??
+      parseContextFileSpans(contextBlock, structuredContextPaths, layout.context.tagged).map(
+        (file) => ({ ...file, start: contextStart + file.start, end: contextStart + file.end }),
+      );
     const contextSection = measureSpan(
       `Context files [${contextFileSummary(contextFiles.map((file) => file.path))}]`,
       prompt,
@@ -756,12 +1134,7 @@ export function parseSystemPrompt(prompt: string, options?: SystemPromptOptions)
       contextEnd,
     );
     const children = contextFiles.map((file): ChildRow => {
-      const child = measureSpan(
-        file.path,
-        prompt,
-        contextStart + file.start,
-        contextStart + file.end,
-      );
+      const child = measureSpan(file.path, prompt, file.start, file.end);
       return {
         label: child.label,
         chars: child.chars,
@@ -839,83 +1212,80 @@ export function parseSystemPrompt(prompt: string, options?: SystemPromptOptions)
   }
 
   // 4. Metadata footer
+  if (layout.metadata) {
+    sections.push(
+      measureSpan(layout.metadata.label, prompt, layout.metadata.start, layout.metadata.end),
+    );
+  }
+
+  // 5. Untagged text after the metadata section. Skill catalogs injected
+  // here are carved out into a measured Agent skills section; everything
+  // else is absorbed into the System prompt row: it is part of the effective
+  // system-prompt text the model sees, and totals keep reconciling.
   let runtimePromptRewrites = false;
   let injectedSkillCatalogsFound = false;
-  if (layout.metadata) {
-    const metadataEnd = layout.rewriteStart ?? layout.metadata.end;
-    sections.push(
-      measureSpan('Metadata [date/time, cwd]', prompt, layout.metadata.start, layout.metadata.end),
-    );
+  for (const rewrite of layout.rewrites) {
+    const region = prompt.slice(rewrite.start, rewrite.end);
+    runtimePromptRewrites ||= region.trim().length > 0;
+    const injectedCatalogs = findInjectedSkillCatalogs(region, options?.skills ?? []);
 
-    // 5. Content appended after the footer by runtime prompt rewrites.
-    // Skill catalogs injected here are carved out into a measured Agent
-    // skills section; everything else is absorbed into the System prompt
-    // row: it is part of the effective system-prompt text the model sees,
-    // and totals keep reconciling.
-    const remainder = prompt.slice(metadataEnd);
-    runtimePromptRewrites = remainder.trim().length > 0;
-    if (runtimePromptRewrites) {
-      const injectedCatalogs = findInjectedSkillCatalogs(remainder, options?.skills ?? []);
+    // Carved and absorbed spans partition the region, so rows reconcile to
+    // the prompt total; BPE boundary effects land in the reconciliation child.
+    let cursor = rewrite.start;
+    for (const catalog of injectedCatalogs) {
+      if (rewrite.start + catalog.start > cursor) {
+        absorbSpan(systemSection, prompt, cursor, rewrite.start + catalog.start);
+      }
+      cursor = rewrite.start + catalog.end;
+    }
+    if (cursor < rewrite.end) {
+      absorbSpan(systemSection, prompt, cursor, rewrite.end);
+    }
 
-      // Absorb the rewrite region minus carved catalog spans. Carved and
-      // absorbed spans partition the region, so rows reconcile to the prompt
-      // total; BPE boundary effects land in the reconciliation child.
-      let cursor = metadataEnd;
+    if (injectedCatalogs.length > 0) {
+      injectedSkillCatalogsFound = true;
+      if (!skillsSection) {
+        skillsSection = {
+          label: 'Agent skills [0 total, 0 model-visible]',
+          chars: 0,
+          tokens: 0,
+          content: '',
+        };
+        sections.push(skillsSection);
+      }
       for (const catalog of injectedCatalogs) {
-        if (metadataEnd + catalog.start > cursor) {
-          absorbSpan(systemSection, prompt, cursor, metadataEnd + catalog.start);
-        }
-        cursor = metadataEnd + catalog.end;
-      }
-      if (cursor < prompt.length) {
-        absorbSpan(systemSection, prompt, cursor, prompt.length);
-      }
-
-      if (injectedCatalogs.length > 0) {
-        injectedSkillCatalogsFound = true;
-        if (!skillsSection) {
-          skillsSection = {
-            label: 'Agent skills [0 total, 0 model-visible]',
-            chars: 0,
-            tokens: 0,
-            content: '',
-          };
-          sections.push(skillsSection);
-        }
-        for (const catalog of injectedCatalogs) {
-          const span = measureSpan(
-            'injected skill catalog',
+        const span = measureSpan(
+          'injected skill catalog',
+          prompt,
+          rewrite.start + catalog.start,
+          rewrite.start + catalog.end,
+        );
+        skillsSection.tokens += span.tokens;
+        skillsSection.chars += span.chars;
+        skillsSection.content = (skillsSection.content ?? '') + (span.content ?? '');
+        for (const entry of catalog.entries) {
+          const alreadyVisible = skills.some((skill) => skill.name === entry.skill.name);
+          const child = measureSpan(
+            entry.skill.name,
             prompt,
-            metadataEnd + catalog.start,
-            metadataEnd + catalog.end,
+            rewrite.start + entry.start,
+            rewrite.start + entry.end,
           );
-          skillsSection.tokens += span.tokens;
-          skillsSection.chars += span.chars;
-          skillsSection.content = (skillsSection.content ?? '') + (span.content ?? '');
-          for (const entry of catalog.entries) {
-            const alreadyVisible = skills.some((skill) => skill.name === entry.skill.name);
-            const child = measureSpan(
-              entry.skill.name,
-              prompt,
-              metadataEnd + entry.start,
-              metadataEnd + entry.end,
-            );
-            if (!alreadyVisible) {
-              skillsChildren.push({
-                label: child.label,
-                chars: child.chars,
-                tokens: child.tokens,
-                content: child.content,
-                editPath: entry.skill.filePath,
-              });
-              skills.push({
-                name: entry.skill.name,
-                description: entry.skill.description,
-                location: entry.skill.filePath,
-                chars: child.chars,
-                tokens: child.tokens,
-              });
-            }
+          if (!alreadyVisible) {
+            skillsChildren.push({
+              label: child.label,
+              chars: child.chars,
+              tokens: child.tokens,
+              content: child.content,
+              editPath: entry.skill.filePath,
+            });
+            skills.push({
+              name: entry.skill.name,
+              description: entry.skill.description,
+              location: entry.skill.filePath,
+              chars: child.chars,
+              tokens: child.tokens,
+            });
           }
         }
       }
@@ -929,6 +1299,24 @@ export function parseSystemPrompt(prompt: string, options?: SystemPromptOptions)
       skillsSection,
       'Skills preamble / catalog wrapper overhead',
     );
+  }
+
+  // 6. Tagged sections no Pi row owns, one row each, then the text no row claims.
+  for (const block of layout.extensionSections) {
+    sections.push(measureSpan(`Extension section [${block.name}]`, prompt, block.start, block.end));
+  }
+  const [firstUnattributed, ...moreUnattributed] = unattributed;
+  if (firstUnattributed) {
+    const unattributedSection = measureSpan(
+      UNATTRIBUTED_LABEL,
+      prompt,
+      firstUnattributed.start,
+      firstUnattributed.end,
+    );
+    for (const span of moreUnattributed) {
+      absorbSpan(unattributedSection, prompt, span.start, span.end);
+    }
+    sections.push(unattributedSection);
   }
 
   const totalChars = prompt.length;

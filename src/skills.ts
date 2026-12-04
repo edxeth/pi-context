@@ -384,43 +384,6 @@ export function formatSkillPromptEntry(skill: {
   ].join('\n');
 }
 
-/** Render the complete model-facing catalog for enabled skills. */
-export function formatSkillsPromptSection(
-  skills: {
-    name: string;
-    description: string;
-    filePath: string;
-    mode: DisableMode;
-  }[],
-): string {
-  const visibleSkills = skills.filter((skill) => skill.mode === DisableMode.ENABLED);
-  if (visibleSkills.length === 0) {
-    return '';
-  }
-
-  return [
-    '\n\nThe following skills provide specialized instructions for specific tasks.',
-    "Use the read tool to load a skill's file when the task matches its description.",
-    'When a skill file references a relative path, resolve it against the skill directory (parent of SKILL.md / dirname of the path) and use that absolute path in tool commands.',
-    '',
-    '<available_skills>',
-    ...visibleSkills.map(formatSkillPromptEntry),
-    '</available_skills>',
-  ].join('\n');
-}
-
-/** Count the full skill catalog with the same tokenizer as the budget parser. */
-export function estimateSkillsPromptSectionTokens(
-  skills: {
-    name: string;
-    description: string;
-    filePath: string;
-    mode: DisableMode;
-  }[],
-): number {
-  return estimateTokens(formatSkillsPromptSection(skills));
-}
-
 /** Count one model-facing skill catalog entry. */
 export function estimateSkillPromptTokens(skill: {
   name: string;

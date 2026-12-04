@@ -23,6 +23,7 @@ import type { SourceTraceReport } from './source-trace-report.js';
 import type {
   ParsedPrompt,
   PromptSection,
+  PromptToolSelection,
   SkillInfo,
   SkillToggleResult,
   TableItem,
@@ -37,14 +38,17 @@ import { buildBarSegments, fuzzyFilter, getRequiredItem } from './utils.js';
 const MAX_VISIBLE_ROWS = 8;
 const OVERLAY_WIDTH = 80;
 
-/** ANSI SGR codes for section bar colors. */
-const SECTION_COLORS = [
-  '38;2;23;143;185', // blue — Base prompt
-  '38;2;137;210;129', // green — AGENTS.md
-  '38;2;254;188;56', // orange — Skills
-  '38;2;178;129;214', // purple — extra sections
-  '2', // dim — Metadata (always last)
-];
+/** ANSI SGR codes for section bar colors, by row kind. */
+const ROW_COLORS = {
+  system: '38;2;23;143;185', // blue
+  extra: '38;2;178;129;214', // purple
+  context: '38;2;137;210;129', // green
+  skills: '38;2;254;188;56', // orange
+  metadata: '2', // dim
+  tools: '38;2;0;175;175', // teal
+  extension: '38;2;215;135;175', // pink
+  other: '38;2;228;192;15', // yellow
+} as const;
 
 /** Rainbow dot colors for scroll indicator. */
 const RAINBOW = [
@@ -93,26 +97,34 @@ function rainbowDots(filled: number, total: number): string {
   return dots.join(' ');
 }
 
-function shortenLabel(label: string): string {
+/**
+ * Legend name and bar color of a row, chosen by the kind of row its label
+ * names, so a row keeps its color whatever rows come before it.
+ */
+function rowStyle(label: string): { name: string; color: string } {
   if (label.startsWith('Context')) {
-    return 'Context';
+    return { name: 'Context', color: ROW_COLORS.context };
   }
   if (isSkillsBudgetSectionLabel(label)) {
-    return 'Skills';
+    return { name: 'Skills', color: ROW_COLORS.skills };
   }
   if (label.startsWith('Metadata')) {
-    return 'Meta';
+    return { name: 'Meta', color: ROW_COLORS.metadata };
   }
   if (label.startsWith('System prompt')) {
-    return 'System';
+    return { name: 'System', color: ROW_COLORS.system };
   }
   if (label.startsWith('Extra system')) {
-    return 'Extra';
+    return { name: 'Extra', color: ROW_COLORS.extra };
   }
   if (label.startsWith('Tool')) {
-    return 'Tools';
+    return { name: 'Tools', color: ROW_COLORS.tools };
   }
-  return truncateToWidth(label, 10, '…');
+  const extensionSection = /^Extension section \[(.+)\]$/.exec(label)?.[1];
+  if (extensionSection) {
+    return { name: truncateToWidth(extensionSection, 12, '…'), color: ROW_COLORS.extension };
+  }
+  return { name: truncateToWidth(label, 12, '…'), color: ROW_COLORS.other };
 }
 
 /** Resolve the user's preferred editor: $VISUAL → $EDITOR → vi. */
@@ -213,25 +225,30 @@ function renderStackedBar(
 
   // Stacked bar
   let bar = '';
-  for (const [index, segment] of segments.entries()) {
-    const colorIndex = Math.min(index, SECTION_COLORS.length - 1);
-    const color = getRequiredItem(SECTION_COLORS, colorIndex);
-    bar += sgr(color, '█'.repeat(segment.width));
+  for (const segment of segments) {
+    bar += sgr(rowStyle(segment.label).color, '█'.repeat(segment.width));
   }
   lines.push(row(bar));
 
-  // Legend
-  const legendParts: string[] = [];
-  for (const [index] of segments.entries()) {
-    const colorIndex = Math.min(index, SECTION_COLORS.length - 1);
-    const color = getRequiredItem(SECTION_COLORS, colorIndex);
-    const section = getRequiredItem(parsed.sections, index);
+  // Legend: one entry per row, wrapped onto as many lines as it needs.
+  const legendWidth = innerW - 2;
+  let legendLine = '';
+  for (const section of parsed.sections) {
+    const style = rowStyle(section.label);
     const pct =
       parsed.totalTokens > 0 ? ((section.tokens / parsed.totalTokens) * 100).toFixed(1) : '0.0';
-    const shortLabel = shortenLabel(section.label);
-    legendParts.push(`${sgr(color, '■')} ${shortLabel} ${pct}%`);
+    const entry = `${sgr(style.color, '■')} ${style.name} ${pct}%`;
+    const joined = legendLine ? `${legendLine}  ${entry}` : entry;
+    if (legendLine && visibleWidth(joined) > legendWidth) {
+      lines.push(row(legendLine));
+      legendLine = entry;
+    } else {
+      legendLine = joined;
+    }
   }
-  lines.push(row(legendParts.join('  ')));
+  if (legendLine) {
+    lines.push(row(legendLine));
+  }
 }
 
 function renderTableRow(item: TableItem, isSelected: boolean, innerW: number): string {
@@ -308,6 +325,13 @@ interface ShowReportOptions {
    * session start) and is marked as such in the Tools view.
    */
   persistedDisabledTools?: readonly string[];
+  /**
+   * Pi's tool selection for the measured prompt. It decides whether Pi renders
+   * the skill catalog, so skill and tool toggles predict the catalog Pi would
+   * send. Without it Pi's default tools are assumed and tool toggles leave the
+   * skills row alone.
+   */
+  promptTools?: PromptToolSelection;
 }
 
 class BudgetOverlay {
@@ -359,7 +383,11 @@ class BudgetOverlay {
       parsed.skills,
       parsed.skillsCatalogPresent ?? true,
     );
-    const parsedWithSkillManagement = ensureSkillsSectionForManagement(parsed, reconciledSkills);
+    const parsedWithSkillManagement = ensureSkillsSectionForManagement(
+      parsed,
+      reconciledSkills,
+      options.promptTools,
+    );
 
     this.tui = tui;
     this.parsed = parsedWithSkillManagement;
@@ -370,7 +398,7 @@ class BudgetOverlay {
     this.originalTotalTokens = parsedWithSkillManagement.totalTokens;
     this.adjustedTotalTokens = parsedWithSkillManagement.totalTokens;
     this.contextWindow = options.contextWindow;
-    this.skillSession = new SkillManagementSession(reconciledSkills);
+    this.skillSession = new SkillManagementSession(reconciledSkills, options.promptTools);
     this.tableItems = buildTableItems(parsedWithSkillManagement);
     this.done = done;
     this.onToggleResult = options.onToggleResult;
@@ -664,6 +692,7 @@ class BudgetOverlay {
       return;
     }
     this.activeToolNames = nextActiveNames;
+    this.skillSession.setSelectedTools(nextActiveNames);
     this.applyToolsSection(nextSection);
   }
 

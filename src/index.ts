@@ -24,7 +24,6 @@ import {
   reportSkillInvocation,
   withSkillInvocation,
 } from './skill-invocation-override.js';
-import { buildEstimatedSkillsBudgetSection } from './skill-management-session.js';
 import { SkillVisibilityStore, loadSettings } from './skill-visibility-store.js';
 import { loadAllSkills } from './skills.js';
 import { readTokenBurdenSettings, tokenBurdenSettingsPath } from './token-burden-settings.js';
@@ -56,12 +55,46 @@ function getSystemPromptOptions(ctx: unknown): SystemPromptOptions | undefined {
   return value;
 }
 
-function isSystemPromptOptions(value: unknown): value is SystemPromptOptions {
-  return isRecord(value) && typeof value.cwd === 'string';
-}
-
 function isStringArray(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((item) => typeof item === 'string');
+}
+
+function isOptional<T>(value: unknown, isValue: (item: unknown) => item is T): boolean {
+  return value === undefined || isValue(value);
+}
+
+function isArrayOf<T>(isItem: (item: unknown) => item is T): (value: unknown) => value is T[] {
+  return (value): value is T[] => Array.isArray(value) && value.every((item) => isItem(item));
+}
+
+function isContextFile(value: unknown): value is { path: string; content: string } {
+  return isRecord(value) && typeof value.path === 'string' && typeof value.content === 'string';
+}
+
+function isPromptSkill(
+  value: unknown,
+): value is NonNullable<SystemPromptOptions['skills']>[number] {
+  return (
+    isRecord(value) &&
+    typeof value.name === 'string' &&
+    typeof value.description === 'string' &&
+    typeof value.filePath === 'string' &&
+    typeof value.disableModelInvocation === 'boolean'
+  );
+}
+
+/** Pi's structured prompt options, checked field by field: the parser renders Pi's sections from them. */
+function isSystemPromptOptions(value: unknown): value is SystemPromptOptions {
+  return (
+    isRecord(value) &&
+    typeof value.cwd === 'string' &&
+    isOptional(value.customPrompt, isString) &&
+    isOptional(value.appendSystemPrompt, isString) &&
+    isOptional(value.selectedTools, isStringArray) &&
+    isOptional(value.hiddenTools, isStringArray) &&
+    isOptional(value.contextFiles, isArrayOf(isContextFile)) &&
+    isOptional(value.skills, isArrayOf(isPromptSkill))
+  );
 }
 
 /** Copy a record's own string entries into a Map; undefined when any value has the wrong type. */
@@ -260,10 +293,16 @@ function attachPromptEditPaths(
     return;
   }
 
+  // A row gets the file's path only when its text still holds that file:
+  // after another extension replaced the prompt it does not.
   const systemSection = parsed.sections.find((section) =>
     section.label.startsWith('System prompt'),
   );
-  if (systemSection) {
+  if (
+    systemSection &&
+    options.customPrompt &&
+    systemSection.content?.startsWith(options.customPrompt)
+  ) {
     systemSection.editPath = findMatchingPromptFile(
       'SYSTEM.md',
       options.customPrompt,
@@ -275,7 +314,11 @@ function attachPromptEditPaths(
   const appendSection = parsed.sections.find((section) =>
     section.label.startsWith('Extra system prompt'),
   );
-  if (appendSection) {
+  if (
+    appendSection &&
+    options.appendSystemPrompt &&
+    appendSection.content?.includes(options.appendSystemPrompt)
+  ) {
     appendSection.editPath = findMatchingPromptFile(
       'APPEND_SYSTEM.md',
       options.appendSystemPrompt,
@@ -360,24 +403,6 @@ const EXTENSION: ExtensionFactory = (pi) => {
           : basePromptOptions;
       const parsed = parseSystemPrompt(prompt, promptOptions);
       attachPromptEditPaths(parsed, promptOptions, agentDir);
-
-      // Skip the native-catalog estimate when runtime rewrites appended
-      // prompt content: another mechanism (for example an extension that
-      // injects its own catalog) already delivers skill awareness inside
-      // the measured System prompt row, and estimating on top would
-      // double-count the same skills.
-      if (!parsed.skillsCatalogPresent && !parsed.runtimePromptRewrites && promptOptions?.skills) {
-        const estimatedSkillsSection = buildEstimatedSkillsBudgetSection(promptOptions.skills);
-        if (estimatedSkillsSection) {
-          const metadataIndex = parsed.sections.findIndex((section) =>
-            section.label.startsWith('Metadata'),
-          );
-          const insertionIndex = metadataIndex === -1 ? parsed.sections.length : metadataIndex;
-          parsed.sections.splice(insertionIndex, 0, estimatedSkillsSection);
-          parsed.totalChars += estimatedSkillsSection.chars;
-          parsed.totalTokens += estimatedSkillsSection.tokens;
-        }
-      }
 
       // Add tool definitions section (function schemas sent via tool-calling API)
       const allTools = pi.getAllTools();
@@ -518,6 +543,10 @@ const EXTENSION: ExtensionFactory = (pi) => {
         onRunTrace,
         onToolToggle,
         persistedDisabledTools: tokenBurdenSettings.settings.disabledTools,
+        promptTools: basePromptOptions && {
+          selectedTools: basePromptOptions.selectedTools,
+          hiddenTools: basePromptOptions.hiddenTools,
+        },
       });
     },
   });

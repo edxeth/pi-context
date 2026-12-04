@@ -1,17 +1,14 @@
 import { DisableMode } from './enums.js';
 import { estimateTokens } from './parser.js';
-import {
-  estimateSkillsPromptSectionTokens,
-  formatSkillPromptEntry,
-  formatSkillsPromptSection,
-} from './skills.js';
+import { renderSkillsSection, skillFileReadTool } from './skill-catalog-prompt.js';
+import { formatSkillPromptEntry } from './skills.js';
 import type {
   ParsedPrompt,
   PromptSection,
+  PromptToolSelection,
   SkillEntry,
   SkillInfo,
   SkillManagementRow,
-  SystemPromptSkill,
 } from './types.js';
 import { fuzzyFilter } from './utils.js';
 
@@ -76,46 +73,48 @@ export function reconcileSkillsWithPrompt(
   });
 }
 
-/** Build the skill-catalog Budget Section for the current visibility states. */
-export function buildSkillsBudgetSection(skills: SkillInfo[]): PromptSection {
-  const visibleSkills = skills.filter((skill) => skill.mode === DisableMode.ENABLED);
-  return buildSkillSection(
-    `Agent skills [${String(skills.length)} total, ${String(visibleSkills.length)} model-visible]`,
-    skills,
-    visibleSkills,
+/**
+ * The skills Budget Section Pi would send for these skills: Pi's own
+ * `<skills>` section text, with the "\n\n" separator the row owns. Empty
+ * when Pi renders no catalog (no skill is model-visible, or neither `read`
+ * nor `bash` is selected).
+ */
+function renderSkillsRowText(skills: readonly SkillInfo[], tools: PromptToolSelection): string {
+  const section = renderSkillsSection(
+    skills
+      .filter((skill) => skill.mode === DisableMode.ENABLED)
+      .map((skill) => ({ ...skill, disableModelInvocation: false })),
+    tools,
   );
+  return section ? `\n\n${section}` : '';
 }
 
-/** Reconstruct Pi's model-visible skill catalog from structured skill metadata. */
-export function buildEstimatedSkillsBudgetSection(
-  skills: SystemPromptSkill[],
-): PromptSection | null {
-  const visibleSkills = skills
-    .filter((skill) => !skill.disableModelInvocation)
-    .map((skill) => ({ ...skill, mode: DisableMode.ENABLED }));
-  if (visibleSkills.length === 0) {
-    return null;
-  }
-
-  return buildSkillSection(
-    `Agent skills [${String(skills.length)} total, ${String(visibleSkills.length)} model-visible]`,
-    visibleSkills,
-    visibleSkills,
-  );
-}
-
-function buildSkillSection(
-  label: string,
-  catalogSkills: { name: string; description: string; filePath: string; mode: DisableMode }[],
-  childSkills: { name: string; description: string; filePath: string }[],
+/**
+ * Predict the skills Budget Section after pending changes. The measured row
+ * moves by the difference between Pi's rendering before and after, so a
+ * change undone returns the measured numbers exactly; a catalog Pi would
+ * drop costs nothing.
+ */
+function predictSkillsSection(
+  measured: PromptSection | undefined,
+  before: string,
+  after: string,
+  skills: readonly SkillInfo[],
 ): PromptSection {
-  const content = formatSkillsPromptSection(catalogSkills);
+  const visibleSkills = skills.filter((skill) => skill.mode === DisableMode.ENABLED);
+  const label = `${SKILLS_BUDGET_SECTION_LABEL} [${String(skills.length)} total, ${String(after ? visibleSkills.length : 0)} model-visible]`;
+  if (!after) {
+    return { label, chars: 0, tokens: 0, content: '', children: [] };
+  }
+  // Without a measured catalog (a zero-token management row) there is nothing to move.
+  const base = measured && measured.tokens > 0 ? measured : { chars: 0, tokens: 0 };
+  const baseText = base === measured ? before : '';
   return {
     label,
-    chars: content.length,
-    tokens: estimateTokens(content),
-    content,
-    children: childSkills.map((skill) => {
+    chars: base.chars + after.length - baseText.length,
+    tokens: base.tokens + estimateTokens(after) - estimateTokens(baseText),
+    content: after,
+    children: visibleSkills.map((skill) => {
       const childContent = formatSkillPromptEntry(skill);
       return {
         label: skill.name,
@@ -129,16 +128,20 @@ function buildSkillSection(
 }
 
 /**
- * Add a zero-token skill Budget Section when skills exist but the measured
- * prompt lists none (for example every skill is Manual), so they can still be
- * switched back. Totals stay as measured.
+ * Add a zero-token skill Budget Section when skills exist and Pi renders a
+ * catalog but the measured prompt lists none (for example every skill is
+ * Manual), so they can still be switched back. Totals stay as measured. When
+ * Pi renders no catalog (neither `read` nor `bash` is selected) there is no
+ * skills row.
  */
 export function ensureSkillsSectionForManagement(
   parsed: ParsedPrompt,
   discoveredSkills: SkillInfo[],
+  tools: PromptToolSelection = {},
 ): ParsedPrompt {
   if (
     discoveredSkills.length === 0 ||
+    !skillFileReadTool(tools) ||
     parsed.sections.some((section) => isSkillsBudgetSectionLabel(section.label))
   ) {
     return parsed;
@@ -150,30 +153,48 @@ export function ensureSkillsSectionForManagement(
     tokens: 0,
     children: [],
   };
-  const metadataIndex = parsed.sections.findIndex((entry) => entry.label.startsWith('Metadata'));
-  const sections = [...parsed.sections];
-  sections.splice(metadataIndex === -1 ? sections.length : metadataIndex, 0, section);
-  return { ...parsed, sections };
+  return { ...parsed, sections: insertBeforeMetadata(parsed.sections, section) };
 }
 
-/** Project pending Skill Management Session changes into parsed budget data. */
+function insertBeforeMetadata(sections: PromptSection[], section: PromptSection): PromptSection[] {
+  const metadataIndex = sections.findIndex((entry) => entry.label.startsWith('Metadata'));
+  return sections.toSpliced(metadataIndex === -1 ? sections.length : metadataIndex, 0, section);
+}
+
+/**
+ * Project pending Skill Management Session changes into parsed budget data:
+ * skill visibility edits and tool selections that change Pi's catalog. The
+ * total moves with the skills row, so rows keep summing to it.
+ */
 export function applySkillManagementToParsed(
   originalParsed: ParsedPrompt,
   session: SkillManagementSession,
 ): ParsedPrompt {
   const sections = originalParsed.sections.map((section) => ({ ...section }));
-  const skillsSectionIndex = sections.findIndex((section) =>
-    isSkillsBudgetSectionLabel(section.label),
-  );
-
-  if (skillsSectionIndex !== -1) {
-    sections[skillsSectionIndex] = buildSkillsBudgetSection(session.effectiveSkills());
+  const before = session.committedCatalog();
+  const after = session.pendingCatalog();
+  if (before === after) {
+    return { ...originalParsed, sections };
   }
 
+  const skillsIndex = sections.findIndex((section) => isSkillsBudgetSectionLabel(section.label));
+  const measured = skillsIndex === -1 ? undefined : sections[skillsIndex];
+  const predicted = predictSkillsSection(measured, before, after, session.effectiveSkills());
+  const rendered = session.rendersCatalog();
+  let nextSections: PromptSection[];
+  if (skillsIndex === -1) {
+    nextSections = rendered ? insertBeforeMetadata(sections, predicted) : sections;
+  } else {
+    nextSections = rendered
+      ? sections.toSpliced(skillsIndex, 1, predicted)
+      : sections.toSpliced(skillsIndex, 1);
+  }
+  const shown = rendered ? predicted : undefined;
+
   return {
-    sections,
-    totalChars: originalParsed.totalChars,
-    totalTokens: session.adjustedTotalTokens(originalParsed.totalTokens),
+    sections: nextSections,
+    totalChars: originalParsed.totalChars - (measured?.chars ?? 0) + (shown?.chars ?? 0),
+    totalTokens: originalParsed.totalTokens - (measured?.tokens ?? 0) + (shown?.tokens ?? 0),
     skills: originalParsed.skills,
   };
 }
@@ -183,10 +204,40 @@ export class SkillManagementSession {
   private readonly skillsList: SkillInfo[];
   private readonly skillsByName: Map<string, SkillInfo>;
   private readonly pendingChanges = new Map<string, DisableMode>();
+  /** Pi's tool selection; undefined when the host did not report it (Pi's defaults apply). */
+  private readonly promptTools?: PromptToolSelection;
+  /** Tools the measured or last saved catalog was rendered for. */
+  private committedTools: PromptToolSelection;
+  private currentTools: PromptToolSelection;
 
-  constructor(skills: SkillInfo[]) {
+  constructor(skills: SkillInfo[], promptTools?: PromptToolSelection) {
     this.skillsList = skills;
     this.skillsByName = new Map(skills.map((skill) => [skill.name, skill]));
+    this.promptTools = promptTools;
+    this.committedTools = promptTools ?? {};
+    this.currentTools = this.committedTools;
+  }
+
+  /** Follow a tool toggle: Pi re-renders the catalog for the new selection. */
+  setSelectedTools(selectedTools: readonly string[]): void {
+    if (this.promptTools) {
+      this.currentTools = { ...this.currentTools, selectedTools };
+    }
+  }
+
+  /** Whether Pi renders a skill catalog for the current tool selection. */
+  rendersCatalog(): boolean {
+    return skillFileReadTool(this.currentTools) !== undefined;
+  }
+
+  /** Pi's skills row text for the saved visibility states. */
+  committedCatalog(): string {
+    return renderSkillsRowText(this.skillsList, this.committedTools);
+  }
+
+  /** Pi's skills row text with pending changes and the current tool selection. */
+  pendingCatalog(): string {
+    return renderSkillsRowText(this.effectiveSkills(), this.currentTools);
   }
 
   get skills(): SkillInfo[] {
@@ -220,10 +271,6 @@ export class SkillManagementSession {
     this.pendingChanges.set(skillName, nextMode);
   }
 
-  adjustedTotalTokens(originalTotalTokens: number): number {
-    return originalTotalTokens + this.tokenDelta;
-  }
-
   discardPending(): void {
     this.pendingChanges.clear();
   }
@@ -236,6 +283,7 @@ export class SkillManagementSession {
       }
     }
     this.pendingChanges.clear();
+    this.committedTools = this.currentTools;
   }
 
   effectiveSkills(): SkillInfo[] {
@@ -262,9 +310,8 @@ export class SkillManagementSession {
     return fuzzyFilter(rows, query);
   }
 
+  /** Token change of Pi's skills row from the saved state to the pending one. */
   get tokenDelta(): number {
-    const beforeTokens = estimateSkillsPromptSectionTokens(this.skillsList);
-    const afterTokens = estimateSkillsPromptSectionTokens(this.effectiveSkills());
-    return afterTokens - beforeTokens;
+    return estimateTokens(this.pendingCatalog()) - estimateTokens(this.committedCatalog());
   }
 }

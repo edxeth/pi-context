@@ -12,22 +12,15 @@
  * annotations win for the names they annotate, so the override skips them.
  */
 
-import * as path from 'node:path';
-
-import { createSyntheticSourceInfo, formatSkillsForPrompt } from '@earendil-works/pi-coding-agent';
-import type { Skill } from '@earendil-works/pi-coding-agent';
+import {
+  renderSkillsCatalog,
+  skillFileReadTool,
+  wrapSkillsSection,
+} from './skill-catalog-prompt.js';
+import type { PromptSkill, PromptToolSelection } from './types.js';
 
 /** Environment variable through which pi-subagents passes skill annotations. */
 const SUBAGENT_SKILL_VISIBILITY_ENV = 'PI_SUBAGENT_SKILL_VISIBILITY';
-
-/** The skill fields the override reads and Pi's catalog renders. */
-type PromptSkill = Pick<Skill, 'name' | 'description' | 'filePath' | 'disableModelInvocation'>;
-
-/** Tool selection that decides whether and how Pi renders the skill catalog. */
-interface PromptToolSelection {
-  readonly selectedTools?: readonly string[];
-  readonly hiddenTools?: readonly string[];
-}
 
 /**
  * A pi-subagents helper's annotations as `disable-model-invocation` values:
@@ -98,41 +91,14 @@ export function withSkillInvocation<T extends { name: string; disableModelInvoca
   return copies;
 }
 
-/** Pi's choice of the tool named in the catalog hint; undefined when Pi renders no catalog. */
-function skillFileReadTool(tools: PromptToolSelection): 'read' | 'bash' | 'indirect' | undefined {
-  const selected = tools.selectedTools ?? ['read', 'bash', 'edit', 'write'];
-  const hidden = new Set(tools.hiddenTools ?? []);
-  const declared = selected.filter((name) => !hidden.has(name));
-  const readers = ['read', 'bash'] as const;
-  return (
-    readers.find((tool) => declared.includes(tool)) ??
-    (readers.some((tool) => selected.includes(tool)) ? 'indirect' : undefined)
-  );
-}
-
-function renderCatalog(skills: readonly PromptSkill[], tool: 'read' | 'bash' | 'indirect'): string {
-  return formatSkillsForPrompt(
-    skills.map((skill) => ({
-      ...skill,
-      baseDir: path.dirname(skill.filePath),
-      sourceInfo: createSyntheticSourceInfo(skill.filePath, { source: 'pi-token-burden' }),
-    })),
-    tool,
-  ).trim();
-}
-
-function skillsSection(catalog: string): string {
-  return `<skills>\n${catalog}\n</skills>`;
-}
-
 /** `prompt` with Pi's exact `current` catalog section replaced by `next`; undefined when absent. */
 function replaceCatalog(prompt: string, current: string, next: string): string | undefined {
-  const currentSection = skillsSection(current);
+  const currentSection = wrapSkillsSection(current);
   if (!prompt.includes(currentSection)) {
     return undefined;
   }
   if (next) {
-    return prompt.replace(currentSection, () => skillsSection(next));
+    return prompt.replace(currentSection, () => wrapSkillsSection(next));
   }
   const separated = `\n\n${currentSection}`;
   return prompt.replace(prompt.includes(separated) ? separated : currentSection, '');
@@ -161,8 +127,8 @@ export function applySkillInvocationToPrompt(
   if (!tool || overrides.size === 0) {
     return { kind: 'same' };
   }
-  const current = renderCatalog(skills, tool);
-  const next = renderCatalog(withSkillInvocation(skills, overrides), tool);
+  const current = renderSkillsCatalog(skills, tool);
+  const next = renderSkillsCatalog(withSkillInvocation(skills, overrides), tool);
   if (current === next) {
     return { kind: 'same' };
   }
@@ -175,7 +141,9 @@ export function applySkillInvocationToPrompt(
     if (index === -1) {
       return { kind: 'catalog-not-found' };
     }
-    return rewritten(`${prompt.slice(0, index)}\n\n${skillsSection(next)}${prompt.slice(index)}`);
+    return rewritten(
+      `${prompt.slice(0, index)}\n\n${wrapSkillsSection(next)}${prompt.slice(index)}`,
+    );
   }
 
   const replaced = replaceCatalog(prompt, current, next);
@@ -206,8 +174,8 @@ export function applySkillInvocationToForcedPrompt(
 ): ForcedPromptRewrite {
   const tool = skillFileReadTool(tools);
   if (tool) {
-    const current = renderCatalog(skills, tool);
-    const next = renderCatalog(withSkillInvocation(skills, overrides), tool);
+    const current = renderSkillsCatalog(skills, tool);
+    const next = renderSkillsCatalog(withSkillInvocation(skills, overrides), tool);
     const replaced =
       current && current !== next ? replaceCatalog(prompt, current, next) : undefined;
     if (replaced !== undefined) {

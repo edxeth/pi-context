@@ -42,9 +42,6 @@ interface ParserModule {
 
 interface SkillsModule {
   formatSkillPromptEntry(skill: { name: string; description: string; filePath: string }): string;
-  formatSkillsPromptSection(
-    skills: { name: string; description: string; filePath: string; mode: string }[],
-  ): string;
 }
 
 interface ReportViewModule {
@@ -181,7 +178,6 @@ const ESTIMATE_TOKENS_MOCK = vi.fn<ParserModule['estimateTokens']>();
 const TOOL_ENVELOPE_FOR_MODEL_MOCK = vi.fn<ParserModule['toolEnvelopeForModel']>();
 const SHOW_REPORT_MOCK = vi.fn<ReportViewModule['showReport']>();
 const FORMAT_SKILL_PROMPT_ENTRY_MOCK = vi.fn<SkillsModule['formatSkillPromptEntry']>();
-const FORMAT_SKILLS_PROMPT_SECTION_MOCK = vi.fn<SkillsModule['formatSkillsPromptSection']>();
 
 vi.mock<ParserModule>(import('./parser.js'), async (importOriginal) => ({
   ...(await importOriginal()),
@@ -199,7 +195,6 @@ vi.mock<ReportViewModule>(import('./report-view.js'), async (importOriginal) => 
 vi.mock<SkillsModule>(import('./skills.js'), async (importOriginal) => ({
   ...(await importOriginal()),
   formatSkillPromptEntry: FORMAT_SKILL_PROMPT_ENTRY_MOCK,
-  formatSkillsPromptSection: FORMAT_SKILLS_PROMPT_SECTION_MOCK,
 }));
 
 // Every test reads and writes a throwaway agent directory, never the real ~/.pi/agent.
@@ -471,7 +466,9 @@ describe('extension', () => {
     expect(PARSE_SYSTEM_PROMPT_MOCK).toHaveBeenCalledWith('prompt', promptOptions);
   });
 
-  it('reconstructs only model-visible skills when Pi omits the literal catalog', async () => {
+  // User decision: Pi renders no catalog without read or bash; the report adds no
+  // estimate (the estimate this replaced is removed by request).
+  it('adds no skills estimate when Pi renders no catalog', async () => {
     PARSE_SYSTEM_PROMPT_MOCK.mockReturnValue({
       sections: [
         { label: 'System prompt [SYSTEM.md]', chars: 10, tokens: 2 },
@@ -484,7 +481,6 @@ describe('extension', () => {
     });
     BUILD_TOOL_DEFINITIONS_SECTION_MOCK.mockReturnValue(null);
     FORMAT_SKILL_PROMPT_ENTRY_MOCK.mockReturnValue('entry');
-    FORMAT_SKILLS_PROMPT_SECTION_MOCK.mockReturnValue('estimated skill catalog');
     ESTIMATE_TOKENS_MOCK.mockImplementation((text) => text.length);
 
     let handler: CommandHandler | null = null;
@@ -507,6 +503,7 @@ describe('extension', () => {
       getSystemPrompt: () => 'prompt',
       getSystemPromptOptions: () => ({
         cwd: '/repo',
+        selectedTools: ['edit', 'write'],
         skills: [
           {
             name: 'visible',
@@ -529,26 +526,12 @@ describe('extension', () => {
       isProjectTrusted: () => true,
     });
 
-    const parsed = PARSE_SYSTEM_PROMPT_MOCK.mock.results.at(-1);
-    expect(parsed).toBeDefined();
-    // The handler mutates the parsed result after the mock returns: verify
-    // the estimated section is inserted but excluded from totals.
-    const reportCall = SHOW_REPORT_MOCK.mock.calls.at(-1);
-    const reportParsed: ParsedPrompt | undefined = reportCall?.[0];
-    const estimated = reportParsed?.sections.find((section) =>
-      section.label.startsWith('Agent skills'),
-    );
-    expect(estimated).toBeDefined();
-    // Base mock total (3) plus the estimated skills section the handler adds.
-    expect(reportParsed?.totalTokens).toBe(3 + (estimated?.tokens ?? 0));
-    expect(reportParsed?.totalChars).toBe(15 + (estimated?.chars ?? 0));
-    expect(estimated?.tokens ?? 0).toBeGreaterThan(0);
-    expect(FORMAT_SKILLS_PROMPT_SECTION_MOCK).toHaveBeenCalledWith([
-      expect.objectContaining({ name: 'visible' }),
-    ]);
-    expect(FORMAT_SKILLS_PROMPT_SECTION_MOCK).not.toHaveBeenCalledWith([
-      expect.objectContaining({ name: 'manual-only' }),
-    ]);
+    const reportParsed: ParsedPrompt | undefined = SHOW_REPORT_MOCK.mock.calls.at(-1)?.[0];
+    expect(
+      reportParsed?.sections.some((section) => section.label.startsWith('Agent skills')),
+    ).toBeFalsy();
+    expect(reportParsed?.totalTokens).toBe(3);
+    expect(reportParsed?.totalChars).toBe(15);
   });
 
   it('omits the skills estimate when runtime rewrites injected prompt content', async () => {
@@ -565,7 +548,6 @@ describe('extension', () => {
     });
     BUILD_TOOL_DEFINITIONS_SECTION_MOCK.mockReturnValue(null);
     FORMAT_SKILL_PROMPT_ENTRY_MOCK.mockReturnValue('entry');
-    FORMAT_SKILLS_PROMPT_SECTION_MOCK.mockReturnValue('estimated');
 
     let handler: CommandHandler | null = null;
     const pi = {
@@ -678,6 +660,83 @@ describe('extension', () => {
       const reportCall = SHOW_REPORT_MOCK.mock.calls.at(-1);
       const reportParsed: ParsedPrompt | undefined = reportCall?.[0];
       expect(reportParsed?.sections[0]?.editPath).toBe(systemPath);
+      expect(reportParsed?.sections[1]?.editPath).toBe(appendPath);
+    } finally {
+      process.env.PI_CODING_AGENT_DIR = savedAgentDir;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // Review finding Astra F6: the replaced text is not the file content, so e must not open the file.
+  it('attaches no SYSTEM.md edit path to a prompt another extension replaced', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'pi-token-burden-prompts-'));
+    const agentDir = join(root, 'agent');
+    const cwd = join(root, 'project');
+    mkdirSync(agentDir, { recursive: true });
+    mkdirSync(join(cwd, '.pi'), { recursive: true });
+    const systemPath = join(cwd, '.pi', 'SYSTEM.md');
+    const appendPath = join(agentDir, 'APPEND_SYSTEM.md');
+    writeFileSync(systemPath, 'Custom system prompt');
+    writeFileSync(appendPath, 'Appended prompt');
+
+    const savedAgentDir = process.env.PI_CODING_AGENT_DIR;
+    process.env.PI_CODING_AGENT_DIR = agentDir;
+
+    try {
+      PARSE_SYSTEM_PROMPT_MOCK.mockReturnValue({
+        sections: [
+          {
+            label: 'System prompt [replaced by extension]',
+            chars: 11,
+            tokens: 3,
+            content: 'New prompt.',
+          },
+          {
+            label: 'Extra system prompt [APPEND_SYSTEM.md]',
+            chars: 15,
+            tokens: 3,
+            content: '\n\nAppended prompt',
+          },
+        ],
+        totalChars: 35,
+        totalTokens: 7,
+        skills: [],
+        skillsCatalogPresent: false,
+      });
+      BUILD_TOOL_DEFINITIONS_SECTION_MOCK.mockReturnValue(null);
+
+      let handler: CommandHandler | null = null;
+      const pi = {
+        on: vi.fn(),
+        registerCommand: vi.fn(
+          (name: string, { handler: registeredHandler }: { handler: CommandHandler }) => {
+            handler = registeredHandler;
+          },
+        ),
+        getAllTools: vi.fn(() => []),
+        getActiveTools: vi.fn(() => []),
+      };
+
+      const { default: extension } = await import('./index.js');
+      await extension(fromPartial(pi));
+      await requireHandler(handler)([], {
+        getSystemPrompt: () => 'prompt',
+        getSystemPromptOptions: () => ({
+          cwd,
+          customPrompt: 'Custom system prompt',
+          appendSystemPrompt: 'Appended prompt',
+          skills: [],
+        }),
+        getContextUsage: () => null,
+        hasUI: true,
+        isIdle: () => true,
+        cwd: NO_PROJECT_DIR,
+        isProjectTrusted: () => true,
+      });
+
+      const reportCall = SHOW_REPORT_MOCK.mock.calls.at(-1);
+      const reportParsed: ParsedPrompt | undefined = reportCall?.[0];
+      expect(reportParsed?.sections[0]?.editPath).toBeUndefined();
       expect(reportParsed?.sections[1]?.editPath).toBe(appendPath);
     } finally {
       process.env.PI_CODING_AGENT_DIR = savedAgentDir;

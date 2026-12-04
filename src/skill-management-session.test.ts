@@ -1,22 +1,17 @@
+import * as path from 'node:path';
+
+import { createSyntheticSourceInfo, formatSkillsForPrompt } from '@earendil-works/pi-coding-agent';
+
 import { DisableMode } from './enums.js';
 import { estimateTokens } from './parser.js';
 import {
   ensureSkillsSectionForManagement,
   applySkillManagementToParsed,
-  buildSkillsBudgetSection,
-  buildEstimatedSkillsBudgetSection,
   isSkillsBudgetSectionLabel,
   reconcileSkillsWithPrompt,
   SkillManagementSession,
 } from './skill-management-session.js';
-import { formatSkillsPromptSection } from './skills.js';
-import type { ParsedPrompt, SkillInfo } from './types.js';
-
-interface SessionSnapshot {
-  pendingCount: number;
-  mode: DisableMode;
-  totalTokens: number;
-}
+import type { ParsedPrompt, PromptSection, SkillInfo } from './types.js';
 
 function skill(overrides: Partial<SkillInfo> & Pick<SkillInfo, 'name'>): SkillInfo {
   return {
@@ -30,93 +25,109 @@ function skill(overrides: Partial<SkillInfo> & Pick<SkillInfo, 'name'>): SkillIn
   };
 }
 
-function snapshot(
-  session: SkillManagementSession,
-  skillName: string,
-  originalTotalTokens: number,
-): SessionSnapshot {
-  const mode = session.effectiveMode(skillName);
-  if (mode === undefined) {
-    throw new Error('Expected the session to contain the requested skill');
-  }
+/** Oracle: the skills row Pi sends, from Pi's own formatSkillsForPrompt and <skills> wrapper. */
+function piSkillsRow(skills: SkillInfo[], tool: 'read' | 'bash' = 'read'): string {
+  const catalog = formatSkillsForPrompt(
+    skills
+      .filter((entry) => entry.mode === DisableMode.ENABLED)
+      .map((entry) => ({
+        name: entry.name,
+        description: entry.description,
+        filePath: entry.filePath,
+        baseDir: path.dirname(entry.filePath),
+        sourceInfo: createSyntheticSourceInfo(entry.filePath, { source: 'test' }),
+        disableModelInvocation: false,
+      })),
+    tool,
+  ).trim();
+  return catalog ? `\n\n<skills>\n${catalog}\n</skills>` : '';
+}
+
+/**
+ * A parsed prompt whose skills row was measured from Pi's text. Measured
+ * tokens come from prefix differences in the real prompt, so they need not
+ * equal a standalone count; `boundary` models that difference.
+ */
+function measuredParsed(skills: SkillInfo[], boundary = 0): ParsedPrompt {
+  const row = piSkillsRow(skills);
+  const sections: PromptSection[] = [
+    { label: 'System prompt [SYSTEM.md]', chars: 20, tokens: 100 },
+    {
+      label: `Agent skills [${String(skills.length)} total, 1 model-visible]`,
+      chars: row.length,
+      tokens: estimateTokens(row) + boundary,
+      content: row,
+    },
+    { label: 'Metadata [cwd]', chars: 5, tokens: 1 },
+  ];
   return {
-    pendingCount: session.pendingCount,
-    mode,
-    totalTokens: session.adjustedTotalTokens(originalTotalTokens),
+    sections,
+    totalChars: sections.reduce((sum, section) => sum + section.chars, 0),
+    totalTokens: sections.reduce((sum, section) => sum + section.tokens, 0),
+    skills: [],
   };
+}
+
+function skillsRow(parsed: ParsedPrompt): PromptSection | undefined {
+  return parsed.sections.find((section) => isSkillsBudgetSectionLabel(section.label));
+}
+
+function expectRowsSumToTotal(parsed: ParsedPrompt): void {
+  expect(parsed.sections.reduce((sum, section) => sum + section.tokens, 0)).toBe(
+    parsed.totalTokens,
+  );
 }
 
 describe('skill management session', () => {
   it('cycles a skill through visibility states while tracking pending token impact', () => {
-    const tddSkill = skill({
-      name: 'tdd',
-      mode: DisableMode.ENABLED,
-      tokens: 25,
-    });
+    const tddSkill = skill({ name: 'tdd', mode: DisableMode.ENABLED, tokens: 25 });
+    const original = measuredParsed([tddSkill]);
+    const measuredTokens = skillsRow(original)?.tokens ?? 0;
     const session = new SkillManagementSession([tddSkill]);
-    const baseTokens = 100;
-    const originalTotal = baseTokens + estimateTokens(formatSkillsPromptSection([tddSkill]));
-    const states = [snapshot(session, 'tdd', originalTotal)];
+    const states: [DisableMode | undefined, number][] = [];
+    const record = (): void => {
+      states.push([
+        session.effectiveMode('tdd'),
+        applySkillManagementToParsed(original, session).totalTokens,
+      ]);
+    };
 
-    session.cycle('tdd');
-    states.push(snapshot(session, 'tdd', originalTotal));
-
-    session.cycle('tdd');
-    states.push(snapshot(session, 'tdd', originalTotal));
-
-    session.cycle('tdd');
-    states.push(snapshot(session, 'tdd', originalTotal));
+    record();
+    for (let step = 0; step < 3; step++) {
+      session.cycle('tdd');
+      record();
+    }
 
     expect(states).toStrictEqual([
-      {
-        pendingCount: 0,
-        mode: DisableMode.ENABLED,
-        totalTokens: originalTotal,
-      },
-      { pendingCount: 1, mode: DisableMode.MANUAL, totalTokens: baseTokens },
-      { pendingCount: 1, mode: DisableMode.DISABLED, totalTokens: baseTokens },
-      {
-        pendingCount: 0,
-        mode: DisableMode.ENABLED,
-        totalTokens: originalTotal,
-      },
+      [DisableMode.ENABLED, original.totalTokens],
+      [DisableMode.MANUAL, original.totalTokens - measuredTokens],
+      [DisableMode.DISABLED, original.totalTokens - measuredTokens],
+      [DisableMode.ENABLED, original.totalTokens],
     ]);
+    expect(session.pendingCount).toBe(0);
   });
 
   it('can discard pending edits or rebase them after save', () => {
-    const browserSkill = skill({
-      name: 'browser-use',
-      mode: DisableMode.ENABLED,
-      tokens: 40,
-    });
+    const browserSkill = skill({ name: 'browser-use', mode: DisableMode.ENABLED, tokens: 40 });
+    const original = measuredParsed([browserSkill]);
     const session = new SkillManagementSession([browserSkill]);
-    const baseTokens = 160;
-    const originalTotal = baseTokens + estimateTokens(formatSkillsPromptSection([browserSkill]));
-    const states: SessionSnapshot[] = [];
 
     session.cycle('browser-use');
-    states.push(snapshot(session, 'browser-use', originalTotal));
-
+    const hidden = applySkillManagementToParsed(original, session);
     session.discardPending();
-    states.push(snapshot(session, 'browser-use', originalTotal));
-
+    const discarded = applySkillManagementToParsed(original, session);
     session.cycle('browser-use');
+    const saved = applySkillManagementToParsed(original, session);
     session.commitPending();
-    states.push(snapshot(session, 'browser-use', baseTokens));
-
+    const rebased = applySkillManagementToParsed(saved, session);
     session.cycle('browser-use');
-    states.push(snapshot(session, 'browser-use', baseTokens));
+    const disabledAfterSave = applySkillManagementToParsed(saved, session);
 
-    expect(states).toStrictEqual([
-      { pendingCount: 1, mode: DisableMode.MANUAL, totalTokens: baseTokens },
-      {
-        pendingCount: 0,
-        mode: DisableMode.ENABLED,
-        totalTokens: originalTotal,
-      },
-      { pendingCount: 0, mode: DisableMode.MANUAL, totalTokens: baseTokens },
-      { pendingCount: 1, mode: DisableMode.DISABLED, totalTokens: baseTokens },
-    ]);
+    expect(hidden.totalTokens).toBe(original.totalTokens - (skillsRow(original)?.tokens ?? 0));
+    expect(discarded).toStrictEqual({ ...original, sections: original.sections });
+    expect(session.effectiveMode('browser-use')).toBe(DisableMode.DISABLED);
+    expect(rebased.totalTokens).toBe(saved.totalTokens);
+    expect(disabledAfterSave.totalTokens).toBe(saved.totalTokens);
   });
 
   it('records duplicate-skill edits once by skill name for persistence', () => {
@@ -140,25 +151,13 @@ describe('skill management session', () => {
     expect(session.effectiveMode('github')).toBe(DisableMode.MANUAL);
   });
 
-  it('counts the full skills section when toggles cross zero visible skills', () => {
-    const onlySkill = skill({
-      name: 'only-skill',
-      description: 'Do the thing',
-      filePath: '/skills/only-skill/SKILL.md',
-      mode: DisableMode.ENABLED,
-      tokens: 10,
-    });
+  it('counts the full skills row when toggles cross zero visible skills', () => {
+    const onlySkill = skill({ name: 'only-skill', description: 'Do the thing' });
     const manualSkill = skill({
       name: 'manual-skill',
       description: 'Use manual skill',
-      filePath: '/skills/manual-skill/SKILL.md',
       mode: DisableMode.MANUAL,
-      tokens: 10,
     });
-    const originalSectionTokens = estimateTokens(formatSkillsPromptSection([onlySkill]));
-    const manualSectionTokens = estimateTokens(
-      formatSkillsPromptSection([{ ...manualSkill, mode: DisableMode.ENABLED }]),
-    );
 
     const removeLast = new SkillManagementSession([onlySkill]);
     removeLast.cycle('only-skill');
@@ -167,8 +166,10 @@ describe('skill management session', () => {
     addFirst.cycle('manual-skill');
     addFirst.cycle('manual-skill');
 
-    expect(removeLast.tokenDelta).toBe(-originalSectionTokens);
-    expect(addFirst.tokenDelta).toBe(manualSectionTokens);
+    expect(removeLast.tokenDelta).toBe(-estimateTokens(piSkillsRow([onlySkill])));
+    expect(addFirst.tokenDelta).toBe(
+      estimateTokens(piSkillsRow([{ ...manualSkill, mode: DisableMode.ENABLED }])),
+    );
   });
 
   it('reconciles discovered enabled skills against the active prompt skills', () => {
@@ -244,64 +245,92 @@ describe('skill management session', () => {
 
     const reconciled = reconcileSkillsWithPrompt(discovered, [promptSkill]);
     const session = new SkillManagementSession(reconciled);
-    const baseTokens = 200;
-    const originalTotal = baseTokens + estimateTokens(formatSkillsPromptSection(reconciled));
-
-    session.cycle('api-helper');
 
     expect(reconciled[0]).toMatchObject({
       description: 'Use A&B < C',
       filePath: '/skills/A&B/SKILL.md',
     });
-    expect(session.adjustedTotalTokens(originalTotal)).toBe(baseTokens);
+    expect(session.committedCatalog()).toBe(piSkillsRow(reconciled));
   });
 
-  it('builds the Skills Budget Section from effective Skill Visibility State', () => {
-    const enabledSkill = skill({
-      name: 'tdd',
-      description: 'Test first',
-      filePath: '/skills/tdd/SKILL.md',
-      mode: DisableMode.ENABLED,
-    });
+  // Review finding Fable F3: predictions use Pi's own catalog text, so a skill
+  // toggled and toggled back shows the measured row again, to the token.
+  it("predicts the skills row with Pi's catalog text", () => {
+    const tddSkill = skill({ name: 'tdd', description: 'Test first' });
     const manualSkill = skill({
       name: 'manual-helper',
       description: 'Loaded on demand',
-      filePath: '/skills/manual-helper/SKILL.md',
       mode: DisableMode.MANUAL,
     });
+    const original = measuredParsed([tddSkill, manualSkill], 2);
+    const session = new SkillManagementSession([tddSkill, manualSkill]);
 
-    const section = buildSkillsBudgetSection([enabledSkill, manualSkill]);
-    const expectedContent = formatSkillsPromptSection([enabledSkill, manualSkill]);
+    session.cycle('manual-helper');
+    session.cycle('manual-helper');
+    const adjusted = applySkillManagementToParsed(original, session);
+    const effective = [tddSkill, { ...manualSkill, mode: DisableMode.ENABLED }];
+    const delta = estimateTokens(piSkillsRow(effective)) - estimateTokens(piSkillsRow([tddSkill]));
 
-    expect(section).toMatchObject({
-      label: 'Agent skills [2 total, 1 model-visible]',
-      chars: expectedContent.length,
-      tokens: estimateTokens(expectedContent),
-      content: expectedContent,
+    expect(skillsRow(adjusted)).toMatchObject({
+      label: 'Agent skills [2 total, 2 model-visible]',
+      content: piSkillsRow(effective),
+      tokens: (skillsRow(original)?.tokens ?? 0) + delta,
     });
-    expect(section.children?.map((child) => child.label)).toStrictEqual(['tdd']);
+    expect(skillsRow(adjusted)?.children?.map((child) => child.label)).toStrictEqual([
+      'tdd',
+      'manual-helper',
+    ]);
+    expectRowsSumToTotal(adjusted);
   });
 
-  it('estimates only skills eligible for model invocation', () => {
-    const section = buildEstimatedSkillsBudgetSection([
-      {
-        name: 'visible',
-        description: 'Visible skill',
-        filePath: '/skills/visible/SKILL.md',
-        disableModelInvocation: false,
-      },
-      {
-        name: 'manual-only',
-        description: 'Manual-only skill',
-        filePath: '/skills/manual-only/SKILL.md',
-        disableModelInvocation: true,
-      },
-    ]);
+  it('returns the measured skills row exactly after a skill is toggled and back', () => {
+    const tddSkill = skill({ name: 'tdd', description: 'Test first' });
+    const original = measuredParsed([tddSkill], 3);
+    const session = new SkillManagementSession([tddSkill]);
 
-    expect(section?.label).toBe('Agent skills [2 total, 1 model-visible]');
-    expect(section?.tokens).toBeGreaterThan(0);
-    expect(section?.children?.map((child) => child.label)).toStrictEqual(['visible']);
-    expect(section?.content).not.toContain('manual-only');
+    for (let step = 0; step < 3; step++) {
+      session.cycle('tdd');
+    }
+
+    expect(applySkillManagementToParsed(original, session)).toStrictEqual(original);
+  });
+
+  // User decision: Pi renders no catalog without read or bash, so the predicted
+  // skills cost is 0 and the row goes; a reader brings Pi's catalog back.
+  it('follows tool toggles that change whether and how Pi renders the catalog', () => {
+    const tddSkill = skill({ name: 'tdd', description: 'Test first' });
+    const original = measuredParsed([tddSkill]);
+    const measured = skillsRow(original);
+    const session = new SkillManagementSession([tddSkill], {
+      selectedTools: ['read', 'edit'],
+      hiddenTools: [],
+    });
+
+    session.setSelectedTools(['edit']);
+    const withoutReader = applySkillManagementToParsed(original, session);
+    session.setSelectedTools(['bash', 'edit']);
+    const withBash = applySkillManagementToParsed(original, session);
+
+    expect(skillsRow(withoutReader)).toBeUndefined();
+    expect(withoutReader.totalTokens).toBe(original.totalTokens - (measured?.tokens ?? 0));
+    expect(skillsRow(withBash)?.content).toBe(piSkillsRow([tddSkill], 'bash'));
+    expect(skillsRow(withBash)?.tokens).toBe(
+      (measured?.tokens ?? 0) +
+        estimateTokens(piSkillsRow([tddSkill], 'bash')) -
+        estimateTokens(piSkillsRow([tddSkill])),
+    );
+    expectRowsSumToTotal(withoutReader);
+    expectRowsSumToTotal(withBash);
+  });
+
+  it('leaves the skills row alone on tool toggles when Pi reported no tool selection', () => {
+    const tddSkill = skill({ name: 'tdd' });
+    const original = measuredParsed([tddSkill]);
+    const session = new SkillManagementSession([tddSkill]);
+
+    session.setSelectedTools(['edit']);
+
+    expect(applySkillManagementToParsed(original, session)).toStrictEqual(original);
   });
 
   it('recognizes Skills Budget Section labels through a shared predicate', () => {
@@ -366,84 +395,6 @@ describe('skill management session', () => {
       },
     ]);
   });
-
-  it('applies pending Skill Management Session state to ParsedPrompt without overlay logic', () => {
-    const tddSkill = skill({
-      name: 'tdd',
-      description: 'Test first',
-      filePath: '/skills/tdd/SKILL.md',
-      mode: DisableMode.ENABLED,
-    });
-    const manualSkill = skill({
-      name: 'manual-helper',
-      description: 'Loaded on demand',
-      filePath: '/skills/manual-helper/SKILL.md',
-      mode: DisableMode.MANUAL,
-    });
-    const originalSkillsSection = buildSkillsBudgetSection([tddSkill]);
-    const original: ParsedPrompt = {
-      sections: [
-        { label: 'System prompt [SYSTEM.md]', chars: 20, tokens: 5 },
-        originalSkillsSection,
-      ],
-      totalChars: 20 + originalSkillsSection.chars,
-      totalTokens: 5 + originalSkillsSection.tokens,
-      skills: [],
-    };
-    const session = new SkillManagementSession([tddSkill, manualSkill]);
-
-    session.cycle('manual-helper');
-    session.cycle('manual-helper');
-    const adjusted = applySkillManagementToParsed(original, session);
-
-    expect(adjusted.totalTokens).toBe(session.adjustedTotalTokens(original.totalTokens));
-    expect(adjusted.totalChars).toBe(original.totalChars);
-    expect(adjusted.sections.map((section) => section.label)).toStrictEqual([
-      'System prompt [SYSTEM.md]',
-      'Agent skills [2 total, 2 model-visible]',
-    ]);
-    expect(
-      adjusted.sections
-        .find((section) => isSkillsBudgetSectionLabel(section.label))
-        ?.children?.map((child) => child.label),
-    ).toStrictEqual(['tdd', 'manual-helper']);
-  });
-
-  it('projects pending edits against totals that include the skills section', () => {
-    const tddSkill = skill({ name: 'tdd', mode: DisableMode.ENABLED });
-    const estimatedSkills = buildEstimatedSkillsBudgetSection([
-      {
-        name: 'tdd',
-        description: 'Test first',
-        filePath: '/skills/tdd/SKILL.md',
-        disableModelInvocation: false,
-      },
-    ]);
-    if (!estimatedSkills) {
-      throw new Error('expected an estimated skills section');
-    }
-    const estimated: ParsedPrompt = {
-      sections: [{ label: 'System prompt [SYSTEM.md]', chars: 20, tokens: 5 }, estimatedSkills],
-      totalChars: 20 + estimatedSkills.chars,
-      totalTokens: 5 + estimatedSkills.tokens,
-      skills: [],
-    };
-    const session = new SkillManagementSession([tddSkill]);
-
-    session.cycle('tdd');
-    const adjusted = applySkillManagementToParsed(estimated, session);
-
-    const skillsSection = adjusted.sections.find((section) =>
-      isSkillsBudgetSectionLabel(section.label),
-    );
-    expect(skillsSection).toBeDefined();
-    // hiding the only model-visible skill removes its catalog cost from the
-    // projected total (within a +/-1 BPE boundary artifact between the two
-    // measurement passes)
-    const projected = estimated.totalTokens - estimatedSkills.tokens;
-    expect(adjusted.totalTokens).toBeGreaterThanOrEqual(projected - 1);
-    expect(adjusted.totalTokens).toBeLessThanOrEqual(projected + 1);
-  });
 });
 
 // F6: with every skill Manual the prompt has no catalog; a zero-token row keeps them manageable.
@@ -469,5 +420,21 @@ describe('skills management row without a measured catalog', () => {
     expect(result.totalTokens).toBe(4);
     expect(result.totalChars).toBe(15);
     expect(ensureSkillsSectionForManagement(parsed, [])).toBe(parsed);
+  });
+
+  // User decision: without read or bash Pi renders no catalog, so there is no skills row.
+  it('adds no skills row when Pi renders no catalog for the selected tools', () => {
+    const parsed: ParsedPrompt = {
+      sections: [{ label: 'System prompt [built-in]', chars: 10, tokens: 3 }],
+      totalChars: 10,
+      totalTokens: 3,
+      skills: [],
+    };
+
+    expect(
+      ensureSkillsSectionForManagement(parsed, [skill({ name: 'tdd' })], {
+        selectedTools: ['edit', 'write'],
+      }),
+    ).toBe(parsed);
   });
 });

@@ -45,7 +45,7 @@ _Avoid_: manual cache, frontmatter heal, hidden skills
 _Avoid_: extension keys in settings.json
 
 **Source Trace**:
-An attribution report for the exact Tool Prompt Text spans. It connects visible `Available tools` and `Guidelines` text to Pi Core, SDK/custom, extension, shared, or unattributed evidence.
+An attribution report for the exact Tool Prompt Text spans. It connects visible tool-list and rules text (Pi's `<tools>` and `<rules>` sections; `Available tools` and `Guidelines` on Pi before 0.86) to Pi Core, SDK/custom, extension, shared, or unattributed evidence.
 _Avoid_: provenance view, attribution mode, Base prompt trace
 
 **Source Trace Report**:

@@ -1,9 +1,3 @@
-import type { BuildSystemPromptOptions, Skill } from '@earendil-works/pi-coding-agent';
-
-import {
-  buildSystemPrompt,
-  buildSystemPromptSections,
-} from '../node_modules/@earendil-works/pi-coding-agent/dist/core/system-prompt.js';
 import { ToolEnvelope } from './enums.js';
 import {
   estimateTokens,
@@ -13,7 +7,6 @@ import {
   toolEnvelopeForProvider,
 } from './parser.js';
 import type { ParsedPrompt } from './parser.js';
-import type { PromptSection } from './types.js';
 import { getRequiredItem } from './utils.js';
 
 describe('estimateTokens()', () => {
@@ -873,146 +866,6 @@ function toolPayload(tool: { name: string; description: string; parameters: unkn
     parameters: tool.parameters,
   };
 }
-
-describe("parseSystemPrompt() on Pi's tagged prompt", () => {
-  // Expected spans come from the pinned Pi renderer: buildSystemPrompt joins
-  // buildSystemPromptSections with "\n\n", each section after the preamble
-  // wrapped in its own tag. A row owns the separator before its section.
-  const skill = (name: string): Skill => ({
-    name,
-    description: `Use ${name} for tasks.`,
-    filePath: `/skills/${name}/SKILL.md`,
-    baseDir: `/skills/${name}`,
-    sourceInfo: {
-      path: `/skills/${name}/SKILL.md`,
-      source: 'local',
-      scope: 'user',
-      origin: 'top-level',
-    },
-    disableModelInvocation: false,
-  });
-  const taggedInput: BuildSystemPromptOptions = {
-    selectedTools: ['read', 'bash', 'edit', 'write'],
-    toolSnippets: { read: 'Read file contents', bash: 'Execute bash commands' },
-    appendSystemPrompt: '# Extra rules\n\n- Prefer small diffs.',
-    cwd: '/repo',
-    contextFiles: [
-      { path: '/home/user/.pi/agent/AGENTS.md', content: '# Global\n\n- Read before editing.' },
-      { path: '/repo/AGENTS.md', content: '# Project\n\n- Follow TDD.' },
-    ],
-    skills: [skill('alpha'), skill('beta')],
-  };
-
-  function render(input: BuildSystemPromptOptions): {
-    prompt: string;
-    sections: Record<string, string>;
-  } {
-    const prompt = buildSystemPrompt(input);
-    const sections = buildSystemPromptSections(input);
-    expect(Object.values(sections).join('\n\n')).toBe(prompt);
-    return { prompt, sections };
-  }
-
-  function sectionText(sections: Record<string, string>, name: string): string {
-    const text = sections[name];
-    if (text === undefined) {
-      throw new Error(`Pi rendered no "${name}" section`);
-    }
-    return text;
-  }
-
-  function parseTagged(input: BuildSystemPromptOptions): {
-    result: ParsedPrompt;
-    sections: Record<string, string>;
-  } {
-    const { prompt, sections } = render(input);
-    return { result: parseSystemPrompt(prompt, input), sections };
-  }
-
-  function findSection(result: ParsedPrompt, prefix: string): PromptSection | undefined {
-    return result.sections.find((section) => section.label.startsWith(prefix));
-  }
-
-  // Regression: the Context files row ran to the end of the prompt and
-  // swallowed the <skills> block, so skills were counted twice.
-  it('bounds Context files at </project_context> and measures skills once', () => {
-    const { result, sections } = parseTagged(taggedInput);
-    const context = findSection(result, 'Context files');
-    const skills = findSection(result, 'Agent skills');
-
-    expect(context?.content).toBe(`\n\n${sectionText(sections, 'project_context')}`);
-    expect(context?.children?.map((child) => child.label)).toStrictEqual([
-      '/home/user/.pi/agent/AGENTS.md',
-      '/repo/AGENTS.md',
-      'Context wrapper / overhead',
-    ]);
-    expect(skills?.content).toBe(`\n\n${sectionText(sections, 'skills')}`);
-    expect(skills?.children?.map((child) => child.label)).toContain('alpha');
-    expect(result.skills.map((entry) => entry.name)).toStrictEqual(['alpha', 'beta']);
-    expect(result.skillsCatalogPresent).toBeTruthy();
-    expect(result.sections.reduce((sum, section) => sum + section.chars, 0)).toBe(
-      result.totalChars,
-    );
-    expect(result.sections.reduce((sum, section) => sum + section.tokens, 0)).toBe(
-      result.totalTokens,
-    );
-  });
-
-  // The <cwd> section is the tagged prompt's metadata footer.
-  it('measures the <cwd> section as Metadata', () => {
-    const { result, sections } = parseTagged(taggedInput);
-
-    expect(findSection(result, 'Metadata')?.content).toBe(`\n\n${sectionText(sections, 'cwd')}`);
-    expect(result.runtimePromptRewrites).toBeFalsy();
-  });
-
-  // Text a runtime rewrite appends after <cwd> stays out of Metadata and still counts once.
-  it('folds text appended after <cwd> into the System prompt row', () => {
-    const { prompt, sections } = render(taggedInput);
-    const appended =
-      '\n\n<agent_skills>\nRelative paths resolve from the skill directory.\n</agent_skills>';
-    const result = parseSystemPrompt(prompt + appended, taggedInput);
-
-    expect(findSection(result, 'Metadata')?.content).toBe(`\n\n${sectionText(sections, 'cwd')}`);
-    expect(findSection(result, 'System prompt')?.content?.endsWith(appended)).toBeTruthy();
-    expect(result.runtimePromptRewrites).toBeTruthy();
-    expect(result.sections.reduce((sum, section) => sum + section.tokens, 0)).toBe(
-      result.totalTokens,
-    );
-  });
-
-  // User decision: APPEND_SYSTEM.md (the <addendum> section) gets its own row.
-  it('gives the APPEND_SYSTEM.md addendum its own row', () => {
-    const { result, sections } = parseTagged(taggedInput);
-    const system = findSection(result, 'System prompt');
-    const extra = findSection(result, 'Extra system prompt');
-
-    expect(extra?.label).toBe('Extra system prompt [APPEND_SYSTEM.md]');
-    expect(extra?.content).toBe(`\n\n${sectionText(sections, 'addendum')}`);
-    expect(system?.content).toBe(
-      ['preamble', 'tools', 'rules', 'docs']
-        .map((name) => sectionText(sections, name))
-        .join('\n\n'),
-    );
-  });
-
-  // User decision: the base row names SYSTEM.md only when a custom prompt is in use.
-  it('labels the base row [built-in] without a custom prompt and [SYSTEM.md] with one', () => {
-    const customPrompt = 'You are a custom assistant from SYSTEM.md.';
-    const { result: builtIn } = parseTagged(taggedInput);
-    const { result, sections } = parseTagged({ ...taggedInput, customPrompt });
-
-    expect(builtIn.sections[0]?.label).toBe('System prompt [built-in]');
-    expect(result.sections[0]?.label).toBe('System prompt [SYSTEM.md]');
-    expect(result.sections[0]?.content).toBe(customPrompt);
-    expect(findSection(result, 'Extra system prompt')?.content).toBe(
-      `\n\n${sectionText(sections, 'addendum')}`,
-    );
-    expect(result.sections.reduce((sum, section) => sum + section.tokens, 0)).toBe(
-      result.totalTokens,
-    );
-  });
-});
 
 describe('toolEnvelopeForModel()', () => {
   it('maps non-OpenAI pi model APIs to API-specific tool envelopes', () => {

@@ -980,3 +980,61 @@ describe('isReadOnlySection — read-only detection', () => {
     expect(isReadOnlySection('Skills (3)')).toBeFalsy();
   });
 });
+
+// Review finding Fable F1: with six rows the one-line legend cut Tools off, and
+// colours went by row position, so Metadata and Tools shared one dim colour.
+describe('showReport — stacked bar legend', () => {
+  function parsedWith(labels: [string, number][]): ParsedPrompt {
+    const sections = labels.map(([label, tokens]) => ({ label, chars: tokens * 4, tokens }));
+    return {
+      sections,
+      totalChars: sections.reduce((sum, section) => sum + section.chars, 0),
+      totalTokens: sections.reduce((sum, section) => sum + section.tokens, 0),
+      skills: [],
+    };
+  }
+
+  const sixRows: [string, number][] = [
+    ['System prompt [built-in]', 1128],
+    ['Extra system prompt [APPEND_SYSTEM.md]', 834],
+    ['Context files [AGENTS.md]', 1638],
+    ['Agent skills [8 total, 8 model-visible]', 403],
+    ['Metadata [cwd]', 20],
+    ['Tools [12 total, 8 active]', 4300],
+  ];
+
+  /** SGR code of the legend square drawn before `name`. */
+  function legendColor(text: string, name: string): string | undefined {
+    const pattern = new RegExp(String.raw`\u001B\[([\d;]+)m■\u001B\[0m ${name} `);
+    return pattern.exec(text)?.[1];
+  }
+
+  it('shows every row in the legend, wrapping onto more lines', async () => {
+    const parsed = parsedWith(sixRows);
+    const overlay = await mountOverlay(parsed, [], 200_000);
+    const text = overlay.render(80).join('\n');
+
+    expect(text).toContain('Tools 51.7%');
+    expect(text).toContain('Meta 0.2%');
+  });
+
+  it('colours rows by kind, not by position', async () => {
+    const six = (await mountOverlay(parsedWith(sixRows), [], 200_000)).render(80).join('\n');
+    const four = (
+      await mountOverlay(
+        parsedWith(
+          [sixRows[0], sixRows[2], sixRows[4], sixRows[5]].flatMap((row) => (row ? [row] : [])),
+        ),
+        [],
+        200_000,
+      )
+    )
+      .render(80)
+      .join('\n');
+
+    expect(legendColor(six, 'Tools')).toBeDefined();
+    expect(legendColor(six, 'Tools')).not.toBe(legendColor(six, 'Meta'));
+    expect(legendColor(four, 'Tools')).toBe(legendColor(six, 'Tools'));
+    expect(legendColor(four, 'Context')).toBe(legendColor(six, 'Context'));
+  });
+});

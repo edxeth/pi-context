@@ -43,7 +43,7 @@ describe('trace mode', () => {
     removeIsolatedAgentDir(agentDir);
   });
 
-  it("should show 't trace' hint when System prompt [SYSTEM.md] is selected", () => {
+  it("should show 't trace' hint when the System prompt row is selected", () => {
     navigateTo(harness, 'System prompt');
 
     const text = harness.capture().join('\n');
@@ -71,7 +71,7 @@ describe('trace mode', () => {
     // Should show the trace view
     expect(text).toContain('System prompt');
     expect(text).toContain('Trace complete');
-    // System prompt [SYSTEM.md] is entirely built-in content from pi-core
+    // System prompt [built-in] is entirely built-in content from pi-core
     expect(text).toContain('Built-in');
     // Footer should have trace-mode hints
     expect(text).toContain('details');
