@@ -28,6 +28,14 @@ _Avoid_: unknown text, leftover overhead
 The effective tool/function schema payload assembled from active pi core tools, extension tools, SDK/custom tools, and provider envelope overhead. This is not literal system-prompt text.
 _Avoid_: tool prompt, tool text, tools in prompt
 
+**Request Snapshot**:
+The last model request as pi-token-burden's hooks saw it: the run's prompt options (`before_agent_start`), the request transcript (`context_with_system`), the provider payload (`before_provider_request`) and the provider-reported input (`message_end`). The report measures it when it opens ("as of the last request"). Handlers that load after pi-token-burden can change the request after it.
+_Avoid_: live prompt, sent prompt cache
+
+**Extensions Row**:
+The Budget Section, labelled `Extensions`, that holds every change other extensions made to Pi's prompt for the measured request, net (it can be negative), counted in the total. Its rows name what changed (added, removed or replaced section by tag, forced prompt, provider-request text, text added to every request's conversation), never an extension, because Pi records no owner for prompt changes. Tools stay in Combined Tool Definitions.
+_Avoid_: Extension section, extension prompt additions
+
 **Skill Management Session**:
 A pending editing session for skill visibility states before changes are saved to pi settings (Disabled) and the extension's settings file (Manual/Enabled).
 _Avoid_: skill toggle state, skill UI state
@@ -62,6 +70,7 @@ _Avoid_: trace UI state, attribution helper
 - **Combined System Prompt** and **Combined Tool Definitions** are top-level **Budget Sections** for separate model-facing API surfaces.
 - **Combined System Prompt** child rows explain literal prompt-text contributors; **Prompt Boundary Overhead** reconciles measured spans with the parent.
 - **Combined Tool Definitions** child rows explain tool-schema contributors.
+- A **Request Snapshot** yields Pi's own prompt rows, the **Extensions Row**, and the declared tools; rows and the **Extensions Row** sum to the request's total.
 - A **Skill Management Session** changes **Skill Visibility State** values before persistence.
 - A **Skill Visibility Store** persists **Skill Visibility State** values after a **Skill Management Session** save.
 - The **Skill Invocation Override** applies the Manual part of the **Token Burden Settings File** at runtime.
