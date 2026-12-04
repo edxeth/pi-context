@@ -18,7 +18,11 @@ _Avoid_: Base prompt, preamble, core instructions
 
 **Prompt Boundary Overhead**:
 The counted reconciliation row under Combined System Prompt for token or character differences caused by BPE boundaries and separators between measured literal prompt spans.
-_Avoid_: Base prompt overhead, unattributed prompt text
+_Avoid_: Base prompt overhead; do not use it for prompt text that no row owns (that is **Unattributed Prompt Text**)
+
+**Unattributed Prompt Text**:
+The Budget Section, labelled `Unattributed prompt text`, that counts the characters of the prompt no other row owns: text the parser cannot place with certainty, such as a section whose end the text alone cannot decide. It holds literal prompt text, so rows always sum to the total; it is not a reconciliation of BPE boundaries, which is **Prompt Boundary Overhead**.
+_Avoid_: unknown text, leftover overhead
 
 **Combined Tool Definitions**:
 The effective tool/function schema payload assembled from active pi core tools, extension tools, SDK/custom tools, and provider envelope overhead. This is not literal system-prompt text.

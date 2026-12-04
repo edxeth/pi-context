@@ -12,6 +12,7 @@ import {
   buildToolDefinitionsSection,
   estimateTokens,
   parseSystemPrompt,
+  promptFileOfSection,
   toolEnvelopeForModel,
 } from './parser.js';
 import { showReport } from './report-view.js';
@@ -218,7 +219,10 @@ async function runLegacyMigration(
       settingsPath,
       stateFilePath: tokenBurdenSettingsPath(agentDir),
       discoverSkillFiles: () => {
-        const { byName } = loadAllSkills(loadSettings(settingsPath), { agentDir, ...project });
+        const { byName } = loadAllSkills(loadSettings(settingsPath), {
+          agentDir,
+          ...project,
+        });
         return new Map([...byName].map(([name, skill]) => [name, skill.filePath]));
       },
     });
@@ -293,38 +297,20 @@ function attachPromptEditPaths(
     return;
   }
 
-  // A row gets the file's path only when its text still holds that file:
-  // after another extension replaced the prompt it does not.
-  const systemSection = parsed.sections.find((section) =>
-    section.label.startsWith('System prompt'),
-  );
-  if (
-    systemSection &&
-    options.customPrompt &&
-    systemSection.content?.startsWith(options.customPrompt)
-  ) {
-    systemSection.editPath = findMatchingPromptFile(
-      'SYSTEM.md',
-      options.customPrompt,
-      options.cwd,
-      agentDir,
-    );
-  }
-
-  const appendSection = parsed.sections.find((section) =>
-    section.label.startsWith('Extra system prompt'),
-  );
-  if (
-    appendSection &&
-    options.appendSystemPrompt &&
-    appendSection.content?.includes(options.appendSystemPrompt)
-  ) {
-    appendSection.editPath = findMatchingPromptFile(
-      'APPEND_SYSTEM.md',
-      options.appendSystemPrompt,
-      options.cwd,
-      agentDir,
-    );
+  // A row gets the file's path only from the parser's provenance: its label
+  // names the file only when the row's text is verifiably that file's content.
+  for (const section of parsed.sections) {
+    const file = promptFileOfSection(section.label);
+    if (file === 'SYSTEM.md') {
+      section.editPath = findMatchingPromptFile(file, options.customPrompt, options.cwd, agentDir);
+    } else if (file === 'APPEND_SYSTEM.md') {
+      section.editPath = findMatchingPromptFile(
+        file,
+        options.appendSystemPrompt,
+        options.cwd,
+        agentDir,
+      );
+    }
   }
 }
 
@@ -385,10 +371,19 @@ const EXTENSION: ExtensionFactory = (pi) => {
       // Outside a run Pi returns its base prompt, which lacks the per-run
       // override of before_agent_start; apply it here so the report shows what
       // the next message sends. During a run the run prompt already has it.
-      const basePromptOptions = getSystemPromptOptions(ctx);
+      // During a run, getSystemPromptOptions() still returns Pi's base options,
+      // but the run's prompt was rendered for the run's tool loadout, which
+      // before_agent_start handlers may change; Pi keeps that loadout as the
+      // active tools. The skill catalog depends on it (read or bash).
+      const idle = ctx.isIdle();
+      const reportedOptions = getSystemPromptOptions(ctx);
+      const basePromptOptions =
+        reportedOptions && !idle
+          ? { ...reportedOptions, selectedTools: pi.getActiveTools() }
+          : reportedOptions;
       const baseSkills = basePromptOptions?.skills;
       const idleRewrite =
-        baseSkills && ctx.isIdle()
+        baseSkills && idle
           ? applySkillInvocationToPrompt(
               ctx.getSystemPrompt(),
               baseSkills,
@@ -399,7 +394,10 @@ const EXTENSION: ExtensionFactory = (pi) => {
       const prompt = idleRewrite?.kind === 'rewritten' ? idleRewrite.prompt : ctx.getSystemPrompt();
       const promptOptions =
         basePromptOptions && baseSkills
-          ? { ...basePromptOptions, skills: withSkillInvocation(baseSkills, skillInvocation) }
+          ? {
+              ...basePromptOptions,
+              skills: withSkillInvocation(baseSkills, skillInvocation),
+            }
           : basePromptOptions;
       const parsed = parseSystemPrompt(prompt, promptOptions);
       attachPromptEditPaths(parsed, promptOptions, agentDir);
@@ -468,7 +466,7 @@ const EXTENSION: ExtensionFactory = (pi) => {
       // During a run, ctx.getSystemPrompt() returns the per-run prompt, which
       // before_agent_start handlers may have changed, while getSystemPromptOptions()
       // returns Pi's base options. Matches are then not certain.
-      const capturedDuringRun = !ctx.isIdle();
+      const capturedDuringRun = !idle;
 
       const onRunTrace = (): Promise<BasePromptTraceResult> => {
         const baseSection = parsed.sections.find((s) => s.label.startsWith('System prompt'));
@@ -543,6 +541,7 @@ const EXTENSION: ExtensionFactory = (pi) => {
         onRunTrace,
         onToolToggle,
         persistedDisabledTools: tokenBurdenSettings.settings.disabledTools,
+        catalogSkills: promptOptions?.skills,
         promptTools: basePromptOptions && {
           selectedTools: basePromptOptions.selectedTools,
           hiddenTools: basePromptOptions.hiddenTools,

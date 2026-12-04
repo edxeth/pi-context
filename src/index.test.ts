@@ -54,6 +54,10 @@ interface ReportViewModule {
       onRunTrace?: () => Promise<BasePromptTraceResult>;
       discoveredSkills?: { name: string; mode: string }[];
       onToggleResult?: (result: { applied: boolean; changes: Map<string, DisableMode> }) => boolean;
+      promptTools?: {
+        selectedTools?: readonly string[];
+        hiddenTools?: readonly string[];
+      };
     },
   ): Promise<void>;
 }
@@ -88,7 +92,11 @@ async function mountExtensionWithPersistedTools(
   options: { argv: string[]; allTools: string[]; activeTools: string[] },
 ): Promise<SessionStartExtensionMount> {
   return mountExtensionInAgentDir(
-    { 'pi-token-burden.json': { tools: disabledTools.map((name) => `-${name}`) } },
+    {
+      'pi-token-burden.json': {
+        tools: disabledTools.map((name) => `-${name}`),
+      },
+    },
     options,
   );
 }
@@ -445,7 +453,10 @@ describe('extension', () => {
     const promptOptions = {
       cwd: '/home/user/project',
       contextFiles: [
-        { path: '/home/user/project/AGENTS.override.md', content: '# Override rules' },
+        {
+          path: '/home/user/project/AGENTS.override.md',
+          content: '# Override rules',
+        },
       ],
       skills: [],
     };
@@ -537,14 +548,18 @@ describe('extension', () => {
   it('omits the skills estimate when runtime rewrites injected prompt content', async () => {
     PARSE_SYSTEM_PROMPT_MOCK.mockReturnValue({
       sections: [
-        { label: 'System prompt [SYSTEM.md]', chars: 7498, tokens: 1900, content: 'x' },
+        {
+          label: 'System prompt [SYSTEM.md]',
+          chars: 7498,
+          tokens: 1900,
+          content: 'x',
+        },
         { label: 'Metadata [date/time, cwd]', chars: 5, tokens: 1 },
       ],
       totalChars: 7503,
       totalTokens: 1901,
       skills: [],
       skillsCatalogPresent: false,
-      runtimePromptRewrites: true,
     });
     BUILD_TOOL_DEFINITIONS_SECTION_MOCK.mockReturnValue(null);
     FORMAT_SKILL_PROMPT_ENTRY_MOCK.mockReturnValue('entry');
@@ -744,6 +759,118 @@ describe('extension', () => {
     }
   });
 
+  // Closure finding F9: the edit path follows the parser's provenance. A
+  // replaced prompt that merely starts with SYSTEM.md's text opens no file.
+  it('attaches no SYSTEM.md edit path to a replaced prompt that shares its prefix', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'pi-token-burden-prompts-'));
+    const agentDir = join(root, 'agent');
+    const cwd = join(root, 'project');
+    mkdirSync(agentDir, { recursive: true });
+    mkdirSync(join(cwd, '.pi'), { recursive: true });
+    writeFileSync(join(cwd, '.pi', 'SYSTEM.md'), 'P');
+    const savedAgentDir = process.env.PI_CODING_AGENT_DIR;
+    process.env.PI_CODING_AGENT_DIR = agentDir;
+
+    try {
+      PARSE_SYSTEM_PROMPT_MOCK.mockReturnValue({
+        sections: [
+          {
+            label: 'System prompt [replaced by extension]',
+            chars: 14,
+            tokens: 4,
+            content: 'Plan the trip.',
+          },
+        ],
+        totalChars: 14,
+        totalTokens: 4,
+        skills: [],
+        skillsCatalogPresent: false,
+      });
+      BUILD_TOOL_DEFINITIONS_SECTION_MOCK.mockReturnValue(null);
+
+      let handler: CommandHandler | null = null;
+      const pi = {
+        on: vi.fn(),
+        registerCommand: vi.fn(
+          (name: string, { handler: registeredHandler }: { handler: CommandHandler }) => {
+            handler = registeredHandler;
+          },
+        ),
+        getAllTools: vi.fn(() => []),
+        getActiveTools: vi.fn(() => []),
+      };
+
+      const { default: extension } = await import('./index.js');
+      await extension(fromPartial(pi));
+      await requireHandler(handler)([], {
+        getSystemPrompt: () => 'Plan the trip.',
+        getSystemPromptOptions: () => ({ cwd, customPrompt: 'P', skills: [] }),
+        getContextUsage: () => null,
+        hasUI: true,
+        isIdle: () => true,
+        cwd: NO_PROJECT_DIR,
+        isProjectTrusted: () => true,
+      });
+
+      const reportParsed: ParsedPrompt | undefined = SHOW_REPORT_MOCK.mock.calls.at(-1)?.[0];
+      expect(reportParsed?.sections[0]?.editPath).toBeUndefined();
+    } finally {
+      process.env.PI_CODING_AGENT_DIR = savedAgentDir;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // Closure finding F14: during a run the prompt was rendered for the run's tool
+  // loadout (Pi's active tools), not for the base options' selection.
+  it('measures a report opened during a run with the run tool loadout', async () => {
+    PARSE_SYSTEM_PROMPT_MOCK.mockReturnValue({
+      sections: [],
+      totalChars: 0,
+      totalTokens: 0,
+      skills: [],
+      skillsCatalogPresent: false,
+    });
+    BUILD_TOOL_DEFINITIONS_SECTION_MOCK.mockReturnValue(null);
+    SHOW_REPORT_MOCK.mockClear();
+    SHOW_REPORT_MOCK.mockResolvedValue(undefined);
+
+    let handler: CommandHandler | null = null;
+    const pi = {
+      on: vi.fn(),
+      registerCommand: vi.fn(
+        (name: string, { handler: registeredHandler }: { handler: CommandHandler }) => {
+          handler = registeredHandler;
+        },
+      ),
+      getAllTools: vi.fn(() => []),
+      getActiveTools: vi.fn(() => ['edit']),
+    };
+
+    const { default: extension } = await import('./index.js');
+    await extension(fromPartial(pi));
+    await requireHandler(handler)([], {
+      getSystemPrompt: () => 'prompt',
+      getSystemPromptOptions: () => ({
+        cwd: '/repo',
+        selectedTools: ['read', 'edit'],
+        hiddenTools: [],
+        skills: [],
+      }),
+      getContextUsage: () => null,
+      hasUI: true,
+      isIdle: () => false,
+      cwd: NO_PROJECT_DIR,
+      isProjectTrusted: () => true,
+    });
+
+    expect(SHOW_REPORT_MOCK.mock.calls.at(-1)?.[2]?.promptTools?.selectedTools).toStrictEqual([
+      'edit',
+    ]);
+    expect(PARSE_SYSTEM_PROMPT_MOCK.mock.calls.at(-1)?.[1]).toMatchObject({
+      selectedTools: ['edit'],
+    });
+  });
+
   function skillFixture(root: string, name: string, extraFrontmatter = ''): string {
     const skillDir = join(root, 'skills', name);
     mkdirSync(skillDir, { recursive: true });
@@ -820,7 +947,9 @@ describe('extension', () => {
 
     writeFileSync(
       join(root, 'pi-token-burden.json'),
-      JSON.stringify({ skills: { 'disable-model-invocation': { shipped: false } } }),
+      JSON.stringify({
+        skills: { 'disable-model-invocation': { shipped: false } },
+      }),
     );
     const shown = beforeAgentStartEvent([promptSkill(root, 'shipped', true)]);
     await handlerFor('before_agent_start')(shown);
@@ -833,7 +962,9 @@ describe('extension', () => {
   it('skips skills a pi-subagents helper annotates', async () => {
     const { handlerFor, root } = await mountExtensionInAgentDir({
       'pi-token-burden.json': {
-        skills: { 'disable-model-invocation': { annotated: true, plain: true } },
+        skills: {
+          'disable-model-invocation': { annotated: true, plain: true },
+        },
       },
     });
     const saved = process.env.PI_SUBAGENT_SKILL_VISIBILITY;
@@ -859,7 +990,9 @@ describe('extension', () => {
 
   it('rewrites the catalog of a prompt an earlier handler replaced', async () => {
     const { handlerFor, root } = await mountExtensionInAgentDir({
-      'pi-token-burden.json': { skills: { 'disable-model-invocation': { 'my-skill': true } } },
+      'pi-token-burden.json': {
+        skills: { 'disable-model-invocation': { 'my-skill': true } },
+      },
     });
     const skills = [promptSkill(root, 'my-skill'), promptSkill(root, 'other')];
     const { formatSkillsForPrompt } = await vi.importActual<{
@@ -919,7 +1052,11 @@ describe('extension', () => {
       [],
       fromPartial({
         getSystemPrompt: () => 'prompt',
-        getSystemPromptOptions: () => ({ cwd: root, selectedTools: ['read'], skills }),
+        getSystemPromptOptions: () => ({
+          cwd: root,
+          selectedTools: ['read'],
+          skills,
+        }),
         getContextUsage: () => null,
         hasUI: true,
         isIdle: () => true,
@@ -979,7 +1116,9 @@ describe('extension', () => {
   // F8: in a pi-subagents helper the report shows the helper's own annotation.
   it('reports a helper-annotated skill with the annotation value', async () => {
     const { root } = await mountExtensionInAgentDir({
-      'pi-token-burden.json': { skills: { 'disable-model-invocation': { a: false } } },
+      'pi-token-burden.json': {
+        skills: { 'disable-model-invocation': { a: false } },
+      },
     });
     skillFixture(root, 'a');
     skillFixture(root, 'b', 'disable-model-invocation: true\n');
@@ -1004,7 +1143,9 @@ describe('extension', () => {
   // F5: a replaced prompt whose catalog is not Pi's rendering is not edited; warn once.
   it('warns once when another extension replaced the prompt with an unmatched catalog', async () => {
     const { handlerFor, notify, root } = await mountExtensionInAgentDir({
-      'pi-token-burden.json': { skills: { 'disable-model-invocation': { 'my-skill': true } } },
+      'pi-token-burden.json': {
+        skills: { 'disable-model-invocation': { 'my-skill': true } },
+      },
     });
     const forced =
       'Custom prompt\n<available_skills><skill><name>my-skill</name></skill></available_skills>';
@@ -1027,7 +1168,9 @@ describe('extension', () => {
   // F5 (owner decision): a forced prompt never gets a catalog inserted.
   it('leaves a forced prompt alone when Pi rendered no catalog to replace', async () => {
     const { handlerFor, notify, root } = await mountExtensionInAgentDir({
-      'pi-token-burden.json': { skills: { 'disable-model-invocation': { shipped: false } } },
+      'pi-token-burden.json': {
+        skills: { 'disable-model-invocation': { shipped: false } },
+      },
     });
     const forced = 'Custom prompt\n\n<skills>custom catalog</skills>\n\n<cwd>\n/repo\n</cwd>';
     const event = beforeAgentStartEvent([promptSkill(root, 'shipped', true)], forced);
@@ -1042,7 +1185,9 @@ describe('extension', () => {
   // F5: the flags already say Manual, but the forced prompt lists the skill; warn once.
   it('warns once when a forced prompt lists a Manual skill whose flag already matches', async () => {
     const { handlerFor, notify, root } = await mountExtensionInAgentDir({
-      'pi-token-burden.json': { skills: { 'disable-model-invocation': { 'my-skill': true } } },
+      'pi-token-burden.json': {
+        skills: { 'disable-model-invocation': { 'my-skill': true } },
+      },
     });
     const forced =
       'Custom\n<skills><available_skills><skill><name>my-skill</name></skill></available_skills></skills>';
@@ -1078,7 +1223,9 @@ describe('extension', () => {
   // Issue requirement 4: the report counts a settings-Manual skill as Manual while idle.
   it('measures the idle prompt and discovered skills with the Manual map applied', async () => {
     const { root } = await mountExtensionInAgentDir({
-      'pi-token-burden.json': { skills: { 'disable-model-invocation': { 'my-skill': true } } },
+      'pi-token-burden.json': {
+        skills: { 'disable-model-invocation': { 'my-skill': true } },
+      },
     });
     skillFixture(root, 'my-skill');
     skillFixture(root, 'other');
@@ -1113,7 +1260,12 @@ describe('extension', () => {
     const { default: extension } = await import('./index.js');
     await extension(fromPartial(pi));
 
-    const options = { cwd: '/repo', selectedTools: ['read'], hiddenTools: [], skills };
+    const options = {
+      cwd: '/repo',
+      selectedTools: ['read'],
+      hiddenTools: [],
+      skills,
+    };
     await requireHandler(handler)([], {
       getSystemPrompt: () => promptWith(skills),
       getSystemPromptOptions: () => options,

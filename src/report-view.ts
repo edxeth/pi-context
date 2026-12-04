@@ -23,6 +23,7 @@ import type { SourceTraceReport } from './source-trace-report.js';
 import type {
   ParsedPrompt,
   PromptSection,
+  PromptSkill,
   PromptToolSelection,
   SkillInfo,
   SkillToggleResult,
@@ -332,6 +333,8 @@ interface ShowReportOptions {
    * skills row alone.
    */
   promptTools?: PromptToolSelection;
+  /** Pi's own skill list for the measured prompt, in Pi's order: predictions re-render it. */
+  catalogSkills?: readonly PromptSkill[];
 }
 
 class BudgetOverlay {
@@ -398,7 +401,11 @@ class BudgetOverlay {
     this.originalTotalTokens = parsedWithSkillManagement.totalTokens;
     this.adjustedTotalTokens = parsedWithSkillManagement.totalTokens;
     this.contextWindow = options.contextWindow;
-    this.skillSession = new SkillManagementSession(reconciledSkills, options.promptTools);
+    this.skillSession = new SkillManagementSession(
+      reconciledSkills,
+      options.promptTools,
+      options.catalogSkills,
+    );
     this.tableItems = buildTableItems(parsedWithSkillManagement);
     this.done = done;
     this.onToggleResult = options.onToggleResult;

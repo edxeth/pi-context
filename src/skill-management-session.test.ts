@@ -1,9 +1,15 @@
 import * as path from 'node:path';
 
 import { createSyntheticSourceInfo, formatSkillsForPrompt } from '@earendil-works/pi-coding-agent';
+import type { BuildSystemPromptOptions } from '@earendil-works/pi-coding-agent';
+import fc from 'fast-check';
 
+// Pi's own prompt renderer is the oracle for fresh measurements. It is not
+// exported from the package root, so this imports Pi's internal dist path,
+// as parser-tagged.test.ts does; a Pi bump that moves it fails loudly here.
+import { buildSystemPrompt } from '../node_modules/@earendil-works/pi-coding-agent/dist/core/system-prompt.js';
 import { DisableMode } from './enums.js';
-import { estimateTokens } from './parser.js';
+import { estimateTokens, parseSystemPrompt } from './parser.js';
 import {
   ensureSkillsSectionForManagement,
   applySkillManagementToParsed,
@@ -35,7 +41,9 @@ function piSkillsRow(skills: SkillInfo[], tool: 'read' | 'bash' = 'read'): strin
         description: entry.description,
         filePath: entry.filePath,
         baseDir: path.dirname(entry.filePath),
-        sourceInfo: createSyntheticSourceInfo(entry.filePath, { source: 'test' }),
+        sourceInfo: createSyntheticSourceInfo(entry.filePath, {
+          source: 'test',
+        }),
         disableModelInvocation: false,
       })),
     tool,
@@ -80,7 +88,11 @@ function expectRowsSumToTotal(parsed: ParsedPrompt): void {
 
 describe('skill management session', () => {
   it('cycles a skill through visibility states while tracking pending token impact', () => {
-    const tddSkill = skill({ name: 'tdd', mode: DisableMode.ENABLED, tokens: 25 });
+    const tddSkill = skill({
+      name: 'tdd',
+      mode: DisableMode.ENABLED,
+      tokens: 25,
+    });
     const original = measuredParsed([tddSkill]);
     const measuredTokens = skillsRow(original)?.tokens ?? 0;
     const session = new SkillManagementSession([tddSkill]);
@@ -108,7 +120,11 @@ describe('skill management session', () => {
   });
 
   it('can discard pending edits or rebase them after save', () => {
-    const browserSkill = skill({ name: 'browser-use', mode: DisableMode.ENABLED, tokens: 40 });
+    const browserSkill = skill({
+      name: 'browser-use',
+      mode: DisableMode.ENABLED,
+      tokens: 40,
+    });
     const original = measuredParsed([browserSkill]);
     const session = new SkillManagementSession([browserSkill]);
 
@@ -124,7 +140,10 @@ describe('skill management session', () => {
     const disabledAfterSave = applySkillManagementToParsed(saved, session);
 
     expect(hidden.totalTokens).toBe(original.totalTokens - (skillsRow(original)?.tokens ?? 0));
-    expect(discarded).toStrictEqual({ ...original, sections: original.sections });
+    expect(discarded).toStrictEqual({
+      ...original,
+      sections: original.sections,
+    });
     expect(session.effectiveMode('browser-use')).toBe(DisableMode.DISABLED);
     expect(rebased.totalTokens).toBe(saved.totalTokens);
     expect(disabledAfterSave.totalTokens).toBe(saved.totalTokens);
@@ -152,7 +171,10 @@ describe('skill management session', () => {
   });
 
   it('counts the full skills row when toggles cross zero visible skills', () => {
-    const onlySkill = skill({ name: 'only-skill', description: 'Do the thing' });
+    const onlySkill = skill({
+      name: 'only-skill',
+      description: 'Do the thing',
+    });
     const manualSkill = skill({
       name: 'manual-skill',
       description: 'Use manual skill',
@@ -436,5 +458,379 @@ describe('skills management row without a measured catalog', () => {
         selectedTools: ['edit', 'write'],
       }),
     ).toBe(parsed);
+  });
+});
+
+// Closure review of 4b265a3, findings F13 and F14. Inputs are Pi's own
+// renderings; a fresh measurement is parseSystemPrompt on Pi's prompt for
+// the new state, the same path the report takes when reopened.
+describe('skill predictions against fresh measurements', () => {
+  interface Fixture {
+    name: string;
+    description: string;
+  }
+
+  const options = (
+    skills: SkillInfo[],
+    selectedTools: string[],
+    hiddenTools: string[] = [],
+  ): BuildSystemPromptOptions & { cwd: string } => ({
+    customPrompt: 'P',
+    cwd: '/r',
+    selectedTools,
+    hiddenTools,
+    contextFiles: [{ path: '/r/AGENTS.md', content: 'Rules.' }],
+    // Pi loads Enabled and Manual skills; Disabled skills are not loaded.
+    skills: skills
+      .filter((entry) => entry.mode !== DisableMode.DISABLED)
+      .map((entry) => ({
+        name: entry.name,
+        description: entry.description,
+        filePath: entry.filePath,
+        baseDir: path.dirname(entry.filePath),
+        sourceInfo: createSyntheticSourceInfo(entry.filePath, {
+          source: 'test',
+        }),
+        disableModelInvocation: entry.mode !== DisableMode.ENABLED,
+      })),
+  });
+
+  /** What the report shows when opened on Pi's prompt for these skills and tools. */
+  function freshReport(
+    skills: SkillInfo[],
+    selectedTools: string[],
+    hiddenTools: string[] = [],
+    appended = '',
+  ): { parsed: ParsedPrompt; reconciled: SkillInfo[] } {
+    const input = options(skills, selectedTools, hiddenTools);
+    const parsed = parseSystemPrompt(buildSystemPrompt(input) + appended, input);
+    const reconciled = reconcileSkillsWithPrompt(
+      skills.map((entry) => ({ ...entry })),
+      parsed.skills,
+      parsed.skillsCatalogPresent ?? true,
+    );
+    return {
+      parsed: ensureSkillsSectionForManagement(parsed, reconciled, {
+        selectedTools,
+        hiddenTools,
+      }),
+      reconciled,
+    };
+  }
+
+  function rowKinds(parsed: ParsedPrompt): [string, number, number][] {
+    return parsed.sections.map((section) => [
+      section.label.replace(/ \[.*$/, ''),
+      section.chars,
+      section.tokens,
+    ]);
+  }
+
+  function expectNoNegativeCounts(parsed: ParsedPrompt): void {
+    expect(parsed.totalTokens).toBeGreaterThanOrEqual(0);
+    expect(parsed.totalChars).toBeGreaterThanOrEqual(0);
+    for (const section of parsed.sections) {
+      expect(section.tokens, section.label).toBeGreaterThanOrEqual(0);
+      expect(section.chars, section.label).toBeGreaterThanOrEqual(0);
+    }
+    expectRowsSumToTotal(parsed);
+  }
+
+  const fixtures: Fixture[] = [
+    { name: 's0', description: 'Lorem ipsum '.repeat(100).trim() },
+    { name: 's1', description: 'short' },
+  ];
+  const infos = (mode: DisableMode): SkillInfo[] =>
+    fixtures.map((entry) => skill({ ...entry, filePath: `/s/${entry.name}/SKILL.md`, mode }));
+
+  // F13: a catalog another extension injected is measured, not Pi's native
+  // catalog; a native delta must not be subtracted from it.
+  it('keeps an injected catalog as measured and says its change is not predicted', () => {
+    const skills = infos(DisableMode.ENABLED);
+    const input = { ...options(skills, ['read']), skills: [] };
+    const injected = '\n\n<agent_skills>\n- /s/s0/SKILL.md\n- /s/s1/SKILL.md\n</agent_skills>';
+    const parsed = parseSystemPrompt(
+      buildSystemPrompt(input) + injected,
+      options(skills, ['read']),
+    );
+    const reconciled = reconcileSkillsWithPrompt(
+      skills,
+      parsed.skills,
+      parsed.skillsCatalogPresent,
+    );
+    const session = new SkillManagementSession(reconciled, {
+      selectedTools: ['read'],
+    });
+
+    session.cycle('s0');
+    const adjusted = applySkillManagementToParsed(parsed, session);
+
+    expect(skillsRow(adjusted)).toMatchObject({
+      chars: skillsRow(parsed)?.chars,
+      tokens: skillsRow(parsed)?.tokens,
+    });
+    expect(skillsRow(adjusted)?.label).toContain('not predicted');
+    expect(adjusted.totalTokens).toBe(parsed.totalTokens);
+    expectNoNegativeCounts(adjusted);
+  });
+
+  // F13: with a native catalog and an injected one, only the native part moves.
+  it('predicts the native catalog exactly and keeps the injected catalog', () => {
+    const skills = infos(DisableMode.ENABLED);
+    const injected = '\n\n<agent_skills>\n- s1: short (file: /s/s1/SKILL.md)\n</agent_skills>';
+    const { parsed, reconciled } = freshReport(skills, ['read'], [], injected);
+    const session = new SkillManagementSession(reconciled, {
+      selectedTools: ['read'],
+    });
+
+    session.cycle('s0');
+    const adjusted = applySkillManagementToParsed(parsed, session);
+    const fresh = freshReport(
+      skills.map((entry) => (entry.name === 's0' ? { ...entry, mode: DisableMode.MANUAL } : entry)),
+      ['read'],
+      [],
+      injected,
+    ).parsed;
+
+    expect(adjusted.totalTokens).toBe(fresh.totalTokens);
+    expect(adjusted.totalChars).toBe(fresh.totalChars);
+    expect(skillsRow(adjusted)?.tokens).toBe(skillsRow(fresh)?.tokens);
+    expect(skillsRow(adjusted)?.label).toContain('injected list not predicted');
+    expectNoNegativeCounts(adjusted);
+  });
+
+  // Live check of this fix: Pi's catalog lists skills in its own order and
+  // includes skills discovery here does not list (Pi's built-in pi-docs); the
+  // prediction re-renders Pi's list, so it still equals a fresh measurement.
+  it("predicts from Pi's own skill list when discovery order and contents differ", () => {
+    const piDocs = skill({ name: 'pi-docs', filePath: '/pi/skills/pi-docs/SKILL.md' });
+    const [s0, s1] = infos(DisableMode.ENABLED);
+    if (!s0 || !s1) {
+      throw new Error('fixtures missing');
+    }
+    const loaded = [s1, piDocs, s0];
+    const input = options(loaded, ['read']);
+    const parsed = parseSystemPrompt(buildSystemPrompt(input), input);
+    const reconciled = reconcileSkillsWithPrompt([s0, s1], parsed.skills, true);
+    const session = new SkillManagementSession(
+      reconciled,
+      { selectedTools: ['read'] },
+      input.skills,
+    );
+
+    session.cycle('s1');
+    const adjusted = applySkillManagementToParsed(parsed, session);
+    const freshInput = options([{ ...s1, mode: DisableMode.MANUAL }, piDocs, s0], ['read']);
+    const fresh = parseSystemPrompt(buildSystemPrompt(freshInput), freshInput);
+
+    expect(skillsRow(adjusted)?.label).not.toContain('not predicted');
+    expect(rowKinds(adjusted)).toStrictEqual(rowKinds(fresh));
+    expect(adjusted.totalTokens).toBe(fresh.totalTokens);
+  });
+
+  // F14: whether the skills row shows follows the reader selection, also when
+  // the catalog text stays empty (every skill Manual).
+  it.each([
+    ['the last reader goes', ['read'], ['edit'], false],
+    ['a reader comes back', ['edit'], ['read'], true],
+  ])(
+    'shows the skills row by the reader selection when every skill is Manual and %s',
+    (_kind, initialTools, nextTools, shown) => {
+      const { parsed, reconciled } = freshReport(infos(DisableMode.MANUAL), initialTools);
+      const session = new SkillManagementSession(reconciled, {
+        selectedTools: initialTools,
+      });
+
+      session.setSelectedTools(nextTools);
+      const adjusted = applySkillManagementToParsed(parsed, session);
+
+      expect(skillsRow(adjusted) !== undefined).toBe(shown);
+      expect(
+        skillsRow(freshReport(infos(DisableMode.MANUAL), nextTools).parsed) !== undefined,
+      ).toBe(shown);
+      expectNoNegativeCounts(adjusted);
+    },
+  );
+
+  // F14 and F13, as a state machine: after any sequence of skill cycles, tool
+  // selections, saves and discards, the prediction equals a fresh measurement
+  // of Pi's prompt for the effective state, row by row, and no count is
+  // negative. The model tracks modes and tools itself; the session is the
+  // system under test.
+  describe('state machine', () => {
+    interface Model {
+      committed: Map<string, DisableMode>;
+      pending: Map<string, DisableMode>;
+      tools: string[];
+      hidden: string[];
+    }
+    interface Real {
+      session: SkillManagementSession;
+      base: ParsedPrompt;
+      catalogSkills: SkillInfo[];
+      /** Names Pi loaded at the start; a skill Pi loads later is listed after them. */
+      loaded: string[];
+    }
+
+    const next = (mode: DisableMode): DisableMode =>
+      mode === DisableMode.ENABLED
+        ? DisableMode.MANUAL
+        : mode === DisableMode.MANUAL
+          ? DisableMode.DISABLED
+          : DisableMode.ENABLED;
+    const modeOf = (model: Model, name: string): DisableMode =>
+      model.pending.get(name) ?? model.committed.get(name) ?? DisableMode.ENABLED;
+
+    function check(model: Model, real: Real): void {
+      const predicted = applySkillManagementToParsed(real.base, real.session);
+      const rank = (name: string): number =>
+        real.loaded.includes(name) ? real.loaded.indexOf(name) : real.loaded.length;
+      const effective = real.catalogSkills
+        .map((entry) => ({ ...entry, mode: modeOf(model, entry.name) }))
+        .toSorted((a, b) => rank(a.name) - rank(b.name));
+      const fresh = freshReport(effective, model.tools, model.hidden).parsed;
+
+      expect(rowKinds(predicted)).toStrictEqual(rowKinds(fresh));
+      expect(predicted.totalTokens).toBe(fresh.totalTokens);
+      expect(predicted.totalChars).toBe(fresh.totalChars);
+      expectNoNegativeCounts(predicted);
+    }
+
+    class Cycle implements fc.Command<Model, Real> {
+      constructor(readonly name: string) {}
+      check(): boolean {
+        return true;
+      }
+      run(model: Model, real: Real): void {
+        const mode = next(modeOf(model, this.name));
+        if (mode === model.committed.get(this.name)) {
+          model.pending.delete(this.name);
+        } else {
+          model.pending.set(this.name, mode);
+        }
+        real.session.cycle(this.name);
+        check(model, real);
+      }
+      toString(): string {
+        return `cycle(${this.name})`;
+      }
+    }
+
+    class SelectTools implements fc.Command<Model, Real> {
+      constructor(readonly tools: string[]) {}
+      check(): boolean {
+        return true;
+      }
+      run(model: Model, real: Real): void {
+        model.tools = this.tools;
+        real.session.setSelectedTools(this.tools);
+        check(model, real);
+      }
+      toString(): string {
+        return `tools(${this.tools.join(',')})`;
+      }
+    }
+
+    class Save implements fc.Command<Model, Real> {
+      check(model: Readonly<Model>): boolean {
+        return model.pending.size > 0;
+      }
+      run(model: Model, real: Real): void {
+        // The overlay rebases on the prediction it showed when the save succeeds.
+        real.base = applySkillManagementToParsed(real.base, real.session);
+        real.session.commitPending();
+        for (const [name, mode] of model.pending) {
+          model.committed.set(name, mode);
+        }
+        model.pending.clear();
+        check(model, real);
+      }
+      toString(): string {
+        return 'save';
+      }
+    }
+
+    class Discard implements fc.Command<Model, Real> {
+      check(model: Readonly<Model>): boolean {
+        return model.pending.size > 0;
+      }
+      run(model: Model, real: Real): void {
+        real.session.discardPending();
+        model.pending.clear();
+        check(model, real);
+      }
+      toString(): string {
+        return 'discard';
+      }
+    }
+
+    const names = ['alpha', 'beta', 'gamma'];
+    const toolsArb = fc.subarray(['read', 'bash', 'edit', 'write']);
+
+    it('predicts what a fresh measurement shows after every step', () => {
+      fc.assert(
+        fc.property(
+          fc.array(
+            fc.record({
+              mode: fc.constantFrom(DisableMode.ENABLED, DisableMode.MANUAL, DisableMode.DISABLED),
+              // Pi's skill loader hands over trimmed descriptions.
+              description: fc.constantFrom(
+                'Short.',
+                'Use it for <tags> & more.',
+                'Lorem ipsum '.repeat(20).trim(),
+              ),
+            }),
+            { minLength: 1, maxLength: 3 },
+          ),
+          toolsArb,
+          fc.subarray(['read', 'bash']),
+          fc.commands(
+            [
+              fc.constantFrom(...names).map((name) => new Cycle(name)),
+              toolsArb.map((tools) => new SelectTools(tools)),
+              fc.constant(new Save()),
+              fc.constant(new Discard()),
+            ],
+            { maxCommands: 12 },
+          ),
+          (initial, tools, hidden, commands) => {
+            const catalogSkills = initial.map((entry, index) =>
+              skill({
+                name: names[index] ?? 'alpha',
+                description: entry.description,
+                filePath: `/skills/${names[index] ?? 'alpha'}/SKILL.md`,
+                mode: entry.mode,
+              }),
+            );
+            const { parsed, reconciled } = freshReport(catalogSkills, tools, hidden);
+            const model: Model = {
+              committed: new Map(reconciled.map((entry) => [entry.name, entry.mode])),
+              pending: new Map(),
+              tools,
+              hidden,
+            };
+            const loaded = options(catalogSkills, tools, hidden).skills ?? [];
+            const real: Real = {
+              session: new SkillManagementSession(
+                reconciled,
+                { selectedTools: tools, hiddenTools: hidden },
+                loaded,
+              ),
+              base: parsed,
+              catalogSkills,
+              loaded: loaded.map((entry) => entry.name),
+            };
+            const known = new Set(catalogSkills.map((entry) => entry.name));
+            fc.modelRun(
+              () => ({ model, real }),
+              [...commands].filter(
+                (command) => !(command instanceof Cycle) || known.has(command.name),
+              ),
+            );
+          },
+        ),
+        { numRuns: 200 },
+      );
+    });
   });
 });

@@ -66,8 +66,21 @@ export interface ParsedPrompt {
   skills: SkillEntry[];
   /** Whether Pi's prompt string contains a measurable skill-catalog span. */
   skillsCatalogPresent?: boolean;
-  /** Whether runtime prompt rewrites appended untagged text after Pi's footer or `<cwd>` section. */
-  runtimePromptRewrites?: boolean;
+  /**
+   * Where Pi's native `<skills>` section sits in the measured prompt, right
+   * before its `<cwd>` section (an empty span when the prompt has no catalog
+   * there), with the section's measured tokens. Skill toggle predictions
+   * re-render only this span. Absent when the parser could not locate it.
+   */
+  skillsSlot?: SkillsSlot;
+}
+
+/** The measured prompt and the span of Pi's native skill catalog in it. */
+export interface SkillsSlot {
+  readonly prompt: string;
+  readonly start: number;
+  readonly end: number;
+  readonly tokens: number;
 }
 
 /** Structured prompt inputs exposed by current Pi command contexts. */

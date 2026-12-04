@@ -521,7 +521,6 @@ describe('parseSystemPrompt()', () => {
     expect(
       result.sections.some((s) => s.label.startsWith('Extension prompt additions')),
     ).toBeFalsy();
-    expect(result.runtimePromptRewrites).toBeTruthy();
     expect(sectionTokenSum(result)).toBe(result.totalTokens);
   });
 
@@ -573,7 +572,6 @@ describe('parseSystemPrompt()', () => {
     expect(
       result.sections.some((s) => s.label.startsWith('Extension prompt additions')),
     ).toBeFalsy();
-    expect(result.runtimePromptRewrites).toBeFalsy();
     expect(sectionTokenSum(result)).toBe(result.totalTokens);
   });
 
@@ -627,7 +625,6 @@ describe('parseSystemPrompt()', () => {
     expect(metadataSection?.content).toBe(currentCwdMetadata);
     expect(result.skills.map((skill) => skill.name)).toEqual(['alpha', 'beta']);
     expect(result.skillsCatalogPresent).toBeTruthy();
-    expect(result.runtimePromptRewrites).toBeTruthy();
     expect(sectionTokenSum(result)).toBe(result.totalTokens);
   });
 
@@ -659,7 +656,6 @@ describe('parseSystemPrompt()', () => {
     );
     expect(result.skills).toEqual([]);
     expect(result.skillsCatalogPresent).toBeFalsy();
-    expect(result.runtimePromptRewrites).toBeTruthy();
     expect(sectionTokenSum(result)).toBe(result.totalTokens);
   });
 

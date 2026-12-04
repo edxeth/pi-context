@@ -5,10 +5,12 @@ import { formatSkillPromptEntry } from './skills.js';
 import type {
   ParsedPrompt,
   PromptSection,
+  PromptSkill,
   PromptToolSelection,
   SkillEntry,
   SkillInfo,
   SkillManagementRow,
+  SkillsSlot,
 } from './types.js';
 import { fuzzyFilter } from './utils.js';
 
@@ -79,60 +81,133 @@ export function reconcileSkillsWithPrompt(
  * when Pi renders no catalog (no skill is model-visible, or neither `read`
  * nor `bash` is selected).
  */
-function renderSkillsRowText(skills: readonly SkillInfo[], tools: PromptToolSelection): string {
-  const section = renderSkillsSection(
-    skills
-      .filter((skill) => skill.mode === DisableMode.ENABLED)
-      .map((skill) => ({ ...skill, disableModelInvocation: false })),
-    tools,
-  );
+function renderSkillsRowText(
+  skills: readonly SkillInfo[],
+  tools: PromptToolSelection,
+  catalogSkills: readonly PromptSkill[] | undefined,
+): string {
+  const enabled = skills
+    .filter((skill) => skill.mode === DisableMode.ENABLED)
+    .map((skill) => ({ ...skill, disableModelInvocation: false }));
+  // Pi renders its own skill list, in its order and with skills discovery here
+  // may not list (such as Pi's built-in ones); the session's modes apply by name.
+  // A skill Pi has not loaded (Disabled until /reload) is assumed to come last.
+  const prompt = catalogSkills
+    ? [
+        ...catalogSkills.map((skill) => {
+          const mode = skills.find((entry) => entry.name === skill.name)?.mode;
+          return mode === undefined
+            ? skill
+            : { ...skill, disableModelInvocation: mode !== DisableMode.ENABLED };
+        }),
+        ...enabled.filter((skill) => !catalogSkills.some((entry) => entry.name === skill.name)),
+      ]
+    : enabled;
+  const section = renderSkillsSection(prompt, tools);
   return section ? `\n\n${section}` : '';
 }
 
+function skillsRowLabel(total: number, visible: number, note = ''): string {
+  return `${SKILLS_BUDGET_SECTION_LABEL} [${String(total)} total, ${String(visible)} model-visible${note}]`;
+}
+
+/** Label note when injected catalog text stays as measured while Pi's own catalog changes. */
+const INJECTED_NOT_PREDICTED = ', injected list not predicted';
+/** Label note when the measured catalog is not Pi's rendering, so no change can be predicted. */
+const CHANGE_NOT_PREDICTED = ', change not predicted';
+
+/** The catalog change applied to the measured skills row and the totals. */
+interface CatalogPrediction {
+  /** Characters and tokens of Pi's native catalog after the change. */
+  nativeChars: number;
+  nativeTokens: number;
+  /** Change of the prompt's token total. */
+  totalTokenDelta: number;
+  /** Tokens the row after the native catalog gains or loses at the BPE boundary. */
+  nextRowTokenDelta: number;
+  /** The native catalog's place in the predicted prompt. */
+  slot?: SkillsSlot;
+}
+
 /**
- * Predict the skills Budget Section after pending changes. The measured row
- * moves by the difference between Pi's rendering before and after, so a
- * change undone returns the measured numbers exactly; a catalog Pi would
- * drop costs nothing.
+ * Predict Pi's native catalog after a change from `before` to `after`, only
+ * when the measured prompt verifiably holds `before` as that catalog:
+ *   - with the parser's slot, the predicted prompt is the measured one with
+ *     the slot re-rendered, tokenized whole, so the prediction equals a fresh
+ *     measurement; the BPE boundary difference goes to the row that follows
+ *     the slot (Metadata), as a fresh measurement puts it there;
+ *   - without a slot, a skills row whose text is exactly `before` (or no row
+ *     and no catalog) moves by the difference of the two renderings.
+ * Undefined when the measured catalog is not Pi's rendering of `before`.
  */
-function predictSkillsSection(
+function predictNativeCatalog(
+  parsed: ParsedPrompt,
   measured: PromptSection | undefined,
   before: string,
   after: string,
-  skills: readonly SkillInfo[],
-): PromptSection {
-  const visibleSkills = skills.filter((skill) => skill.mode === DisableMode.ENABLED);
-  const label = `${SKILLS_BUDGET_SECTION_LABEL} [${String(skills.length)} total, ${String(after ? visibleSkills.length : 0)} model-visible]`;
-  if (!after) {
-    return { label, chars: 0, tokens: 0, content: '', children: [] };
+): CatalogPrediction | undefined {
+  const slot = parsed.skillsSlot;
+  if (slot) {
+    if (slot.prompt.slice(slot.start, slot.end) !== before) {
+      return undefined;
+    }
+    const predictedPrompt = slot.prompt.slice(0, slot.start) + after + slot.prompt.slice(slot.end);
+    const prefixTokens = estimateTokens(slot.prompt.slice(0, slot.start));
+    const nativeTokens = after
+      ? estimateTokens(predictedPrompt.slice(0, slot.start + after.length)) - prefixTokens
+      : 0;
+    const totalTokenDelta = estimateTokens(predictedPrompt) - estimateTokens(slot.prompt);
+    return {
+      nativeChars: after.length,
+      nativeTokens,
+      totalTokenDelta,
+      nextRowTokenDelta: totalTokenDelta - (nativeTokens - slot.tokens),
+      slot: {
+        prompt: predictedPrompt,
+        start: slot.start,
+        end: slot.start + after.length,
+        tokens: nativeTokens,
+      },
+    };
   }
-  // Without a measured catalog (a zero-token management row) there is nothing to move.
-  const base = measured && measured.tokens > 0 ? measured : { chars: 0, tokens: 0 };
-  const baseText = base === measured ? before : '';
+  const measuredText = measured?.content ?? '';
+  if (measuredText !== before || (measured && measured.chars !== before.length)) {
+    return undefined;
+  }
+  const measuredTokens = measured?.tokens ?? 0;
+  const nativeTokens = after ? measuredTokens + estimateTokens(after) - estimateTokens(before) : 0;
   return {
-    label,
-    chars: base.chars + after.length - baseText.length,
-    tokens: base.tokens + estimateTokens(after) - estimateTokens(baseText),
-    content: after,
-    children: visibleSkills.map((skill) => {
-      const childContent = formatSkillPromptEntry(skill);
-      return {
-        label: skill.name,
-        chars: childContent.length,
-        tokens: estimateTokens(childContent),
-        content: childContent,
-        editPath: skill.filePath,
-      };
-    }),
+    nativeChars: after.length,
+    nativeTokens,
+    totalTokenDelta: nativeTokens - measuredTokens,
+    nextRowTokenDelta: 0,
   };
+}
+
+/** Model-visible skills in Pi's rendered catalog text. */
+function countCatalogEntries(catalog: string): number {
+  return catalog.match(/^\s*<skill>$/gm)?.length ?? 0;
+}
+
+function predictedChildren(skills: readonly SkillInfo[]): NonNullable<PromptSection['children']> {
+  return skills.map((skill) => {
+    const childContent = formatSkillPromptEntry(skill);
+    return {
+      label: skill.name,
+      chars: childContent.length,
+      tokens: estimateTokens(childContent),
+      content: childContent,
+      editPath: skill.filePath,
+    };
+  });
 }
 
 /**
  * Add a zero-token skill Budget Section when skills exist and Pi renders a
  * catalog but the measured prompt lists none (for example every skill is
  * Manual), so they can still be switched back. Totals stay as measured. When
- * Pi renders no catalog (neither `read` nor `bash` is selected) there is no
- * skills row.
+ * Pi renders no catalog (neither `read` nor `bash` is in the effective tool
+ * selection) there is no skills row.
  */
 export function ensureSkillsSectionForManagement(
   parsed: ParsedPrompt,
@@ -148,12 +223,15 @@ export function ensureSkillsSectionForManagement(
   }
 
   const section: PromptSection = {
-    label: `${SKILLS_BUDGET_SECTION_LABEL} [${String(discoveredSkills.length)} total, 0 model-visible]`,
+    label: skillsRowLabel(discoveredSkills.length, 0),
     chars: 0,
     tokens: 0,
     children: [],
   };
-  return { ...parsed, sections: insertBeforeMetadata(parsed.sections, section) };
+  return {
+    ...parsed,
+    sections: insertBeforeMetadata(parsed.sections, section),
+  };
 }
 
 function insertBeforeMetadata(sections: PromptSection[], section: PromptSection): PromptSection[] {
@@ -162,40 +240,124 @@ function insertBeforeMetadata(sections: PromptSection[], section: PromptSection)
 }
 
 /**
+ * Show or drop the skills row by the effective reader selection: a row with
+ * measured text always shows; an empty row (the management row) shows exactly
+ * when skills exist and Pi would render a catalog for the selected tools.
+ */
+function placeSkillsRow(
+  sections: PromptSection[],
+  skillsIndex: number,
+  row: PromptSection,
+  eligible: boolean,
+): PromptSection[] {
+  const shown = row.chars > 0 || row.tokens !== 0 || eligible;
+  if (skillsIndex === -1) {
+    return shown ? insertBeforeMetadata(sections, row) : sections;
+  }
+  return shown ? sections.toSpliced(skillsIndex, 1, row) : sections.toSpliced(skillsIndex, 1);
+}
+
+/**
  * Project pending Skill Management Session changes into parsed budget data:
- * skill visibility edits and tool selections that change Pi's catalog. The
- * total moves with the skills row, so rows keep summing to it.
+ * skill visibility edits and tool selections that change Pi's catalog, and
+ * whether the skills row shows for the selected tools. Only Pi's own native
+ * catalog is predicted, and only when the measured prompt verifiably holds
+ * it; catalog text another extension injected stays as measured, and the
+ * label says that its change is not predicted. Rows keep summing to the total.
  */
 export function applySkillManagementToParsed(
   originalParsed: ParsedPrompt,
   session: SkillManagementSession,
 ): ParsedPrompt {
   const sections = originalParsed.sections.map((section) => ({ ...section }));
-  const before = session.committedCatalog();
-  const after = session.pendingCatalog();
-  if (before === after) {
-    return { ...originalParsed, sections };
-  }
-
   const skillsIndex = sections.findIndex((section) => isSkillsBudgetSectionLabel(section.label));
   const measured = skillsIndex === -1 ? undefined : sections[skillsIndex];
-  const predicted = predictSkillsSection(measured, before, after, session.effectiveSkills());
-  const rendered = session.rendersCatalog();
-  let nextSections: PromptSection[];
-  if (skillsIndex === -1) {
-    nextSections = rendered ? insertBeforeMetadata(sections, predicted) : sections;
-  } else {
-    nextSections = rendered
-      ? sections.toSpliced(skillsIndex, 1, predicted)
-      : sections.toSpliced(skillsIndex, 1);
+  const eligible = session.showsSkillsRow();
+  const before = session.committedCatalog();
+  const after = session.pendingCatalog();
+  // The measured label counts Pi's loaded skills, which may include skills
+  // discovery here does not list; keep that count when there is one.
+  const measuredTotal = /\[(\d+) total/.exec(measured?.label ?? '')?.[1];
+  const total = measuredTotal === undefined ? session.skills.length : Number(measuredTotal);
+
+  if (before === after) {
+    const row = measured ?? {
+      label: skillsRowLabel(total, 0),
+      chars: 0,
+      tokens: 0,
+      children: [],
+    };
+    return {
+      ...originalParsed,
+      sections: placeSkillsRow(sections, skillsIndex, row, eligible),
+    };
   }
-  const shown = rendered ? predicted : undefined;
+
+  const prediction = predictNativeCatalog(originalParsed, measured, before, after);
+  if (!prediction) {
+    // The measured catalog is not Pi's rendering: keep it as measured and say so.
+    const kept = measured ?? {
+      label: skillsRowLabel(total, 0),
+      chars: 0,
+      tokens: 0,
+      children: [],
+    };
+    const label = kept.label.endsWith(`${CHANGE_NOT_PREDICTED}]`)
+      ? kept.label
+      : kept.label.replace(/\]$/, `${CHANGE_NOT_PREDICTED}]`);
+    return {
+      ...originalParsed,
+      sections: placeSkillsRow(sections, skillsIndex, { ...kept, label }, eligible),
+    };
+  }
+
+  const nativeBefore = originalParsed.skillsSlot ?? {
+    tokens: measured?.tokens ?? 0,
+    end: before.length,
+    start: 0,
+  };
+  const injectedChars = (measured?.chars ?? 0) - (nativeBefore.end - nativeBefore.start);
+  const injectedTokens = (measured?.tokens ?? 0) - nativeBefore.tokens;
+  const hasInjected = injectedChars > 0;
+  const visible = session.effectiveSkills().filter((skill) => skill.mode === DisableMode.ENABLED);
+  const measuredContent = measured?.content ?? '';
+  const row: PromptSection = {
+    label: skillsRowLabel(
+      total,
+      countCatalogEntries(after),
+      hasInjected ? INJECTED_NOT_PREDICTED : '',
+    ),
+    chars: prediction.nativeChars + injectedChars,
+    tokens: prediction.nativeTokens + injectedTokens,
+    content:
+      hasInjected && measuredContent.startsWith(before)
+        ? after + measuredContent.slice(before.length)
+        : after,
+    children: hasInjected ? measured?.children : predictedChildren(after ? visible : []),
+  };
+
+  let nextSections = placeSkillsRow(sections, skillsIndex, row, eligible);
+  if (prediction.nextRowTokenDelta !== 0) {
+    const metadataIndex = nextSections.findIndex((section) => section.label.startsWith('Metadata'));
+    const metadata = nextSections[metadataIndex];
+    if (!metadata) {
+      throw new Error(
+        `Cannot place a skill-catalog boundary change of ${String(prediction.nextRowTokenDelta)} tokens: the parsed prompt has no Metadata row after the catalog`,
+      );
+    }
+    nextSections = nextSections.toSpliced(metadataIndex, 1, {
+      ...metadata,
+      tokens: metadata.tokens + prediction.nextRowTokenDelta,
+    });
+  }
 
   return {
     sections: nextSections,
-    totalChars: originalParsed.totalChars - (measured?.chars ?? 0) + (shown?.chars ?? 0),
-    totalTokens: originalParsed.totalTokens - (measured?.tokens ?? 0) + (shown?.tokens ?? 0),
+    totalChars:
+      originalParsed.totalChars + prediction.nativeChars - (nativeBefore.end - nativeBefore.start),
+    totalTokens: originalParsed.totalTokens + prediction.totalTokenDelta,
     skills: originalParsed.skills,
+    ...(prediction.slot ? { skillsSlot: prediction.slot } : {}),
   };
 }
 
@@ -210,7 +372,15 @@ export class SkillManagementSession {
   private committedTools: PromptToolSelection;
   private currentTools: PromptToolSelection;
 
-  constructor(skills: SkillInfo[], promptTools?: PromptToolSelection) {
+  /** Pi's own skill list for the measured prompt, in Pi's order; undefined when not reported. */
+  private readonly catalogSkills?: readonly PromptSkill[];
+
+  constructor(
+    skills: SkillInfo[],
+    promptTools?: PromptToolSelection,
+    catalogSkills?: readonly PromptSkill[],
+  ) {
+    this.catalogSkills = catalogSkills;
     this.skillsList = skills;
     this.skillsByName = new Map(skills.map((skill) => [skill.name, skill]));
     this.promptTools = promptTools;
@@ -230,14 +400,23 @@ export class SkillManagementSession {
     return skillFileReadTool(this.currentTools) !== undefined;
   }
 
+  /**
+   * Whether the skills row shows when it measures nothing: skills exist and
+   * the current tool selection has a reader (`read` or `bash`), whatever the
+   * catalog text is (empty when every skill is Manual).
+   */
+  showsSkillsRow(): boolean {
+    return this.skillsList.length > 0 && this.rendersCatalog();
+  }
+
   /** Pi's skills row text for the saved visibility states. */
   committedCatalog(): string {
-    return renderSkillsRowText(this.skillsList, this.committedTools);
+    return renderSkillsRowText(this.skillsList, this.committedTools, this.catalogSkills);
   }
 
   /** Pi's skills row text with pending changes and the current tool selection. */
   pendingCatalog(): string {
-    return renderSkillsRowText(this.effectiveSkills(), this.currentTools);
+    return renderSkillsRowText(this.effectiveSkills(), this.currentTools, this.catalogSkills);
   }
 
   get skills(): SkillInfo[] {
