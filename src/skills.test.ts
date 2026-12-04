@@ -763,6 +763,33 @@ describe('loadAllSkills()', () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  // Pi loads package skills only from manifest `pi.skills` or a conventional
+  // `skills/` directory, never from other folders such as test fixtures.
+  it.each([
+    ['a manifest that lists only extensions', { pi: { extensions: ['./src/index.ts'] } }],
+    ['no pi manifest and no skills directory', { name: 'plain-pkg' }],
+  ])('should not list SKILL.md files outside package skill paths with %s', (_label, manifest) => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'skill-package-fixtures-'));
+
+    try {
+      const packageDir = path.join(tmpDir, 'pkg');
+      const fixtureDir = path.join(packageDir, 'tests', 'fixtures', 'skill');
+      fs.mkdirSync(fixtureDir, { recursive: true });
+      fs.writeFileSync(path.join(packageDir, 'package.json'), JSON.stringify(manifest));
+      fs.writeFileSync(
+        path.join(fixtureDir, 'SKILL.md'),
+        '---\nname: fixture-skill\ndescription: Test fixture\n---\n',
+      );
+
+      const settings: Settings = { packages: [packageDir] };
+
+      const { byName } = loadAllSkills(settings, { ...TEST_ROOTS, overrideDirs: [] });
+      expect(byName.has('fixture-skill')).toBe(false);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
 
 // -- estimateSkillPromptTokens ------------------------------------------------

@@ -767,39 +767,34 @@ function resolvePackageRoot(source: string, settingsBaseDir: string): string | n
   return resolvePathFromBase(trimmed, settingsBaseDir);
 }
 
+const PI_MANIFEST_RESOURCE_FIELDS = ['extensions', 'skills', 'prompts', 'themes'] as const;
+
+/**
+ * Mirrors Pi's DefaultPackageManager: a `pi` manifest that lists any resource
+ * decides the package's skills alone; otherwise only `<root>/skills` counts.
+ * Pi never scans the package root, so fixtures elsewhere stay out.
+ */
 function resolvePackageSkillPaths(packageRoot: string): string[] {
   const packageJsonPath = path.join(packageRoot, 'package.json');
-  const resolvedPaths: string[] = [];
 
   if (fs.existsSync(packageJsonPath)) {
     try {
       const parsed: unknown = JSON.parse(fs.readFileSync(packageJsonPath, 'utf8'));
-      const manifestSkills = isRecord(parsed) && isRecord(parsed.pi) ? parsed.pi.skills : undefined;
+      const manifest = isRecord(parsed) && isRecord(parsed.pi) ? parsed.pi : undefined;
 
-      if (Array.isArray(manifestSkills)) {
-        const plainEntries = manifestSkills.filter(
-          (entry): entry is string => typeof entry === 'string' && !isPatternEntry(entry),
-        );
-
-        for (const entry of plainEntries) {
-          resolvedPaths.push(path.resolve(packageRoot, entry));
-        }
+      if (manifest && PI_MANIFEST_RESOURCE_FIELDS.some((field) => manifest[field] !== undefined)) {
+        const manifestSkills = Array.isArray(manifest.skills) ? manifest.skills : [];
+        return manifestSkills
+          .filter((entry): entry is string => typeof entry === 'string' && !isPatternEntry(entry))
+          .map((entry) => path.resolve(packageRoot, entry));
       }
     } catch {
       // Ignore invalid package.json
     }
   }
 
-  if (resolvedPaths.length > 0) {
-    return resolvedPaths;
-  }
-
   const conventionalSkillsDir = path.join(packageRoot, 'skills');
-  if (fs.existsSync(conventionalSkillsDir)) {
-    return [conventionalSkillsDir];
-  }
-
-  return [packageRoot];
+  return fs.existsSync(conventionalSkillsDir) ? [conventionalSkillsDir] : [];
 }
 
 function collectConfiguredSkillSources(
