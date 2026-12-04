@@ -28,6 +28,14 @@ describe('reportSnapshot', () => {
       content: [{ type: 'text', text: 'hello' }],
       timestamp: 1,
     });
+    // A before_agent_start message: Pi's own conversation, persisted before the request.
+    session.appendMessage({
+      role: 'custom',
+      customType: 'note',
+      content: 'extension message',
+      display: false,
+      timestamp: 2,
+    });
     const leafId = session.getLeafId();
     // A later entry on the branch does not change what the request was measured against.
     session.appendMessage({
@@ -54,9 +62,8 @@ describe('reportSnapshot', () => {
       ],
       leafId,
       forcedPrompt: undefined,
-      extensionSectionNames: [],
       hiddenTools: [],
-      promptOptions: undefined,
+      blockImages: false,
       model: { inPlaceSystemMessages: false },
       payload: {
         system: [{ type: 'text', text: 'You are pi.\n\n<cwd>\n/repo\n</cwd>' }],
@@ -67,7 +74,11 @@ describe('reportSnapshot', () => {
       },
     };
 
-    const { report, conversationTokens } = reportSnapshot(snapshot, session.getEntries());
+    const { report, conversationTokens } = reportSnapshot(
+      snapshot,
+      session.getEntries(),
+      undefined,
+    );
 
     expect(report.extensions.children?.map((child) => child.label)).toStrictEqual([
       'Removed <docs>',

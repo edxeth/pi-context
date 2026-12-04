@@ -14,7 +14,7 @@
  * re-encode them (thinking, signatures), so their text is no evidence of an edit.
  */
 
-import type { PayloadTexts } from './types.js';
+import type { PayloadTexts, PayloadTools } from './types.js';
 import { isRecord } from './utils.js';
 
 const SYSTEM_ROLES = new Set(['system', 'developer']);
@@ -89,4 +89,81 @@ export function readPayloadTexts(payload: unknown): PayloadTexts | undefined {
     system: system.filter((text) => text.length > 0),
     conversation: conversation.filter((text) => text.trim().length > 0),
   };
+}
+
+/** The name of one tool declaration in any built-in API's shape; undefined for framing. */
+function declaredName(item: unknown): string | undefined {
+  if (!isRecord(item)) {
+    return undefined;
+  }
+  if (typeof item.name === 'string') {
+    return item.name;
+  }
+  for (const key of ['function', 'toolSpec', 'definition', 'tool']) {
+    const name = declaredName(item[key]);
+    if (name !== undefined) {
+      return name;
+    }
+  }
+  return undefined;
+}
+
+/** Names a tool-carrying value declares: list items, Google's functionDeclarations, a block's tool. */
+function declaredNames(value: unknown): string[] {
+  if (isList(value)) {
+    return value.flatMap((item) => declaredNames(item));
+  }
+  if (!isRecord(value)) {
+    return [];
+  }
+  if (isList(value.functionDeclarations)) {
+    return declaredNames(value.functionDeclarations);
+  }
+  if (isList(value.tools)) {
+    return declaredNames(value.tools);
+  }
+  const name = declaredName(value);
+  return name === undefined ? [] : [name];
+}
+
+/** Message-list entries and content blocks that carry tool declarations or tool changes. */
+function conversationToolPieces(entry: unknown): unknown[] {
+  if (!isRecord(entry)) {
+    return [];
+  }
+  if (
+    isList(entry.tools) ||
+    entry.type === 'tool_search_call' ||
+    entry.type === 'tool_addition' ||
+    entry.type === 'tool_removal'
+  ) {
+    return [entry];
+  }
+  return isList(entry.content)
+    ? entry.content.flatMap((block) => conversationToolPieces(block))
+    : [];
+}
+
+/**
+ * The tool declarations a provider payload sends: the top-level tool field (`tools`,
+ * `config.tools` for Google, `toolConfig` for Bedrock) and, for APIs that change tools
+ * mid-conversation, each tool block in the message list (Anthropic `tool_addition` and
+ * `tool_removal`, OpenAI Chat Completions system `tools` messages, OpenAI Responses
+ * `additional_tools` and tool-search items). Undefined for a payload without a known
+ * message list, like `readPayloadTexts`.
+ */
+export function readPayloadTools(payload: unknown): PayloadTools | undefined {
+  if (!isRecord(payload)) {
+    return undefined;
+  }
+  const messages = messageList(payload);
+  if (!messages) {
+    return undefined;
+  }
+  const config = isRecord(payload.config) ? payload.config : {};
+  const pieces: unknown[] = [payload.tools, config.tools, payload.toolConfig].filter(
+    (value) => value !== undefined,
+  );
+  pieces.push(...messages.flatMap((entry) => conversationToolPieces(entry)));
+  return { names: new Set(pieces.flatMap((piece) => declaredNames(piece))), pieces };
 }

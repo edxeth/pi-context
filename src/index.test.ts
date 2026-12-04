@@ -49,7 +49,8 @@ interface ReportViewModule {
     parsed: ParsedPrompt,
     ctx: unknown,
     options?: {
-      onToolToggle?: (toolName: string, activeToolNames: string[]) => PromptSection | null;
+      onToolToggle?: (toolName: string, active: boolean) => PromptSection | null;
+      activeTools?: readonly string[];
       persistedDisabledTools?: readonly string[];
       onRunTrace?: () => Promise<BasePromptTraceResult>;
       discoveredSkills?: { name: string; mode: string }[];
@@ -341,14 +342,14 @@ describe('extension', () => {
       expect(onToolToggle).toBeTypeOf('function');
 
       // Disabling bash removes it from the active set and persists the denylist entry.
-      onToolToggle?.('bash', ['read']);
+      onToolToggle?.('bash', false);
       expect(setActiveTools).toHaveBeenCalledWith(['read']);
       expect(JSON.parse(readFileSync(stateFilePath, 'utf8'))).toMatchObject({
         tools: ['-bash'],
       });
 
       // Re-enabling bash removes the denylist entry.
-      onToolToggle?.('bash', ['read', 'bash']);
+      onToolToggle?.('bash', true);
       expect(setActiveTools).toHaveBeenCalledWith(['read', 'bash']);
       expect(JSON.parse(readFileSync(stateFilePath, 'utf8'))).toMatchObject({
         tools: [],
@@ -553,18 +554,19 @@ describe('extension', () => {
       ),
       getAllTools: vi.fn(() => registry),
       getActiveTools: vi.fn(() => ['read']),
+      getSettings: vi.fn(() => ({})),
     };
     const { default: extension } = await import('./index.js');
     await extension(fromPartial(pi));
     const session = SessionManager.inMemory('/repo');
+    // Pi's base options, and the state Pi renders from them for the run's loadout.
+    const { buildSystemPromptSections } =
+      await import('../node_modules/@earendil-works/pi-coding-agent/dist/core/system-prompt.js');
+    const baseOptions = { cwd: '/repo', skills: [] };
     const piState = {
       role: 'system' as const,
       content: '',
-      sections: {
-        preamble: 'You are pi.',
-        docs: '<docs>\nDocs.\n</docs>',
-        cwd: '<cwd>\n/repo\n</cwd>',
-      },
+      sections: buildSystemPromptSections({ ...baseOptions, selectedTools: ['read'] }),
       toolsAdded: [{ name: 'read', description: 'Declared text', parameters: {} }],
       timestamp: 0,
     };

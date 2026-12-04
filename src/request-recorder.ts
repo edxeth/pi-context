@@ -2,9 +2,9 @@
  * Keep a Request Snapshot of the last model request. Pi records no final request, so
  * pi-token-burden takes it from its own hooks as late as they run:
  *   - `before_agent_start`: a reference to the run's prompt options. Every
- *     `before_agent_start` handler edits this one object and Pi renders the run from it,
- *     so by the first request it holds the sections and forced prompt of every handler,
- *     also those that run after pi-token-burden's.
+ *     `before_agent_start` handler edits this one object, so by the first request it holds
+ *     the forced prompt of every handler, also those that run after pi-token-burden's.
+ *     Pi's own prompt is rendered from Pi's base options when the report opens.
  *   - `context_with_system`: the request transcript, after the `context` handlers and the
  *     `context_with_system` handlers that load before pi-token-burden. Pi projects a forced
  *     prompt and hides `prepareLoadout` declarations after this point; both are applied
@@ -13,8 +13,11 @@
  *     before pi-token-burden. Paired only with the transcript just taken, so compaction or
  *     other side requests never mix in.
  *   - `message_end` of the request's assistant message: the provider's reported input.
- * Handlers that load after pi-token-burden run later on each hook; their changes are not
- * in the snapshot, except through the shared run options. Only references and a few
+ * Handlers that load after pi-token-burden run later on each hook. Their transcript
+ * changes reach the payload; their payload changes reach the snapshot only when made in
+ * place, because the payload is read when the report opens. A payload a later handler
+ * returns instead is never seen, and Pi exposes neither the final payload nor which
+ * extensions register these handlers, so the report says so. Only references and a few
  * small copies are kept per request: the report computes when it opens.
  */
 
@@ -23,7 +26,6 @@ import type {
   ContextWithSystemEvent,
 } from '@earendil-works/pi-coding-agent';
 
-import { isSystemPromptOptions } from './system-prompt-options.js';
 import type { ReportedInput, RequestSnapshot, SnapshotModel } from './types.js';
 import { isRecord } from './utils.js';
 
@@ -34,6 +36,11 @@ const COLLAPSING_API_PATTERN = /google|bedrock/;
 interface RequestContext {
   readonly model: unknown;
   readonly sessionManager: { getLeafId(): string | null };
+}
+
+/** Pi's settings as `pi.getSettings()` returns them, read for `images.blockImages`. */
+function blocksImages(settings: unknown): boolean {
+  return isRecord(settings) && isRecord(settings.images) && settings.images.blockImages === true;
 }
 
 function snapshotModel(model: unknown): SnapshotModel {
@@ -80,16 +87,19 @@ export class RequestRecorder {
   }
 
   /** `context_with_system`: take the request transcript and the run's prompt state. */
-  recordRequest(messages: ContextWithSystemEvent['messages'], ctx: RequestContext): void {
+  recordRequest(
+    messages: ContextWithSystemEvent['messages'],
+    ctx: RequestContext,
+    settings: unknown,
+  ): void {
     const options = this.runOptions;
     this.snapshot = {
       takenAt: Date.now(),
       messages,
       leafId: ctx.sessionManager.getLeafId(),
       forcedPrompt: options?.forceSystemPrompt,
-      extensionSectionNames: Object.keys(options?.sections ?? {}),
       hiddenTools: [...(options?.hiddenTools ?? [])],
-      promptOptions: isSystemPromptOptions(options) ? options : undefined,
+      blockImages: blocksImages(settings),
       model: snapshotModel(ctx.model),
     };
     this.awaitingPayload = true;

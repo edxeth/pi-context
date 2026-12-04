@@ -1,0 +1,508 @@
+// Regression tests for the review of the Request Snapshot (F1-F7) and the idle Tools figure.
+// Each test drives the extension through its real hooks and its /token-burden command,
+// with Pi's real renderer (buildSystemPromptSections) for Pi's prompt and the run's
+// prompt, Pi's real SessionManager, and pi-ai's real Anthropic serializer for payloads.
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import type { SystemMessage, Tool } from '@earendil-works/pi-ai';
+import { getModel, stream } from '@earendil-works/pi-ai/compat';
+import { SessionManager } from '@earendil-works/pi-coding-agent';
+import type { BuildSystemPromptOptions } from '@earendil-works/pi-coding-agent';
+import { fromAny, fromPartial } from '@total-typescript/shoehorn';
+
+import {
+  buildSystemPrompt,
+  buildSystemPromptSections,
+  normalizeBuildSystemPromptOptions,
+} from '../node_modules/@earendil-works/pi-coding-agent/dist/core/system-prompt.js';
+import { estimateTokens } from './parser.js';
+import type { ParsedPrompt, PromptSection } from './types.js';
+
+interface ShowReportOptions {
+  notes?: readonly string[];
+  onToolToggle?: unknown;
+}
+type ShowReport = (
+  parsed: ParsedPrompt,
+  ctx: unknown,
+  options?: ShowReportOptions,
+) => Promise<void>;
+
+const SHOW_REPORT_MOCK = vi.fn<ShowReport>();
+vi.mock(import('./report-view.js'), async (importOriginal) => ({
+  ...(await importOriginal()),
+  showReport: SHOW_REPORT_MOCK,
+}));
+
+type Hook = (event: unknown, ctx: unknown) => unknown;
+type Command = (args: string[], ctx: unknown) => Promise<void>;
+type Message = SystemMessage | { role: 'user'; content: unknown; timestamp: number };
+
+const TOOLS: Tool[] = [
+  {
+    name: 'read',
+    description: 'Read the contents of a file. '.repeat(8),
+    parameters: { type: 'object', properties: { path: { type: 'string' } } },
+  },
+  {
+    name: 'bash',
+    description: 'Execute a bash command.',
+    parameters: { type: 'object', properties: { command: { type: 'string' } } },
+  },
+];
+
+const BASE_INPUT: BuildSystemPromptOptions = {
+  cwd: '/repo',
+  selectedTools: ['read', 'bash'],
+  toolSnippets: { read: 'Read file contents', bash: 'Execute bash commands' },
+  contextFiles: [{ path: '/repo/AGENTS.md', content: '# Rules\n\nBe brief.' }],
+  skills: [],
+};
+
+const MODEL = getModel('anthropic', 'claude-opus-5-5');
+
+/** The payload pi-ai's real serializer builds for these messages; nothing is sent. */
+async function capturePayload(messages: readonly Message[], inPlace = false): Promise<unknown> {
+  let payload: unknown;
+  const model = {
+    ...MODEL,
+    baseUrl: 'http://127.0.0.1:9',
+    ...(inPlace
+      ? { compat: { supportsMidConvoSystemMessages: true, supportsMidConvoToolChanges: true } }
+      : {}),
+  };
+  const events = stream(model, fromAny({ messages }), {
+    apiKey: 'test',
+    onPayload: (value: unknown) => {
+      payload = value;
+      throw new Error('captured');
+    },
+  });
+  for await (const event of events) {
+    if (event.type === 'error' || event.type === 'done') {
+      break;
+    }
+  }
+  return payload;
+}
+
+function user(content: unknown, timestamp = 1): Message {
+  return { role: 'user', content, timestamp };
+}
+
+function text(value: string): { type: 'text'; text: string } {
+  return { type: 'text', text: value };
+}
+
+interface Harness {
+  readonly session: SessionManager;
+  readonly live: string[];
+  readonly setActiveTools: ReturnType<typeof vi.fn>;
+  hook(name: string): (event: unknown) => Promise<unknown>;
+  open(): Promise<{ parsed: ParsedPrompt; options: ShowReportOptions }>;
+}
+
+const cleanups: (() => void)[] = [];
+afterEach(() => {
+  for (const cleanup of cleanups.splice(0)) {
+    cleanup();
+  }
+});
+
+async function mount(settings: Record<string, unknown> = {}): Promise<Harness> {
+  const agentDir = mkdtempSync(join(tmpdir(), 'pi-token-burden-measure-'));
+  const saved = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = agentDir;
+  cleanups.push(() => {
+    process.env.PI_CODING_AGENT_DIR = saved;
+    rmSync(agentDir, { recursive: true, force: true });
+  });
+
+  const hooks = new Map<string, Hook>();
+  let command: Command | undefined;
+  const live = ['read', 'bash'];
+  const setActiveTools = vi.fn((names: string[]) => {
+    live.splice(0, live.length, ...names);
+  });
+  const pi = {
+    on: vi.fn((event: string, hook: Hook) => hooks.set(event, hook)),
+    registerCommand: vi.fn((_name: string, options: { handler: Command }) => {
+      command = options.handler;
+    }),
+    getAllTools: vi.fn(() => TOOLS),
+    getActiveTools: vi.fn(() => [...live]),
+    setActiveTools,
+    getSettings: vi.fn(() => settings),
+  };
+  const { default: extension } = await import('./index.js');
+  await extension(fromPartial(pi));
+
+  const session = SessionManager.inMemory('/repo');
+  const base = normalizeBuildSystemPromptOptions(BASE_INPUT);
+  const ctx = {
+    getSystemPrompt: () => buildSystemPrompt(base),
+    getSystemPromptOptions: () => base,
+    getContextUsage: () => null,
+    hasUI: true,
+    isIdle: () => true,
+    cwd: '/nonexistent-pi-token-burden-project',
+    isProjectTrusted: () => true,
+    model: MODEL,
+    sessionManager: session,
+    ui: { notify: vi.fn() },
+  };
+  return {
+    session,
+    live,
+    setActiveTools,
+    hook: (name) => {
+      const found = hooks.get(name);
+      if (!found) {
+        throw new Error('no ' + name + ' hook');
+      }
+      return (event) => Promise.resolve(found(event, ctx));
+    },
+    open: async () => {
+      if (!command) {
+        throw new Error('no command');
+      }
+      SHOW_REPORT_MOCK.mockClear();
+      await command([], ctx);
+      const call = SHOW_REPORT_MOCK.mock.calls.at(-1);
+      if (!call) {
+        throw new Error('no report');
+      }
+      return { parsed: call[0], options: call[2] ?? {} };
+    },
+  };
+}
+
+interface RequestSpec {
+  /** Edits handlers make to the run's prompt options in before_agent_start. */
+  edit?: (options: BuildSystemPromptOptions) => void;
+  /** Declarations prepareLoadout hides on the run's first turn. */
+  hidden?: string[];
+  /** The user's message content. */
+  content?: unknown;
+  /** What context_with_system handlers before pi-token-burden return. */
+  transform?: (messages: Message[]) => Message[];
+  /** Text Pi's converter sends for the user's message. */
+  converted?: unknown;
+  /** Payload changes of before_provider_request handlers. */
+  editPayload?: (payload: Record<string, unknown>) => void;
+  /** The payload of a later turn whose loadout declares other tools. */
+  payloadTools?: Tool[];
+}
+
+/** One request through the hooks, in Pi's order, and Pi's persisted session entries. */
+async function request(harness: Harness, spec: RequestSpec = {}): Promise<Record<string, unknown>> {
+  const options = normalizeBuildSystemPromptOptions(BASE_INPUT);
+  await harness.hook('before_agent_start')({
+    type: 'before_agent_start',
+    prompt: 'hello',
+    systemPromptOptions: options,
+  });
+  spec.edit?.(options);
+  // Pi applies the loadout to the run's options after before_agent_start.
+  options.selectedTools = [...harness.live];
+  options.hiddenTools = spec.hidden ?? [];
+  const state: SystemMessage = {
+    role: 'system',
+    content: '',
+    sections: buildSystemPromptSections(options),
+    toolsAdded: TOOLS.filter((tool) => harness.live.includes(tool.name)),
+    timestamp: 0,
+  };
+  const message = user(spec.content ?? [text('hello')]);
+  harness.session.appendMessage(state);
+  harness.session.appendMessage(fromAny(message));
+  const messages = spec.transform?.([state, message]) ?? [state, message];
+  await harness.hook('context_with_system')({ type: 'context_with_system', messages });
+  const sent = messages.map((entry) => {
+    if (entry.role === 'system') {
+      const declared = spec.payloadTools ?? entry.toolsAdded;
+      const hidden = new Set(spec.payloadTools ? [] : options.hiddenTools);
+      return { ...entry, toolsAdded: declared?.filter((tool) => !hidden.has(tool.name)) };
+    }
+    return spec.converted === undefined ? entry : { ...entry, content: spec.converted };
+  });
+  const payload: Record<string, unknown> = fromAny(await capturePayload(sent));
+  spec.editPayload?.(payload);
+  await harness.hook('before_provider_request')({ type: 'before_provider_request', payload });
+  return payload;
+}
+
+function section(parsed: ParsedPrompt, prefix: string): PromptSection | undefined {
+  return parsed.sections.find((entry) => entry.label.startsWith(prefix));
+}
+
+function changeLabels(parsed: ParsedPrompt): string[] {
+  return section(parsed, 'Extensions')?.children?.map((child) => child.label) ?? [];
+}
+
+const PLAIN_SECTIONS = buildSystemPromptSections(
+  normalizeBuildSystemPromptOptions({ ...BASE_INPUT, hiddenTools: [] }),
+);
+
+describe('Request Snapshot review regressions', () => {
+  beforeEach(() => {
+    SHOW_REPORT_MOCK.mockReset();
+    SHOW_REPORT_MOCK.mockResolvedValue(undefined);
+  });
+
+  // F1: Pi offers no hook after every before_provider_request handler, so the report
+  // must not present the measurement as complete.
+  it('says that extensions loading later can still change the measured request', async () => {
+    const harness = await mount();
+    await request(harness);
+    const { options } = await harness.open();
+    expect(options.notes?.join(' ')).toMatch(/after (this|the) measurement/i);
+  });
+
+  // F2: a before_agent_start override of a Pi section replaces Pi's text: old text
+  // out, new text in, and Pi's rows keep Pi's original section.
+  it("shows a Pi section an extension overrode as replaced, with Pi's text in Pi's rows", async () => {
+    const harness = await mount();
+    await request(harness, {
+      edit: (options) => {
+        options.sections = { ...options.sections, docs: 'Replacement docs.' };
+      },
+    });
+    const { parsed } = await harness.open();
+    const replaced = section(parsed, 'Extensions')?.children?.filter((child) =>
+      child.label.startsWith('Replaced <docs>'),
+    );
+    expect(replaced).toHaveLength(1);
+    expect(replaced?.[0]?.content).toContain(PLAIN_SECTIONS.docs);
+    expect(replaced?.[0]?.content).toContain('Replacement docs.');
+    const piRows = parsed.sections.filter(
+      (entry) => !entry.label.startsWith('Extensions') && !entry.tools,
+    );
+    expect(piRows.map((entry) => entry.content ?? '').join('')).toContain(
+      'Pi documentation (read only',
+    );
+  });
+
+  // F2: Pi ignores an empty section override, so nothing changed.
+  it('shows no change for an empty override of a Pi section', async () => {
+    const harness = await mount();
+    await request(harness, {
+      edit: (options) => {
+        options.sections = { ...options.sections, docs: '' };
+      },
+    });
+    const { parsed } = await harness.open();
+    expect(changeLabels(parsed)).toStrictEqual([]);
+  });
+
+  // F2: edits to non-section options are extension changes too.
+  it('lists an appended prompt and changed context files as extension changes', async () => {
+    const harness = await mount();
+    await request(harness, {
+      edit: (options) => {
+        options.appendSystemPrompt = 'Extension appended text';
+        options.contextFiles = [
+          ...(options.contextFiles ?? []),
+          { path: '/ext/RULES.md', content: 'Extension rules.' },
+        ];
+      },
+    });
+    const { parsed } = await harness.open();
+    expect(changeLabels(parsed)).toStrictEqual([
+      expect.stringMatching(/^Replaced <project_context>/),
+      'Added <addendum>',
+    ]);
+    const piRows = parsed.sections.filter(
+      (entry) => !entry.label.startsWith('Extensions') && !entry.tools,
+    );
+    expect(piRows.map((entry) => entry.content ?? '').join('')).not.toContain(
+      'Extension appended text',
+    );
+  });
+
+  // F3: a constant reminder an earlier context_with_system handler puts in every request
+  // is an extension change.
+  it('counts text an earlier context handler adds to every request', async () => {
+    const harness = await mount();
+    await request(harness, {
+      transform: ([state, message]) => [
+        state!,
+        fromAny<Message, unknown>({ ...message!, content: [text('ALWAYS '), text('hello')] }),
+      ],
+    });
+    const { parsed } = await harness.open();
+    const added = section(parsed, 'Extensions')?.children?.filter((child) =>
+      child.label.startsWith('Added to the conversation'),
+    );
+    expect(added?.map((child) => child.content?.trim())).toStrictEqual(['ALWAYS']);
+  });
+
+  // F3: Pi's converter replaces images with a placeholder when blockImages is set; that
+  // is Pi's own conversation, not an extension's.
+  it("does not count Pi's blocked-image placeholder", async () => {
+    const harness = await mount({ images: { blockImages: true } });
+    await request(harness, {
+      content: [text('hello'), { type: 'image', data: 'AAAA', mimeType: 'image/png' }],
+      converted: [text('hello'), text('Image reading is disabled.')],
+    });
+    const { parsed } = await harness.open();
+    expect(changeLabels(parsed)).toStrictEqual([]);
+  });
+
+  // F3: text a handler wraps around the user's message is counted once, without the
+  // user's own text.
+  it("counts a wrapper around the user's text without the user's text", async () => {
+    const harness = await mount();
+    await request(harness, {
+      editPayload: (payload) => {
+        const messages: { content: { text: string }[] }[] = fromAny(payload.messages);
+        messages[0]!.content[0]!.text = 'PREFIX hello SUFFIX';
+      },
+    });
+    const { parsed } = await harness.open();
+    const contents = section(parsed, 'Extensions')?.children?.map((child) => child.content?.trim());
+    expect(contents).toStrictEqual(['PREFIX', 'SUFFIX']);
+  });
+
+  // F4: with native mid-conversation tool changes, Anthropic keeps the original tools at
+  // the top level with a placeholder and adds tool_addition/tool_removal blocks; the
+  // Tools row counts all of it.
+  it('counts the tool history an in-place request sends', async () => {
+    const harness = await mount();
+    const head: SystemMessage = {
+      role: 'system',
+      content: '',
+      sections: buildSystemPromptSections(normalizeBuildSystemPromptOptions(BASE_INPUT)),
+      toolsAdded: TOOLS,
+      timestamp: 0,
+    };
+    const fresh: Tool = {
+      name: 'grep',
+      description: 'Search files.',
+      parameters: { type: 'object', properties: {} },
+    };
+    const patch: SystemMessage = {
+      role: 'system',
+      content: '',
+      toolsRemoved: [{ name: 'read' }],
+      toolsAdded: [fresh],
+      timestamp: 2,
+    };
+    const messages: Message[] = [head, user([text('hello')]), patch, user([text('next')], 3)];
+    await harness.hook('before_agent_start')({
+      type: 'before_agent_start',
+      prompt: 'next',
+      systemPromptOptions: normalizeBuildSystemPromptOptions(BASE_INPUT),
+    });
+    for (const message of messages) {
+      harness.session.appendMessage(fromAny(message));
+    }
+    await harness.hook('context_with_system')({
+      type: 'context_with_system',
+      messages,
+    });
+    const payload: {
+      tools: unknown[];
+      messages: { content: string | { type?: string }[] }[];
+    } = fromAny(await capturePayload(messages, true));
+    await harness.hook('before_provider_request')({ type: 'before_provider_request', payload });
+    const blocks = payload.messages.flatMap((message) =>
+      Array.isArray(message.content)
+        ? message.content.filter(
+            (block) => block.type === 'tool_addition' || block.type === 'tool_removal',
+          )
+        : [],
+    );
+    expect(blocks.length).toBeGreaterThan(0);
+    const sent =
+      estimateTokens(JSON.stringify(payload.tools)) +
+      blocks.reduce(
+        (sum: number, block: unknown) => sum + estimateTokens(JSON.stringify(block)),
+        0,
+      );
+
+    const { parsed } = await harness.open();
+    const tools = parsed.sections.find((entry) => entry.tools);
+    expect(tools?.tokens).toBe(sent);
+    expect(tools?.children?.reduce((sum, child) => sum + child.tokens, 0)).toBe(sent);
+  });
+
+  // F5: the loadout runs again on each turn; a declaration hidden on the first turn and
+  // declared on a later one is in that request's Tools row.
+  it('takes hidden declarations from each request, not from the start of the run', async () => {
+    const harness = await mount();
+    await request(harness, { hidden: ['read'], payloadTools: TOOLS });
+    const { parsed } = await harness.open();
+    expect(
+      parsed.sections.find((entry) => entry.tools)?.tools?.active.map((tool) => tool.name),
+    ).toContain('read');
+  });
+
+  // F6: the report's tool toggles change Pi's live tools, one tool at a time; reopening
+  // the report after a request never undoes an earlier toggle.
+  it('keeps an earlier tool toggle when the report is reopened after a request', async () => {
+    const actual = await vi.importActual<{ showReport: ShowReport }>('./report-view.js');
+    SHOW_REPORT_MOCK.mockImplementation(actual.showReport);
+    const harness = await mount();
+    await request(harness);
+
+    const drive = async (keys: string[]): Promise<void> => {
+      let overlay: { handleInput(data: string): void } | undefined;
+      const custom = (factory: (...args: unknown[]) => { handleInput(data: string): void }) => {
+        overlay = factory(
+          { requestRender() {}, stop() {}, start() {} },
+          undefined,
+          undefined,
+          () => {},
+        );
+        return Promise.resolve();
+      };
+      SHOW_REPORT_MOCK.mockImplementationOnce((parsed, ctx, options) =>
+        actual.showReport(
+          parsed,
+          Object.assign({}, ctx, { ui: { custom, notify: vi.fn() } }),
+          options,
+        ),
+      );
+      await harness.open();
+      for (const key of keys) {
+        overlay?.handleInput(key);
+      }
+    };
+    // Up from the first row wraps to the last one, the Tools row.
+    const toTools = ['\u001B[A', '\r'];
+
+    await drive([...toTools, '\r']);
+    expect(harness.live).toStrictEqual(['bash']);
+    await drive([...toTools, '\u001B[B', '\r']);
+    expect(harness.live).toStrictEqual([]);
+  });
+
+  // Root's live finding: before the first message the Tools row uses registry
+  // descriptions, which prepareLoadout hooks may rewrite for the request.
+  it('marks the Tools figure before the first message as provisional', async () => {
+    const harness = await mount();
+    const { parsed } = await harness.open();
+    const tools = parsed.sections.find((entry) => entry.tools);
+    expect(tools?.label).toMatch(/provisional/i);
+    expect(tools?.note).toMatch(/prepareLoadout|per request/i);
+  });
+
+  // F7 and root's note: the usage note calls the gap a difference that includes the
+  // tokenizer difference.
+  it('describes the provider usage gap as a difference that includes tokenizers', async () => {
+    const harness = await mount();
+    await request(harness);
+    await harness.hook('message_end')({
+      type: 'message_end',
+      message: { role: 'assistant', usage: { input: 9000, cacheRead: 0, cacheWrite: 0 } },
+    });
+    const { options } = await harness.open();
+    const usage = options.notes?.find((note) => note.startsWith('Provider counted'));
+    expect(usage).toMatch(/difference/i);
+    expect(usage).toMatch(/tokenizer/i);
+    expect(usage).not.toMatch(/unexplained/i);
+  });
+});

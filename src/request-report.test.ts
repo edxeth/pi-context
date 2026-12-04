@@ -70,14 +70,13 @@ function user(text: string) {
 function input(overrides: Partial<RequestReportInput>): RequestReportInput {
   const state = piState(OPTIONS);
   return {
-    piState: state,
+    piSections: buildSystemPromptSections(OPTIONS),
     requestMessages: [state, user('hello')],
     forcedPrompt: undefined,
-    extensionSectionNames: [],
     hiddenTools: [],
     inPlaceSystemMessages: false,
     payload: undefined,
-    conversationTexts: ['hello'],
+    piConversation: ['hello'],
     ...overrides,
   };
 }
@@ -120,9 +119,7 @@ describe('buildRequestReport', () => {
 
     const report = buildRequestReport(
       input({
-        piState: pi,
         requestMessages: [{ ...pi, sections: requestSections }, user('hello')],
-        extensionSectionNames: ['reply_style'],
         payload,
       }),
     );
@@ -174,7 +171,7 @@ describe('buildRequestReport', () => {
     ];
     const state = piState(OPTIONS, declared);
     const report = buildRequestReport(
-      input({ piState: state, requestMessages: [state, user('hello')], hiddenTools: ['secret'] }),
+      input({ requestMessages: [state, user('hello')], hiddenTools: ['secret'] }),
     );
 
     expect(report.declaredTools).toStrictEqual([
@@ -205,14 +202,14 @@ describe('buildRequestReport', () => {
 
     const inPlace = buildRequestReport(
       input({
-        piState: getCurrent(messages),
+        piSections: currentSections(messages),
         requestMessages: messages,
         inPlaceSystemMessages: true,
       }),
     );
     const collapsed = buildRequestReport(
       input({
-        piState: getCurrent(messages),
+        piSections: currentSections(messages),
         requestMessages: messages,
         inPlaceSystemMessages: false,
       }),
@@ -247,7 +244,7 @@ describe('buildRequestReport', () => {
     const piPrompt = buildSystemPrompt(OPTIONS);
     const report = buildRequestReport(
       input({
-        conversationTexts: ['hello', 'second block'],
+        piConversation: ['hello', 'second block'],
         payload: {
           system: [piPrompt],
           conversation: [`${DATE_NOTE}hello`, 'hello\nsecond block'],
@@ -258,6 +255,14 @@ describe('buildRequestReport', () => {
     expect(report.extensions.children?.map((entry) => entry.content)).toStrictEqual([DATE_NOTE]);
   });
 });
+
+function currentSections(messages: readonly { role: string }[]): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(getCurrent(messages).sections ?? {}).flatMap(
+      ([name, text]): [string, string][] => (text === null ? [] : [[name, text]]),
+    ),
+  );
+}
 
 function getCurrent(messages: readonly { role: string }[]): SystemMessage {
   const systems = messages.filter((message): message is SystemMessage => message.role === 'system');
@@ -349,7 +354,7 @@ describe('Extensions row property', () => {
   function mayBeNegative(label: string): boolean {
     return (
       label.startsWith('Removed') ||
-      label.endsWith(": Pi's text removed") ||
+      label.startsWith('Replaced') ||
       label.startsWith("Pi's prompt not sent")
     );
   }
@@ -383,10 +388,9 @@ describe('Extensions row property', () => {
 
         const report = buildRequestReport(
           input({
-            piState: pi,
+            piSections: buildSystemPromptSections(options),
             requestMessages: [{ ...pi, sections: requestSections }, user('hello')],
             forcedPrompt: edits.forced,
-            extensionSectionNames: Object.keys(edits.runSections),
             payload,
           }),
         );
@@ -422,6 +426,64 @@ describe('Extensions row property', () => {
           }
         }
       }),
+    );
+  });
+});
+
+describe('conversation injections property', () => {
+  const piText = fc.constantFrom('hello', 'second block', 'tool output\nline 2', 'ok then');
+  const injected = fc.constantFrom('<note>per request</note>', 'Mode: plan.', DATE_NOTE, '[ctx] ');
+  const placement = fc.oneof(
+    fc.constant({ kind: 'none' as const }),
+    fc.record({ kind: fc.constant('block' as const), text: injected }),
+    fc.record({ kind: fc.constant('prefix' as const), text: injected }),
+    fc.record({ kind: fc.constant('wrap' as const), text: injected, after: injected }),
+    fc.constant({ kind: 'edit' as const }),
+  );
+
+  // Requirement: text inserted into the request (blocks, or text around a message) is
+  // counted exactly once; the user's own text and edits of Pi's messages, which depend on
+  // the conversation, are never counted.
+  it("counts each inserted text once and no text of Pi's conversation", () => {
+    fc.assert(
+      fc.property(
+        fc.uniqueArray(piText, { minLength: 1, maxLength: 4 }),
+        fc.array(placement, { minLength: 4, maxLength: 4 }),
+        (texts, placements) => {
+          const sent: string[] = [];
+          const expected: string[] = [];
+          texts.forEach((text, index) => {
+            const place = placements[index] ?? { kind: 'none' as const };
+            if (place.kind === 'block') {
+              sent.push(place.text, text);
+              expected.push(place.text);
+            } else if (place.kind === 'prefix') {
+              sent.push(place.text + text);
+              expected.push(place.text);
+            } else if (place.kind === 'wrap') {
+              sent.push(place.text + text + place.after);
+              expected.push(place.text, place.after);
+            } else if (place.kind === 'edit') {
+              sent.push(text.toUpperCase());
+            } else {
+              sent.push(text);
+            }
+          });
+          const piPrompt = buildSystemPrompt(OPTIONS);
+          const report = buildRequestReport(
+            input({ piConversation: texts, payload: { system: [piPrompt], conversation: sent } }),
+          );
+          const children = report.extensions.children ?? [];
+          expect(children.map((entry) => entry.content)).toStrictEqual(
+            expected.filter((text) => text.trim().length > 0),
+          );
+          for (const entry of children) {
+            for (const text of texts) {
+              expect(entry.content).not.toContain(text);
+            }
+          }
+        },
+      ),
     );
   });
 });

@@ -37,6 +37,13 @@ function isPromptSkill(
   );
 }
 
+function isRecordOf<T>(
+  isItem: (item: unknown) => item is T,
+): (value: unknown) => value is Record<string, T> {
+  return (value): value is Record<string, T> =>
+    isRecord(value) && Object.values(value).every((item) => isItem(item));
+}
+
 /** Pi's structured prompt options, checked field by field: the parser renders Pi's sections from them. */
 export function isSystemPromptOptions(value: unknown): value is SystemPromptOptions {
   return (
@@ -47,6 +54,10 @@ export function isSystemPromptOptions(value: unknown): value is SystemPromptOpti
     isOptional(value.selectedTools, isStringArray) &&
     isOptional(value.hiddenTools, isStringArray) &&
     isOptional(value.contextFiles, isArrayOf(isContextFile)) &&
-    isOptional(value.skills, isArrayOf(isPromptSkill))
+    isOptional(value.skills, isArrayOf(isPromptSkill)) &&
+    isOptional(value.toolSnippets, isRecordOf(isString)) &&
+    isOptional(value.toolGuidelines, isRecordOf(isStringArray)) &&
+    isOptional(value.promptGuidelines, isStringArray) &&
+    isOptional(value.sections, isRecordOf(isString))
   );
 }

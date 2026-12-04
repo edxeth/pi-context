@@ -2,11 +2,11 @@
  * The Extensions Budget Section of one request: every change to Pi's prompt that the
  * request carries, measured against Pi's own rendering.
  *
- * Pi's own prompt is the session's system state (Pi persists each section it renders)
- * without the sections `before_agent_start` handlers added. The request's prompt is the
- * transcript pi-token-burden's `context_with_system` handler saw, replayed by pi-ai, or
- * the forced prompt Pi projects onto the request after that handler. Changes are named by
- * what changed (a section's tag, a forced prompt, text added to the conversation): Pi
+ * Pi's own prompt is what Pi renders from its base prompt options, which no
+ * `before_agent_start` handler edits, for the request's tool loadout. The request's prompt
+ * is the transcript pi-token-burden's `context_with_system` handler saw, replayed by pi-ai,
+ * or the forced prompt Pi projects onto the request after that handler. Changes are named
+ * by what changed (a section's tag, a forced prompt, text added to the conversation): Pi
  * records no owner for them.
  *
  * Each change is one step on a path from Pi's prompt to the request's prompt, and its
@@ -15,9 +15,10 @@
  *   1. remove each Pi section the request lacks or replaces (negative);
  *   2. put the remaining sections in the request's order (only when the order differs);
  *   3. add each request section Pi lacks, and each replacement, in request order.
- * Then the text the provider payload adds: system text that differs from the transcript
- * (positive or negative), and conversation text no Pi message holds (the request-only
- * injections, such as a date note in the first user message).
+ * A replaced section's removal and addition show as one "Replaced" row. Then the text the
+ * provider payload adds: system text that differs from the transcript (positive or
+ * negative), and conversation text inserted into the request beyond Pi's own conversation
+ * (the per-request injections, such as a date note in the first user message).
  */
 
 import {
@@ -33,6 +34,7 @@ import { estimateTokens, extensionSectionTag } from './parser.js';
 import type {
   ParsedPrompt,
   PromptSection,
+  PayloadTools,
   PromptSectionChild,
   RequestReport,
   RequestReportInput,
@@ -59,6 +61,10 @@ function partsOf(message: SystemMessage | undefined): PromptPart[] {
     }
   }
   return parts;
+}
+
+function partsFromSections(sections: Readonly<Record<string, string>>): PromptPart[] {
+  return Object.entries(sections).flatMap(([name, text]) => (text ? [{ name, text }] : []));
 }
 
 /** The prompt text of `parts`, rendered by pi-ai exactly as the request renders it. */
@@ -89,8 +95,11 @@ function step(label: string, before: string, after: string, content: string): Pr
   };
 }
 
-/** Children that turn Pi's prompt parts into the request's, one step each. */
-function sectionChanges(
+const REMOVED_SUFFIX = ": Pi's text removed";
+const ADDED_SUFFIX = ': new text';
+
+/** Steps that turn Pi's prompt parts into the request's, one step each. */
+function sectionSteps(
   pi: readonly PromptPart[],
   request: readonly PromptPart[],
 ): PromptSectionChild[] {
@@ -108,7 +117,7 @@ function sectionChanges(
     const label =
       replacement === undefined
         ? `Removed ${partName(part.name)}`
-        : `Replaced ${partName(part.name)}: Pi's text removed`;
+        : `Replaced ${partName(part.name)}${REMOVED_SUFFIX}`;
     children.push(step(label, render(kept), render(next), part.text));
     kept = next;
   }
@@ -129,12 +138,42 @@ function sectionChanges(
     included.add(part.name);
     const next = render(inRequestOrder());
     const label = piText.has(part.name)
-      ? `Replaced ${partName(part.name)}: new text`
+      ? `Replaced ${partName(part.name)}${ADDED_SUFFIX}`
       : `Added ${partName(part.name)}`;
     children.push(step(label, current, next, part.text));
     current = next;
   }
   return children;
+}
+
+/** A replaced section's two steps as one row: Pi's text out, the new text in. */
+function mergeReplacements(steps: readonly PromptSectionChild[]): PromptSectionChild[] {
+  const added = new Map(
+    steps
+      .filter((entry) => entry.label.endsWith(ADDED_SUFFIX))
+      .map((entry) => [entry.label.slice(0, -ADDED_SUFFIX.length), entry]),
+  );
+  return steps.flatMap((entry): PromptSectionChild[] => {
+    if (entry.label.endsWith(ADDED_SUFFIX)) {
+      return [];
+    }
+    if (!entry.label.endsWith(REMOVED_SUFFIX)) {
+      return [entry];
+    }
+    const label = entry.label.slice(0, -REMOVED_SUFFIX.length);
+    const addition = added.get(label);
+    if (!addition) {
+      return [entry];
+    }
+    return [
+      {
+        label: `${label} (−${String(-entry.tokens)} +${String(addition.tokens)})`,
+        chars: entry.chars + addition.chars,
+        tokens: entry.tokens + addition.tokens,
+        content: `Pi's text:\n\n${entry.content ?? ''}\n\nNew text:\n\n${addition.content ?? ''}`,
+      },
+    ];
+  });
 }
 
 /** Children for a forced prompt: Pi's prompt is not sent, the forced text is. */
@@ -200,56 +239,70 @@ function payloadSystemChange(
   };
 }
 
-/** Strip known texts from the start and end of `text`; what is left came from the request. */
-function requestOnlyText(text: string, known: ReadonlySet<string>): string {
-  let rest = text;
-  let progressed = true;
-  while (progressed && rest.trim().length > 0) {
-    progressed = false;
-    for (const candidate of known) {
-      if (candidate.length === 0) {
-        continue;
-      }
-      if (rest.startsWith(candidate)) {
-        rest = rest.slice(candidate.length);
-        progressed = true;
-      } else if (rest.endsWith(candidate)) {
-        rest = rest.slice(0, rest.length - candidate.length);
-        progressed = true;
-      }
-    }
-  }
-  return rest.trim().length > 0 ? rest : '';
-}
-
 function preview(text: string): string {
   const flat = text.replaceAll(/\s+/g, ' ').trim();
   return flat.length > 40 ? `${flat.slice(0, 39)}…` : flat;
 }
 
-/** Conversation text the payload holds that none of Pi's messages hold. */
-function injectedChanges(
-  payloadConversation: readonly string[],
-  conversationTexts: readonly string[],
-): PromptSectionChild[] {
-  const known = new Set(conversationTexts);
-  return payloadConversation.flatMap((text): PromptSectionChild[] => {
-    if (known.has(text)) {
-      return [];
+/** `text` without any of the `known` texts in it. */
+function withoutKnown(text: string, known: readonly string[]): string {
+  return known.reduce((rest, candidate) => rest.split(candidate).join(''), text);
+}
+
+/**
+ * The text the request inserts into the conversation, measured against Pi's own
+ * conversation `pi` (what Pi's converter makes of Pi's messages, before any handler).
+ * Payload texts are matched to Pi's texts in order:
+ *   - a payload text holding Pi texts: the text around them is inserted (a wrapper, such
+ *     as a note before the user's message); the user's text itself is not counted;
+ *   - a payload text holding no Pi text, while Pi's next text is sent later: an inserted
+ *     block or message, counted;
+ *   - a payload text holding no Pi text in place of Pi's next text: an edit of the
+ *     conversation (it depends on what was said), not counted.
+ * Pi texts the payload lacks are conversation edits too and are not counted.
+ */
+function conversationChanges(pi: readonly string[], sent: readonly string[]): PromptSectionChild[] {
+  const piTexts = pi.filter((text) => text.trim().length > 0);
+  const known = piTexts.toSorted((left, right) => right.length - left.length);
+  const inserted: string[] = [];
+  let next = 0;
+  sent.forEach((text, index) => {
+    let first = next;
+    while (first < piTexts.length && !text.includes(piTexts[first] ?? '')) {
+      first += 1;
     }
-    const added = requestOnlyText(text, known);
-    if (!added) {
-      return [];
+    if (first === piTexts.length) {
+      const expected = piTexts[next];
+      const sentLater =
+        expected !== undefined && sent.slice(index + 1).some((later) => later.includes(expected));
+      if (expected === undefined || sentLater) {
+        inserted.push(withoutKnown(text, known));
+      } else {
+        next += 1;
+      }
+      return;
     }
-    return [
-      {
-        label: `Added to the conversation: "${preview(added)}"`,
-        chars: added.length,
-        tokens: estimateTokens(added),
-        content: added,
-      },
-    ];
+    let cursor = 0;
+    let matched = first;
+    for (; matched < piTexts.length; matched += 1) {
+      const at = text.indexOf(piTexts[matched] ?? '', cursor);
+      if (at === -1) {
+        break;
+      }
+      inserted.push(withoutKnown(text.slice(cursor, at), known));
+      cursor = at + (piTexts[matched] ?? '').length;
+    }
+    inserted.push(withoutKnown(text.slice(cursor), known));
+    next = matched;
   });
+  return inserted
+    .filter((text) => text.trim().length > 0)
+    .map((text) => ({
+      label: `Added to the conversation: "${preview(text)}"`,
+      chars: text.length,
+      tokens: estimateTokens(text),
+      content: text,
+    }));
 }
 
 function signedTotal(children: readonly PromptSectionChild[], sign: 1 | -1): number {
@@ -259,10 +312,17 @@ function signedTotal(children: readonly PromptSectionChild[], sign: 1 | -1): num
   );
 }
 
-/** One Extensions Budget Section from its change rows. */
-function extensionsSection(children: PromptSectionChild[], note: string): PromptSection {
-  const added = signedTotal(children, 1);
-  const removed = signedTotal(children, -1);
+/**
+ * One Extensions Budget Section from its change rows. `steps` are the rows before
+ * replacements were merged, so the header's added and removed tokens count both halves.
+ */
+function extensionsSection(
+  children: PromptSectionChild[],
+  note: string,
+  steps: readonly PromptSectionChild[] = children,
+): PromptSection {
+  const added = signedTotal(steps, 1);
+  const removed = signedTotal(steps, -1);
   return {
     label: `Extensions [+${String(added)} −${String(-removed)}]`,
     chars: children.reduce((sum, child) => sum + child.chars, 0),
@@ -308,29 +368,51 @@ export function addExtensionsRow(parsed: ParsedPrompt, changes: PromptSection | 
   parsed.totalChars += changes?.chars ?? 0;
 }
 
+/** The tools a request's loadout selected, and those whose declarations it left out. */
+export function requestToolState(
+  messages: RequestReportInput['requestMessages'],
+  payloadTools: PayloadTools | undefined,
+  fallbackHidden: readonly string[],
+): { selected: string[]; hidden: string[] } {
+  const selected = getCurrentTools(messages).map((tool) => tool.name);
+  if (!payloadTools) {
+    return { selected, hidden: selected.filter((name) => fallbackHidden.includes(name)) };
+  }
+  // Claude Code OAuth requests rename tools by case (read -> Read).
+  const sent = new Set([...payloadTools.names].map((name) => name.toLowerCase()));
+  return { selected, hidden: selected.filter((name) => !sent.has(name.toLowerCase())) };
+}
+
+/** Estimated tokens, characters and text of everything a payload sends to declare tools. */
+function toolWire(payloadTools: PayloadTools): NonNullable<RequestReport['toolWire']> {
+  const texts = payloadTools.pieces.map((piece) => JSON.stringify(piece));
+  return {
+    tokens: tokensOf(texts),
+    chars: charsOf(texts),
+    content: payloadTools.pieces.map((piece) => JSON.stringify(piece, null, 2)).join('\n\n'),
+  };
+}
+
 /** Measure one captured request against Pi's own prompt for it. */
 export function buildRequestReport(input: RequestReportInput): RequestReport {
   const requestState = getCurrentSystemMessage(input.requestMessages);
-  const extensionSections = new Set(input.extensionSectionNames);
-  const piParts = partsOf(input.piState ?? requestState).filter(
-    (part) => !extensionSections.has(part.name),
-  );
+  const piParts = partsFromSections(input.piSections);
   const piPrompt = render(piParts);
   const requestPrompt =
     input.forcedPrompt ?? (requestState ? getSystemMessageText(requestState) : '');
 
-  const children =
+  const steps =
     input.forcedPrompt === undefined
-      ? sectionChanges(piParts, partsOf(requestState))
+      ? sectionSteps(piParts, partsOf(requestState))
       : forcedChanges(piPrompt, input.forcedPrompt);
 
   const pieces = systemPieces(input, requestPrompt);
   if (input.payload) {
     const systemChange = payloadSystemChange(pieces, input.payload.system);
     if (systemChange) {
-      children.push(systemChange);
+      steps.push(systemChange);
     }
-    children.push(...injectedChanges(input.payload.conversation, input.conversationTexts));
+    steps.push(...conversationChanges(input.piConversation, input.payload.conversation));
   }
 
   const updatesTokens = tokensOf(pieces) - estimateTokens(requestPrompt);
@@ -355,8 +437,9 @@ export function buildRequestReport(input: RequestReportInput): RequestReport {
 
   return {
     piPrompt,
-    extensions: extensionsSection(children, ATTRIBUTION_NOTE),
+    extensions: extensionsSection(mergeReplacements(steps), ATTRIBUTION_NOTE, steps),
     ...(promptUpdates ? { promptUpdates } : {}),
     declaredTools,
+    ...(input.payloadTools ? { toolWire: toolWire(input.payloadTools) } : {}),
   };
 }

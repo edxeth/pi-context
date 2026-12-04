@@ -5,7 +5,12 @@ import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 
 import type { ExtensionCommandContext } from '@earendil-works/pi-coding-agent';
-import { matchesKey, truncateToWidth, visibleWidth } from '@earendil-works/pi-tui';
+import {
+  matchesKey,
+  truncateToWidth,
+  visibleWidth,
+  wrapTextWithAnsi,
+} from '@earendil-works/pi-tui';
 import type { TUI } from '@earendil-works/pi-tui';
 
 import type { BasePromptTraceResult, TraceBucket } from './base-trace/index.js';
@@ -308,6 +313,8 @@ interface ToolsRow {
   content?: string;
   /** True when the tool is persisted-disabled but currently active anyway. */
   reasserted?: boolean;
+  /** Pi's live tools differ from the measured row: the tool is on or off from the next message. */
+  pending?: 'on' | 'off';
 }
 
 interface ShowReportOptions {
@@ -318,11 +325,15 @@ interface ShowReportOptions {
   onToggleResult?: (result: SkillToggleResult) => boolean;
   onRunTrace?: () => Promise<BasePromptTraceResult>;
   /**
-   * Apply a new active-tool set for the toggled tool and return the rebuilt
-   * Tools Budget Section.
-   * Return null to leave the overlay unchanged.
+   * Turn one tool on (`active` true) or off in Pi's live tools and return the rebuilt
+   * Tools Budget Section. Return null to leave the overlay unchanged.
    */
-  onToolToggle?: (toolName: string, activeToolNames: string[]) => PromptSection | null;
+  onToolToggle?: (toolName: string, active: boolean) => PromptSection | null;
+  /**
+   * Pi's live declared tools when the report opens. After a request the Tools row is the
+   * request's, which earlier toggles may have changed since; toggles start from these.
+   */
+  activeTools?: readonly string[];
   /**
    * Tool names persisted as disabled in settings. A tool from this list that
    * is nonetheless active was re-enabled by something other than this
@@ -368,10 +379,7 @@ class BudgetOverlay {
   private readonly tui: TUI;
   private readonly done: (value: null) => void;
   private readonly onToggleResult?: (result: SkillToggleResult) => boolean;
-  private readonly onToolToggle?: (
-    toolName: string,
-    activeToolNames: string[],
-  ) => PromptSection | null;
+  private readonly onToolToggle?: (toolName: string, active: boolean) => PromptSection | null;
   private readonly traceCache = new SourceTraceReportCache();
   private readonly onRunTrace?: () => Promise<BasePromptTraceResult>;
   private readonly persistedDisabledTools: ReadonlySet<string>;
@@ -418,10 +426,11 @@ class BudgetOverlay {
     this.onToolToggle = options.onToolToggle;
     this.onRunTrace = options.onRunTrace;
     this.persistedDisabledTools = new Set(options.persistedDisabledTools ?? []);
-    this.activeToolNames =
-      parsedWithSkillManagement.sections
-        .find((section) => section.tools)
-        ?.tools?.active.map((tool) => tool.name) ?? [];
+    this.activeToolNames = options.activeTools
+      ? [...options.activeTools]
+      : (parsedWithSkillManagement.sections
+          .find((section) => section.tools)
+          ?.tools?.active.map((tool) => tool.name) ?? []);
   }
 
   // -----------------------------------------------------------------------
@@ -692,18 +701,15 @@ class BudgetOverlay {
       return;
     }
 
-    const nextActive = new Set(this.activeToolNames);
-    if (row.kind === 'active-tool') {
-      nextActive.delete(row.label);
-    } else {
-      nextActive.add(row.label);
-    }
-
-    const nextActiveNames = [...nextActive];
-    const nextSection = this.onToolToggle(row.label, nextActiveNames);
+    // Pi's live tools decide the direction: the row may show the last request's tools.
+    const enable = !this.activeToolNames.includes(row.label);
+    const nextSection = this.onToolToggle(row.label, enable);
     if (!nextSection) {
       return;
     }
+    const nextActiveNames = enable
+      ? [...this.activeToolNames, row.label]
+      : this.activeToolNames.filter((name) => name !== row.label);
     this.activeToolNames = nextActiveNames;
     this.skillSession.setSelectedTools(nextActiveNames);
     this.applyToolsSection(nextSection);
@@ -737,6 +743,7 @@ class BudgetOverlay {
       tokens: tool.tokens,
       content: tool.content,
       reasserted: this.persistedDisabledTools.has(tool.name),
+      ...(this.activeToolNames.includes(tool.name) ? {} : { pending: 'off' as const }),
     }));
 
     const inactive = this.getInactiveTools();
@@ -754,6 +761,7 @@ class BudgetOverlay {
             label: tool.name,
             tokens: tool.tokens,
             content: tool.content,
+            ...(this.activeToolNames.includes(tool.name) ? { pending: 'on' as const } : {}),
           })),
         );
       }
@@ -1386,6 +1394,13 @@ class BudgetOverlay {
     const breadcrumb = `${bold('Tools')}  ${dim('← esc to go back')}`;
     lines.push(row(breadcrumb));
     lines.push(emptyRow());
+    const note = this.state.toolsSection?.note;
+    if (note) {
+      for (const line of wrapTextWithAnsi(note, innerW - 1)) {
+        lines.push(row(dim(line)));
+      }
+      lines.push(emptyRow());
+    }
 
     const activeTools = this.getVisibleTools();
     const rows = this.getToolsRows();
@@ -1416,7 +1431,9 @@ class BudgetOverlay {
       }
 
       const prefix = isSelected ? sgr('36', '▸') : dim('·');
-      const marker = tool.kind === 'active-tool' && tool.reasserted ? ` ${sgr('33', '↻')}` : '';
+      const reasserted = tool.kind === 'active-tool' && tool.reasserted ? ` ${sgr('33', '↻')}` : '';
+      const pending = tool.pending ? ` ${dim(`(${tool.pending} from next message)`)}` : '';
+      const marker = reasserted + pending;
       const nameStr = (isSelected ? bold(sgr('36', tool.label)) : tool.label) + marker;
       const tokenStr =
         tool.kind === 'inactive-tool'
@@ -1466,7 +1483,9 @@ class BudgetOverlay {
     // Zone 0: what the report measured
     if (this.notes.length > 0) {
       for (const note of this.notes) {
-        lines.push(row(dim(note)));
+        for (const line of wrapTextWithAnsi(note, innerW - 1)) {
+          lines.push(row(dim(line)));
+        }
       }
       lines.push(emptyRow());
     }

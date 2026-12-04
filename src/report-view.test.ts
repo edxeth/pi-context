@@ -2,6 +2,7 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { stripTerminalSequences } from '@earendil-works/pi-tui';
 import { fromPartial } from '@total-typescript/shoehorn';
 
 import { DisableMode } from './enums.js';
@@ -42,7 +43,7 @@ async function mountOverlayWithTui(
   parsed: ParsedPrompt,
   discoveredSkills: SkillInfo[] = [],
   contextWindow?: number,
-  onToolToggle?: (toolName: string, activeToolNames: string[]) => PromptSection | null,
+  onToolToggle?: (toolName: string, active: boolean) => PromptSection | null,
   persistedDisabledTools?: readonly string[],
 ): Promise<MountedOverlay> {
   let component: OverlayComponent | undefined;
@@ -83,7 +84,7 @@ async function mountOverlay(
   parsed: ParsedPrompt,
   discoveredSkills: SkillInfo[] = [],
   contextWindow?: number,
-  onToolToggle?: (toolName: string, activeToolNames: string[]) => PromptSection | null,
+  onToolToggle?: (toolName: string, active: boolean) => PromptSection | null,
   persistedDisabledTools?: readonly string[],
 ): Promise<OverlayComponent> {
   const { overlay } = await mountOverlayWithTui(
@@ -97,6 +98,43 @@ async function mountOverlay(
 }
 
 describe('showReport — rendering', () => {
+  // F7: a note longer than the overlay is wrapped, not cut off before its result.
+  it('shows every word of a long note at any width', async () => {
+    const note =
+      'Provider counted 21,307 input tokens; this o200k estimate plus ~2,678 of conversation is 13,860. Difference +7,447: it includes tokenizer differences.';
+    let component: OverlayComponent | undefined;
+    const ctx = {
+      ui: {
+        custom: vi.fn(async (factory: OverlayFactory) => {
+          component = factory(
+            { requestRender: vi.fn(), stop: vi.fn(), start: vi.fn() },
+            undefined,
+            undefined,
+            vi.fn(),
+          );
+        }),
+      },
+    };
+    await showReport(
+      {
+        sections: [{ label: 'System prompt', chars: 10, tokens: 5 }],
+        totalChars: 10,
+        totalTokens: 5,
+        skills: [],
+      },
+      fromPartial(ctx),
+      { notes: [note] },
+    );
+
+    for (const width of [160, 60]) {
+      const text = (component?.render(width) ?? [])
+        .map((line) => stripTerminalSequences(line).replaceAll('│', ' '))
+        .join(' ')
+        .replaceAll(/\s+/g, ' ');
+      expect(text).toContain('Difference +7,447: it includes tokenizer differences.');
+    }
+  });
+
   it('renders over-budget context window usage without crashing', async () => {
     const parsed: ParsedPrompt = {
       sections: [{ label: 'System prompt [SYSTEM.md]', chars: 1000, tokens: 150 }],
@@ -799,13 +837,13 @@ describe('showReport — tool activation', () => {
   }
 
   it('disables the selected active tool and swaps in the rebuilt section', async () => {
-    const activeCalls: string[][] = [];
+    const activeCalls: [string, boolean][] = [];
     const overlay = await mountOverlay(
       buildParsed(activeToolsSection()),
       [],
       undefined,
-      (_toolName, activeToolNames) => {
-        activeCalls.push(activeToolNames);
+      (toolName, active) => {
+        activeCalls.push([toolName, active]);
         return noActiveToolsSection();
       },
     );
@@ -813,20 +851,20 @@ describe('showReport — tool activation', () => {
 
     overlay.handleInput('\r');
 
-    expect(activeCalls).toEqual([[]]);
+    expect(activeCalls).toEqual([['read', false]]);
     const text = overlay.render(120).join('\n');
     expect(text).toContain('Active (0)');
     expect(text).toContain('Inactive (2, +22 tok if enabled)');
   });
 
   it('enables the selected inactive tool', async () => {
-    const activeCalls: string[][] = [];
+    const activeCalls: [string, boolean][] = [];
     const overlay = await mountOverlay(
       buildParsed(noActiveToolsSection()),
       [],
       undefined,
-      (_toolName, activeToolNames) => {
-        activeCalls.push(activeToolNames);
+      (toolName, active) => {
+        activeCalls.push([toolName, active]);
         return activeToolsSection();
       },
     );
@@ -836,7 +874,7 @@ describe('showReport — tool activation', () => {
 
     overlay.handleInput('\r');
 
-    expect(activeCalls).toEqual([['bash']]);
+    expect(activeCalls).toEqual([['bash', true]]);
     const text = overlay.render(120).join('\n');
     expect(text).toContain('Active (1)');
     expect(text).toContain('read');
@@ -844,13 +882,13 @@ describe('showReport — tool activation', () => {
   });
 
   it('keeps expand/collapse on the Inactive header without toggling tools', async () => {
-    const activeCalls: string[][] = [];
+    const activeCalls: [string, boolean][] = [];
     const overlay = await mountOverlay(
       buildParsed(activeToolsSection()),
       [],
       undefined,
-      (_toolName, activeToolNames) => {
-        activeCalls.push(activeToolNames);
+      (toolName, active) => {
+        activeCalls.push([toolName, active]);
         return noActiveToolsSection();
       },
     );

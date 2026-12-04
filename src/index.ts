@@ -15,6 +15,7 @@ import {
   promptFileOfSection,
   toolEnvelopeForModel,
 } from './parser.js';
+import { matchesPiRendering } from './pi-prompt-sections.js';
 import { showReport } from './report-view.js';
 import { reportSnapshot } from './reportSnapshot.js';
 import { RequestRecorder } from './request-recorder.js';
@@ -276,6 +277,17 @@ function attachPromptEditPaths(
 const BEFORE_FIRST_REQUEST_NOTE =
   "Pi's prompt only: changes other extensions make show here after the next message.";
 
+// Pi 1.8.0 runs before_provider_request handlers in load order and offers no later hook
+// with the payload, and no extension can list the handlers of others.
+const LATE_HANDLERS_NOTE =
+  'Extensions that load after pi-token-burden can still change the request after this measurement; Pi does not show which ones.';
+
+const RENDERER_DRIFT_NOTE =
+  "pi-token-burden's copy of Pi's prompt renderer does not match this Pi version: Pi's rows and the Extensions row may be inexact.";
+
+const PROVISIONAL_TOOLS_NOTE =
+  'Provisional until the next message: these are the registered tool descriptions. Tools with a prepareLoadout hook (codemode, for example) rewrite their description for each request, so the next request may declare a different size.';
+
 /** The note lines above the report: when the measured request was sent and what the provider counted. */
 function snapshotNotes(
   snapshot: RequestSnapshot,
@@ -283,14 +295,17 @@ function snapshotNotes(
   conversationTokens: number,
 ): string[] {
   const time = new Date(snapshot.takenAt).toLocaleTimeString('en-GB');
-  const notes = [`As of the last request (${time}), including extension changes.`];
+  const notes = [
+    `As of the last request (${time}), including extension changes.`,
+    LATE_HANDLERS_NOTE,
+  ];
   const reported = snapshot.reportedInput;
   if (reported) {
     const billed = reported.input + reported.cacheRead + reported.cacheWrite;
     const estimate = totalTokens + conversationTokens;
     const gap = billed - estimate;
     notes.push(
-      `Provider counted ${billed.toLocaleString('en-US')} input tokens; this estimate plus ~${conversationTokens.toLocaleString('en-US')} of conversation is ${estimate.toLocaleString('en-US')} (unexplained ${gap >= 0 ? '+' : ''}${gap.toLocaleString('en-US')}).`,
+      `Provider counted ${billed.toLocaleString('en-US')} input tokens; this o200k estimate plus ~${conversationTokens.toLocaleString('en-US')} of conversation is ${estimate.toLocaleString('en-US')}. Difference ${gap >= 0 ? '+' : ''}${gap.toLocaleString('en-US')}: it includes tokenizer differences, since the provider counts with its own tokenizer, and anything this report does not measure.`,
     );
   }
   return notes;
@@ -302,7 +317,7 @@ const EXTENSION: ExtensionFactory = (pi) => {
 
   // Request Snapshot: the last request, as late as pi-token-burden's hooks see it.
   pi.on('context_with_system', (event, ctx) => {
-    recorder.recordRequest(event.messages, ctx);
+    recorder.recordRequest(event.messages, ctx, pi.getSettings());
     return undefined;
   });
   pi.on('before_provider_request', (event) => {
@@ -367,10 +382,19 @@ const EXTENSION: ExtensionFactory = (pi) => {
       const skillInvocation = reportSkillInvocation(tokenBurdenSettings.settings.skillInvocation);
 
       // After a request, the report measures that request (Request Snapshot): Pi's own
-      // prompt for it, and every change extensions made, in the Extensions row.
+      // prompt for it, rendered from Pi's base options, which no before_agent_start handler
+      // edits, and every change extensions made, in the Extensions row.
       const snapshot = recorder.latest();
+      const reportedOptions = getSystemPromptOptions(ctx);
       const measured = snapshot
-        ? reportSnapshot(snapshot, ctx.sessionManager.getEntries())
+        ? reportSnapshot(
+            snapshot,
+            ctx.sessionManager.getEntries(),
+            reportedOptions && {
+              ...reportedOptions,
+              skills: withSkillInvocation(reportedOptions.skills ?? [], skillInvocation),
+            },
+          )
         : undefined;
 
       // Before the first request only Pi's prompt can be known. Outside a run Pi
@@ -382,9 +406,8 @@ const EXTENSION: ExtensionFactory = (pi) => {
       // before_agent_start handlers may change; Pi keeps that loadout as the
       // active tools. The skill catalog depends on it (read or bash).
       const idle = ctx.isIdle();
-      const reportedOptions = getSystemPromptOptions(ctx);
       const basePromptOptions =
-        snapshot?.promptOptions ??
+        measured?.options ??
         (reportedOptions && !idle
           ? { ...reportedOptions, selectedTools: pi.getActiveTools() }
           : reportedOptions);
@@ -423,9 +446,7 @@ const EXTENSION: ExtensionFactory = (pi) => {
       // declarations as declared, or before the first request Pi's active tools without
       // the declarations prepareLoadout hides. Other registered tools are the inactive ones.
       const allTools = pi.getAllTools();
-      const hiddenTools = new Set(
-        snapshot ? snapshot.hiddenTools : (basePromptOptions?.hiddenTools ?? []),
-      );
+      const hiddenTools = new Set(basePromptOptions?.hiddenTools ?? snapshot?.hiddenTools ?? []);
       const declaredTools = measured?.report.declaredTools;
       const declaredNames = declaredTools
         ? declaredTools.map((tool) => tool.name)
@@ -444,7 +465,37 @@ const EXTENSION: ExtensionFactory = (pi) => {
         snapshot?.model.provider ??
         (typeof model.provider === 'string' ? model.provider : undefined);
       const toolEnvelope = toolEnvelopeForModel(modelApi, modelProvider);
-      const toolSection = buildToolDefinitionsSection(toolDefinitions, declaredNames, toolEnvelope);
+      // After a request the row is what the payload sent to declare tools: also earlier
+      // declarations an in-place API keeps, its placeholder and its tool change blocks.
+      // Before the first request it is provisional: prepareLoadout hooks rewrite
+      // descriptions for each request.
+      const finishToolSection = (section: PromptSection | null): PromptSection | null => {
+        if (!section || snapshot) {
+          return section;
+        }
+        return {
+          ...section,
+          label: `${section.label} (provisional)`,
+          note: PROVISIONAL_TOOLS_NOTE,
+        };
+      };
+      const toolSection = finishToolSection(
+        buildToolDefinitionsSection(toolDefinitions, declaredNames, toolEnvelope),
+      );
+      const wire = measured?.report.toolWire;
+      if (toolSection && wire && wire.tokens !== toolSection.tokens) {
+        toolSection.children = [
+          ...(toolSection.children ?? []),
+          {
+            label: 'Tool history and request framing',
+            chars: wire.chars - toolSection.chars,
+            tokens: wire.tokens - toolSection.tokens,
+            content: wire.content,
+          },
+        ];
+        toolSection.tokens = wire.tokens;
+        toolSection.chars = wire.chars;
+      }
       if (toolSection) {
         parsed.sections.push(toolSection);
         parsed.totalTokens += toolSection.tokens;
@@ -456,12 +507,17 @@ const EXTENSION: ExtensionFactory = (pi) => {
 
       const settingsPath = path.join(agentDir, 'settings.json');
       const toolActivationStore = new ToolActivationStore(stateFilePath);
-      // Tools whose declarations prepareLoadout hides stay active: the overlay never lists them.
-      const hiddenActiveTools = pi.getActiveTools().filter((name) => hiddenTools.has(name));
-      const onToolToggle = (toolName: string, activeToolNames: string[]): PromptSection | null => {
-        pi.setActiveTools([...activeToolNames, ...hiddenActiveTools]);
+      // A toggle changes one tool in Pi's live tools, which may differ from the measured
+      // request's: earlier toggles and loadout changes stay. Tools whose declarations
+      // prepareLoadout hides stay active; the overlay never lists them.
+      const onToolToggle = (toolName: string, active: boolean): PromptSection | null => {
+        const live = pi.getActiveTools();
+        const next = active
+          ? [...live.filter((name) => name !== toolName), toolName]
+          : live.filter((name) => name !== toolName);
+        pi.setActiveTools(next);
         try {
-          if (activeToolNames.includes(toolName)) {
+          if (active) {
             toolActivationStore.enable(toolName);
           } else {
             toolActivationStore.disable(toolName);
@@ -470,7 +526,13 @@ const EXTENSION: ExtensionFactory = (pi) => {
           const message = error instanceof Error ? error.message : String(error);
           ctx.ui.notify(`Tool change applies to this session only: ${message}`, 'error');
         }
-        return buildToolDefinitionsSection(toolDefinitions, activeToolNames, toolEnvelope);
+        return finishToolSection(
+          buildToolDefinitionsSection(
+            toolDefinitions,
+            next.filter((name) => !hiddenTools.has(name)),
+            toolEnvelope,
+          ),
+        );
       };
 
       if (!ctx.hasUI) {
@@ -543,12 +605,24 @@ const EXTENSION: ExtensionFactory = (pi) => {
         });
       };
 
+      const notes =
+        snapshot && measured
+          ? snapshotNotes(snapshot, parsed.totalTokens, measured.conversationTokens)
+          : [BEFORE_FIRST_REQUEST_NOTE];
+      // Pi renders its base options for an idle session: the copy of Pi's renderer must agree.
+      if (
+        measured &&
+        idle &&
+        reportedOptions &&
+        !matchesPiRendering(reportedOptions, ctx.getSystemPrompt())
+      ) {
+        notes.push(RENDERER_DRIFT_NOTE);
+      }
+
       await showReport(parsed, ctx, {
         contextWindow,
-        notes:
-          snapshot && measured
-            ? snapshotNotes(snapshot, parsed.totalTokens, measured.conversationTokens)
-            : [BEFORE_FIRST_REQUEST_NOTE],
+        notes,
+        activeTools: pi.getActiveTools().filter((name) => !hiddenTools.has(name)),
         discoveredSkills: skills,
         onToggleResult: (result) => {
           const outcome = saveSkillToggleResult(result, (changes) => {

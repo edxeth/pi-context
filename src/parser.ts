@@ -738,7 +738,7 @@ function renderProjectInstructions(file: { path: string; content: string }): str
 }
 
 /** The text of Pi's `<project_context>` section for these files. */
-function renderProjectContext(files: readonly { path: string; content: string }[]): string {
+export function renderProjectContext(files: readonly { path: string; content: string }[]): string {
   return [PROJECT_CONTEXT_INTRO, ...files.map(renderProjectInstructions)].join('\n\n');
 }
 

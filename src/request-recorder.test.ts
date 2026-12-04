@@ -22,8 +22,9 @@ describe('RequestRecorder', () => {
   });
 
   // Pi shares one options object among all before_agent_start handlers: edits by
-  // handlers that run after pi-token-burden's are still in the snapshot.
-  it('takes sections and a forced prompt that later handlers set on the run options', () => {
+  // handlers that run after pi-token-burden's are still in the snapshot. Pi's converter
+  // replaces images when blockImages is set, which decides Pi's own conversation.
+  it('takes a forced prompt that later handlers set on the run options, and blockImages', () => {
     const recorder = new RequestRecorder();
     const options = runOptions();
     recorder.recordRun(options);
@@ -31,14 +32,14 @@ describe('RequestRecorder', () => {
     options.forceSystemPrompt = 'Forced.';
     options.hiddenTools = ['secret'];
 
-    recorder.recordRequest(MESSAGES, requestContext());
+    recorder.recordRequest(MESSAGES, requestContext(), { images: { blockImages: true } });
 
     expect(recorder.latest()).toMatchObject({
       messages: MESSAGES,
       leafId: 'leaf-1',
       forcedPrompt: 'Forced.',
-      extensionSectionNames: ['reply_style'],
       hiddenTools: ['secret'],
+      blockImages: true,
       model: { api: 'anthropic-messages', provider: 'anthropic', inPlaceSystemMessages: false },
     });
   });
@@ -47,7 +48,7 @@ describe('RequestRecorder', () => {
     const recorder = new RequestRecorder();
     recorder.recordPayload({ before: true });
     recorder.recordRun(runOptions());
-    recorder.recordRequest(MESSAGES, requestContext());
+    recorder.recordRequest(MESSAGES, requestContext(), {});
     recorder.recordPayload({ request: 1 });
     recorder.recordPayload({ compaction: true });
     recorder.recordMessageEnd({ role: 'user', content: 'x' });
@@ -68,18 +69,20 @@ describe('RequestRecorder', () => {
     recorder.recordRequest(
       MESSAGES,
       requestContext({ api: 'anthropic-messages', compat: inPlace }),
+      {},
     );
     expect(recorder.latest()?.model.inPlaceSystemMessages).toBe(true);
     recorder.recordRequest(
       MESSAGES,
       requestContext({ api: 'google-generative-ai', compat: inPlace }),
+      {},
     );
     expect(recorder.latest()?.model.inPlaceSystemMessages).toBe(false);
   });
 
   it('forgets the last request when a new session starts', () => {
     const recorder = new RequestRecorder();
-    recorder.recordRequest(MESSAGES, requestContext());
+    recorder.recordRequest(MESSAGES, requestContext(), {});
     recorder.reset();
     recorder.recordPayload({ late: true });
 

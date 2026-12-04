@@ -3,7 +3,8 @@ import type { Api, Context, Model } from '@earendil-works/pi-ai';
 // onPayload captures each payload and stops the request before it is sent.
 import { getModel, stream } from '@earendil-works/pi-ai/compat';
 
-import { readPayloadTexts } from './readPayloadTexts.js';
+import { readPayloadTexts, readPayloadTools } from './readPayloadTexts.js';
+import { isRecord } from './utils.js';
 
 const PROMPT = 'You are pi.\n\n<cwd>\n/repo\n</cwd>';
 
@@ -50,9 +51,9 @@ const CONTEXT: Context = {
   ],
 };
 
-async function payloadFor(model: Model<Api>): Promise<unknown> {
+async function payloadFor(model: Model<Api>, context: Context = CONTEXT): Promise<unknown> {
   let payload: unknown;
-  const events = stream({ ...model, baseUrl: 'http://127.0.0.1:9' }, CONTEXT, {
+  const events = stream({ ...model, baseUrl: 'http://127.0.0.1:9' }, context, {
     apiKey: 'test',
     onPayload: (params: unknown) => {
       payload = params;
@@ -87,6 +88,50 @@ describe('readPayloadTexts', () => {
       expect(texts?.conversation).not.toContain('Reading.');
     },
   );
+
+  it.each(models)('reads the tools a %s payload declares', async (_api, entry) => {
+    const tools = readPayloadTools(await payloadFor(entry));
+
+    expect([...(tools?.names ?? [])].map((name) => name.toLowerCase())).toContain('read');
+    expect(JSON.stringify(tools?.pieces)).toContain('"read"');
+  });
+
+  // Tools added mid-conversation are declared in the message list: OpenAI Responses
+  // additional_tools items and Chat Completions system tools messages.
+  it.each([
+    [
+      'openai-responses',
+      openai,
+      { supportsMidConvoSystemMessages: true, supportsAdditionalTools: true },
+    ],
+    [
+      'openai-completions',
+      completions,
+      { supportsMidConvoSystemMessages: true, supportsMidConvoToolAdditions: true },
+    ],
+  ] as const)('reads tools a %s payload adds in the conversation', async (_api, entry, compat) => {
+    const grep = {
+      name: 'grep',
+      description: 'Search files.',
+      parameters: { type: 'object', properties: {} },
+    };
+    const context: Context = {
+      messages: [
+        ...CONTEXT.messages.slice(0, 2),
+        { role: 'system', content: '', toolsAdded: [grep], timestamp: 4 },
+        { role: 'user', content: [{ type: 'text', text: 'next' }], timestamp: 5 },
+      ],
+    };
+    const payload = await payloadFor({ ...entry, compat: { ...entry.compat, ...compat } }, context);
+    const tools = readPayloadTools(payload);
+
+    expect([...(tools?.names ?? [])]).toStrictEqual(expect.arrayContaining(['read', 'grep']));
+    const topLevel = isRecord(payload) ? payload.tools : undefined;
+    const inConversation = (tools?.pieces ?? []).filter(
+      (piece) => piece !== topLevel && JSON.stringify(piece).includes('"grep"'),
+    );
+    expect(inConversation).not.toHaveLength(0);
+  });
 
   it('reads nothing from a payload without a known message list', () => {
     expect(readPayloadTexts({ model: 'm', context: { messages: [] } })).toBeUndefined();

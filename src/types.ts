@@ -98,6 +98,14 @@ export interface SystemPromptOptions {
   skills?: SystemPromptSkill[];
   selectedTools?: string[];
   hiddenTools?: string[];
+  /** One-line tool snippets Pi lists in `<tools>`, keyed by tool name. */
+  toolSnippets?: Record<string, string>;
+  /** Guideline bullets each tool adds to `<rules>`, keyed by tool name. */
+  toolGuidelines?: Record<string, string[]>;
+  /** Guideline bullets added to `<rules>`. */
+  promptGuidelines?: string[];
+  /** Tagged sections keyed by name; an empty text leaves Pi's own section. */
+  sections?: Record<string, string>;
 }
 
 /** Skill metadata returned by Pi's structured system-prompt options. */
@@ -118,6 +126,14 @@ export interface PayloadTexts {
   readonly system: readonly string[];
   /** Text of user and tool-result entries, in payload order. */
   readonly conversation: readonly string[];
+}
+
+/** Tool declarations read from a provider request payload. */
+export interface PayloadTools {
+  /** Names of the tools the payload declares anywhere, at the top level or in the conversation. */
+  readonly names: ReadonlySet<string>;
+  /** Each value that carries tool declarations or tool changes, as sent. */
+  readonly pieces: readonly unknown[];
 }
 
 /** Provider-reported input of one request, from the assistant message's usage. */
@@ -148,12 +164,14 @@ export interface RequestSnapshot {
   readonly leafId: string | null;
   /** Prompt text a `before_agent_start` handler forced for the run, if any. */
   readonly forcedPrompt: string | undefined;
-  /** Section names `before_agent_start` handlers added to the run's prompt options. */
-  readonly extensionSectionNames: readonly string[];
-  /** Tools Pi leaves out of the request's declarations (`prepareLoadout` hidden declarations). */
+  /**
+   * Tools the run's first turn left out of its declarations (`prepareLoadout` hidden
+   * declarations). Later turns run the loadout again; the payload's declarations tell
+   * them apart, and this is used only when the payload's shape is unknown.
+   */
   readonly hiddenTools: readonly string[];
-  /** The run's structured prompt options, from which Pi rendered its sections. */
-  readonly promptOptions: SystemPromptOptions | undefined;
+  /** Whether Pi's converter replaced images with a placeholder (`images.blockImages`). */
+  readonly blockImages: boolean;
   readonly model: SnapshotModel;
   /** The provider payload at pi-token-burden's `before_provider_request` handler. */
   readonly payload?: unknown;
@@ -163,18 +181,20 @@ export interface RequestSnapshot {
 
 /** What one Request Snapshot holds, resolved for the report. */
 export interface RequestReportInput {
-  /** Pi's own prompt state for the request: the session's system messages replayed. */
-  readonly piState: SystemMessage | undefined;
+  /** Pi's own prompt sections for the request, before any extension changed them. */
+  readonly piSections: Readonly<Record<string, string>>;
   /** The request transcript at pi-token-burden's `context_with_system` handler. */
   readonly requestMessages: readonly (SystemMessage | { readonly role: string })[];
   readonly forcedPrompt: string | undefined;
-  readonly extensionSectionNames: readonly string[];
+  /** Tools whose declarations the request left out. */
   readonly hiddenTools: readonly string[];
   readonly inPlaceSystemMessages: boolean;
   /** Text of the provider payload; undefined when none was captured or its shape is unknown. */
   readonly payload: PayloadTexts | undefined;
-  /** Conversation text of Pi's messages as the provider receives them (after `convertToLlm`). */
-  readonly conversationTexts: readonly string[];
+  /** Tool declarations of the provider payload; undefined when its shape is unknown. */
+  readonly payloadTools?: PayloadTools;
+  /** Pi's own conversation texts, as Pi's converter sends them, before any handler. */
+  readonly piConversation: readonly string[];
 }
 
 /** The parts of the Token Budget Pipeline a Request Snapshot yields. */
@@ -187,6 +207,8 @@ export interface RequestReport {
   readonly promptUpdates?: PromptSection;
   /** Tool declarations the request carries, as declared. */
   readonly declaredTools: readonly DeclaredTool[];
+  /** Everything the payload sends to declare tools, tool history included. */
+  readonly toolWire?: { readonly tokens: number; readonly chars: number; readonly content: string };
 }
 
 /** One tool declaration as the model receives it. */
