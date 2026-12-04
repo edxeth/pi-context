@@ -39,29 +39,29 @@
     "compare-tokenizers": "tsx scripts/compare-tokenizers.ts"
   },
   "dependencies": {
-    "gpt-tokenizer": "^3.4.0",
-    "yaml": "^2.9.0"
+    "gpt-tokenizer": "^4.1.2",
+    "yaml": "^2.9.1"
   },
   "devDependencies": {
-    "@earendil-works/pi-coding-agent": "1.6.0",
-    "@earendil-works/pi-tui": "1.6.0",
+    "@earendil-works/pi-coding-agent": "1.8.0",
+    "@earendil-works/pi-tui": "1.8.0",
     "@factory/eslint-plugin": "0.1.0",
     "@total-typescript/shoehorn": "0.1.2",
-    "@types/node": "^25.3.2",
+    "@types/node": "^26.6.11",
     "changelogen": "^0.6.2",
-    "fast-check": "^4.5.3",
+    "fast-check": "^4.11.0",
     "husky": "^9.1.7",
-    "jscpd": "^4.3.0",
-    "knip": "^6.40.0",
-    "lint-staged": "^16.4.0",
-    "oxfmt": "^0.72.0",
-    "oxlint": "^1.73.0",
-    "oxlint-plugin-eslint": "^1.73.0",
-    "oxlint-tsgolint": "^7.0.2008",
+    "jscpd": "^5.4.3",
+    "knip": "^6.51.1",
+    "lint-staged": "^17.6.3",
+    "oxfmt": "^0.81.0",
+    "oxlint": "^1.96.0",
+    "oxlint-plugin-eslint": "^1.96.0",
+    "oxlint-tsgolint": "^7.0.2009",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
-    "vite": "^7.3.5",
-    "vitest": "^4.1.12"
+    "vite": "^8.4.1",
+    "vitest": "^5.1.2"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "^1.6.0",
