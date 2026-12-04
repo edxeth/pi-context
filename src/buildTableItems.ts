@@ -29,6 +29,7 @@ export function buildTableItems(parsed: ParsedPrompt): TableItem[] {
         isSkillsBudgetSectionLabel(section.label),
       content: section.content,
       editPath: section.editPath,
+      note: section.note,
       tools: section.tools,
       children,
     };

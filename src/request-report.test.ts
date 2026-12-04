@@ -1,0 +1,427 @@
+// Extensions Budget Section of a captured request.
+//
+// Oracles: Pi's own renderer (buildSystemPromptSections, imported from Pi's internal
+// dist path as parser-tagged.test.ts does) builds Pi's prompt state, and pi-ai's
+// getSystemMessageText renders the request's prompt. Expected token counts are the
+// o200k counts of those independently rendered texts.
+import { getSystemMessageText } from '@earendil-works/pi-ai';
+import type { SystemMessage, Tool } from '@earendil-works/pi-ai';
+import type { BuildSystemPromptOptions, Skill } from '@earendil-works/pi-coding-agent';
+import fc from 'fast-check';
+
+import {
+  buildSystemPrompt,
+  buildSystemPromptSections,
+} from '../node_modules/@earendil-works/pi-coding-agent/dist/core/system-prompt.js';
+import { estimateTokens, parseSystemPrompt } from './parser.js';
+import { addExtensionsRow, buildRequestReport } from './request-report.js';
+import type { PayloadTexts, PromptSection, RequestReportInput } from './types.js';
+
+function skill(name: string): Skill {
+  return {
+    name,
+    description: `Use ${name} for tasks.`,
+    filePath: `/skills/${name}/SKILL.md`,
+    baseDir: `/skills/${name}`,
+    sourceInfo: {
+      path: `/skills/${name}/SKILL.md`,
+      source: 'local',
+      scope: 'user',
+      origin: 'top-level',
+    },
+    disableModelInvocation: false,
+  };
+}
+
+const OPTIONS: BuildSystemPromptOptions = {
+  cwd: '/repo',
+  selectedTools: ['read', 'bash'],
+  toolSnippets: { read: 'Read file contents', bash: 'Execute bash commands' },
+  contextFiles: [{ path: '/repo/AGENTS.md', content: '# Rules\n\nBe brief.' }],
+  skills: [skill('alpha'), skill('beta')],
+};
+
+const TOOLS: Tool[] = [
+  { name: 'read', description: 'Read a file', parameters: { type: 'object', properties: {} } },
+  { name: 'bash', description: 'Run a command', parameters: { type: 'object', properties: {} } },
+];
+
+const REPLY_STYLE = '<reply_style>\nUse status pills.\n</reply_style>';
+const AGENT_SKILLS =
+  '<agent_skills>\nRelative paths resolve from the skill directory.\n</agent_skills>';
+const DATE_NOTE =
+  "<system-reminder>\nAs you answer the user's questions, you can use the following context:\n# currentDate\nToday's date is 2026-12-04.\n</system-reminder>\n\n";
+
+/** Pi's persisted system state for options: Pi's real section rendering. */
+function piState(options: BuildSystemPromptOptions, tools: Tool[] = TOOLS): SystemMessage {
+  return {
+    role: 'system',
+    content: '',
+    sections: buildSystemPromptSections(options),
+    toolsAdded: tools,
+    timestamp: 0,
+  };
+}
+
+function user(text: string) {
+  return { role: 'user' as const, content: [{ type: 'text' as const, text }], timestamp: 1 };
+}
+
+function input(overrides: Partial<RequestReportInput>): RequestReportInput {
+  const state = piState(OPTIONS);
+  return {
+    piState: state,
+    requestMessages: [state, user('hello')],
+    forcedPrompt: undefined,
+    extensionSectionNames: [],
+    hiddenTools: [],
+    inPlaceSystemMessages: false,
+    payload: undefined,
+    conversationTexts: ['hello'],
+    ...overrides,
+  };
+}
+
+function child(section: PromptSection, label: string) {
+  const found = section.children?.find((entry) => entry.label === label);
+  if (!found) {
+    throw new Error(
+      `no "${label}" row in ${JSON.stringify(section.children?.map((c) => c.label))}`,
+    );
+  }
+  return found;
+}
+
+function withoutSection(
+  sections: Record<string, string | null>,
+  name: string,
+): Record<string, string | null> {
+  return Object.fromEntries(Object.entries(sections).filter(([key]) => key !== name));
+}
+
+function render(sections: Record<string, string | null>): string {
+  return getSystemMessageText({ role: 'system', content: '', sections, timestamp: 0 });
+}
+
+describe('buildRequestReport', () => {
+  // User's live setup: pi-emphasis adds <reply_style> (before_agent_start sections),
+  // pi-better-skills adds <agent_skills> and strips <docs> (context_with_system), and
+  // pi-cpa-date-pin puts a date note in the first user message of the payload.
+  it('lists each extension change of the request with its tokens, net in the Extensions row', () => {
+    const runOptions = { ...OPTIONS, sections: { reply_style: 'Use status pills.' } };
+    const pi = piState(runOptions);
+    const piSections = pi.sections ?? {};
+    const requestSections = {
+      ...withoutSection(piSections, 'docs'),
+      agent_skills: AGENT_SKILLS,
+    };
+    const requestPrompt = render(requestSections);
+    const payload: PayloadTexts = { system: [requestPrompt], conversation: [DATE_NOTE, 'hello'] };
+
+    const report = buildRequestReport(
+      input({
+        piState: pi,
+        requestMessages: [{ ...pi, sections: requestSections }, user('hello')],
+        extensionSectionNames: ['reply_style'],
+        payload,
+      }),
+    );
+
+    const piPrompt = buildSystemPrompt(OPTIONS);
+    expect(report.piPrompt).toBe(piPrompt);
+    expect(report.extensions.children?.map((entry) => entry.label.split(':')[0])).toStrictEqual([
+      'Removed <docs>',
+      'Added <reply_style>',
+      'Added <agent_skills>',
+      'Added to the conversation',
+    ]);
+    const withoutDocs = render(withoutSection(buildSystemPromptSections(OPTIONS), 'docs'));
+    expect(child(report.extensions, 'Removed <docs>').tokens).toBe(
+      estimateTokens(withoutDocs) - estimateTokens(piPrompt),
+    );
+    expect(child(report.extensions, 'Removed <docs>').tokens).toBeLessThan(0);
+    expect(child(report.extensions, 'Added <reply_style>').content).toBe(REPLY_STYLE);
+    expect(child(report.extensions, 'Added <agent_skills>').content).toBe(AGENT_SKILLS);
+    expect(report.extensions.children?.at(-1)).toMatchObject({
+      content: DATE_NOTE,
+      tokens: estimateTokens(DATE_NOTE),
+    });
+    expect(report.extensions.tokens).toBe(
+      estimateTokens(requestPrompt) - estimateTokens(piPrompt) + estimateTokens(DATE_NOTE),
+    );
+    expect(report.extensions.note).toMatch(/does not record which extension/);
+  });
+
+  it("shows a forced prompt as replacing all of Pi's prompt", () => {
+    const forced = 'You are an orchestrator.';
+    const report = buildRequestReport(input({ forcedPrompt: forced }));
+
+    const piPrompt = buildSystemPrompt(OPTIONS);
+    expect(report.extensions.children?.map((entry) => [entry.label, entry.tokens])).toStrictEqual([
+      ["Pi's prompt not sent (forced prompt)", -estimateTokens(piPrompt)],
+      ['Forced system prompt', estimateTokens(forced)],
+    ]);
+    expect(report.declaredTools.map((tool) => tool.name)).toStrictEqual(['read', 'bash']);
+  });
+
+  // Bug fixes: prepareLoadout-hidden declarations are not sent, and a tool is declared
+  // with the description prepareLoadout gave it, not the registry's.
+  it('measures the tools the request declares, as declared', () => {
+    const declared: Tool[] = [
+      { ...TOOLS[0]!, description: 'Read a file (declared by prepareLoadout)' },
+      TOOLS[1]!,
+      { name: 'secret', description: 'Hidden tool', parameters: {} },
+    ];
+    const state = piState(OPTIONS, declared);
+    const report = buildRequestReport(
+      input({ piState: state, requestMessages: [state, user('hello')], hiddenTools: ['secret'] }),
+    );
+
+    expect(report.declaredTools).toStrictEqual([
+      {
+        name: 'read',
+        description: 'Read a file (declared by prepareLoadout)',
+        parameters: TOOLS[0]!.parameters,
+      },
+      { name: 'bash', description: 'Run a command', parameters: TOOLS[1]!.parameters },
+    ]);
+  });
+
+  it('counts earlier prompt versions an in-place API keeps in the conversation', () => {
+    const head = piState(OPTIONS);
+    const update: SystemMessage = {
+      role: 'system',
+      content: '',
+      sections: { docs: null, note: '<note>\nNew.\n</note>' },
+      timestamp: 2,
+    };
+    const messages = [head, user('hello'), update];
+    const current = render({
+      ...withoutSection(head.sections ?? {}, 'docs'),
+      note: '<note>\nNew.\n</note>',
+    });
+    const updateText =
+      'Removed system prompt section "docs".\n\nUpdated system prompt section "note":\n\n<note>\nNew.\n</note>';
+
+    const inPlace = buildRequestReport(
+      input({
+        piState: getCurrent(messages),
+        requestMessages: messages,
+        inPlaceSystemMessages: true,
+      }),
+    );
+    const collapsed = buildRequestReport(
+      input({
+        piState: getCurrent(messages),
+        requestMessages: messages,
+        inPlaceSystemMessages: false,
+      }),
+    );
+
+    expect(inPlace.promptUpdates?.tokens).toBe(
+      estimateTokens(buildSystemPrompt(OPTIONS)) +
+        estimateTokens(updateText) -
+        estimateTokens(current),
+    );
+    expect(collapsed.promptUpdates).toBeUndefined();
+  });
+
+  it('shows system text the provider request adds outside the transcript', () => {
+    const identity = "You are Claude Code, Anthropic's official CLI for Claude.";
+    const piPrompt = buildSystemPrompt(OPTIONS);
+    const report = buildRequestReport(
+      input({ payload: { system: [identity, piPrompt], conversation: ['hello'] } }),
+    );
+
+    expect(report.extensions.children).toStrictEqual([
+      {
+        label: 'Added in the provider request (system text)',
+        chars: identity.length,
+        tokens: estimateTokens(identity),
+        content: identity,
+      },
+    ]);
+  });
+
+  it('finds text a request prepends to a message, and nothing in text a provider joins', () => {
+    const piPrompt = buildSystemPrompt(OPTIONS);
+    const report = buildRequestReport(
+      input({
+        conversationTexts: ['hello', 'second block'],
+        payload: {
+          system: [piPrompt],
+          conversation: [`${DATE_NOTE}hello`, 'hello\nsecond block'],
+        },
+      }),
+    );
+
+    expect(report.extensions.children?.map((entry) => entry.content)).toStrictEqual([DATE_NOTE]);
+  });
+});
+
+function getCurrent(messages: readonly { role: string }[]): SystemMessage {
+  const systems = messages.filter((message): message is SystemMessage => message.role === 'system');
+  const sections: Record<string, string> = {};
+  for (const message of systems) {
+    for (const [name, text] of Object.entries(message.sections ?? {})) {
+      if (text === null) {
+        delete sections[name];
+      } else {
+        sections[name] = text;
+      }
+    }
+  }
+  return { role: 'system', content: '', sections, timestamp: 0 };
+}
+
+describe('addExtensionsRow', () => {
+  it('moves sections the parser found after <cwd> into the Extensions row', () => {
+    const prompt = buildSystemPrompt({ ...OPTIONS, sections: { mcp_servers: 'server list' } });
+    const parsed = parseSystemPrompt(prompt, OPTIONS);
+    const total = parsed.totalTokens;
+
+    addExtensionsRow(parsed, undefined);
+
+    expect(parsed.sections.some((section) => section.label.startsWith('Extension section'))).toBe(
+      false,
+    );
+    const extensions = parsed.sections.at(-1);
+    expect(extensions?.children?.map((entry) => entry.label)).toStrictEqual([
+      'Added <mcp_servers>',
+    ]);
+    expect(parsed.totalTokens).toBe(total);
+    expect(parsed.sections.reduce((sum, section) => sum + section.tokens, 0)).toBe(total);
+  });
+
+  it('adds no row before the first request when the parser found no extension section', () => {
+    const parsed = parseSystemPrompt(buildSystemPrompt(OPTIONS), OPTIONS);
+    const labels = parsed.sections.map((section) => section.label);
+
+    addExtensionsRow(parsed, undefined);
+
+    expect(parsed.sections.map((section) => section.label)).toStrictEqual(labels);
+  });
+});
+
+describe('Extensions row property', () => {
+  const PI_NAMES = [
+    'preamble',
+    'tools',
+    'rules',
+    'docs',
+    'addendum',
+    'project_context',
+    'skills',
+    'cwd',
+  ];
+  const words = fc
+    .array(fc.constantFrom('a', 'Rule.', ' ', '\n', '- item', 'ünï', '<x>', '\n\n'), {
+      minLength: 1,
+      maxLength: 6,
+    })
+    .map((pieces) => pieces.join(''))
+    .filter((value) => value.trim().length > 0);
+  const extraName = fc.constantFrom('reply_style', 'agent_skills', 'note', 'mcp_servers');
+  const optionsArb: fc.Arbitrary<BuildSystemPromptOptions> = fc.record({
+    customPrompt: fc.option(words, { nil: undefined }),
+    appendSystemPrompt: fc.option(words, { nil: undefined }),
+    selectedTools: fc.subarray(['read', 'bash', 'edit']),
+    toolSnippets: fc.constant({ read: 'Read file contents', bash: 'Execute bash commands' }),
+    cwd: fc.constantFrom('/repo', '/a b/c'),
+    contextFiles: fc.array(fc.record({ path: fc.constant('/repo/AGENTS.md'), content: words }), {
+      maxLength: 1,
+    }),
+    skills: fc.subarray([skill('alpha'), skill('beta')]),
+  });
+  const editsArb = fc.record({
+    runSections: fc.dictionary(extraName, words, { maxKeys: 2 }),
+    removed: fc.subarray(PI_NAMES),
+    replaced: fc.dictionary(fc.constantFrom(...PI_NAMES), words, { maxKeys: 2 }),
+    added: fc.dictionary(fc.constantFrom('agent_skills', 'late_note'), words, { maxKeys: 2 }),
+    forced: fc.option(words, { nil: undefined }),
+    injected: fc.array(fc.constantFrom(DATE_NOTE, '<note>per request</note>', 'Mode: plan.\n'), {
+      maxLength: 2,
+    }),
+    withPayload: fc.boolean(),
+  });
+
+  /** Removals are the only changes that may count below zero. */
+  function mayBeNegative(label: string): boolean {
+    return (
+      label.startsWith('Removed') ||
+      label.endsWith(": Pi's text removed") ||
+      label.startsWith("Pi's prompt not sent")
+    );
+  }
+
+  // Requirement: rows plus Extensions partition the captured request and equal its
+  // total; no row is negative except the Extensions net row and its removal children.
+  it('partitions the request: rows and Extensions sum to the request total', () => {
+    fc.assert(
+      fc.property(optionsArb, editsArb, (options, edits) => {
+        const runOptions = { ...options, sections: edits.runSections };
+        const pi = piState(runOptions);
+        const requestSections: Record<string, string | null> = { ...pi.sections };
+        for (const name of edits.removed) {
+          delete requestSections[name];
+        }
+        for (const [name, text] of Object.entries(edits.replaced)) {
+          if (requestSections[name] !== undefined) {
+            requestSections[name] = name === 'preamble' ? text : `<${name}>\n${text}\n</${name}>`;
+          }
+        }
+        for (const [name, text] of Object.entries(edits.added)) {
+          requestSections[name] = `<${name}>\n${text}\n</${name}>`;
+        }
+        const requestPrompt = edits.forced ?? render(requestSections);
+        const payload: PayloadTexts | undefined = edits.withPayload
+          ? {
+              system: requestPrompt ? [requestPrompt] : [],
+              conversation: [...edits.injected, 'hello'],
+            }
+          : undefined;
+
+        const report = buildRequestReport(
+          input({
+            piState: pi,
+            requestMessages: [{ ...pi, sections: requestSections }, user('hello')],
+            forcedPrompt: edits.forced,
+            extensionSectionNames: Object.keys(edits.runSections),
+            payload,
+          }),
+        );
+        const parsed = parseSystemPrompt(report.piPrompt, options);
+        addExtensionsRow(parsed, report.extensions);
+
+        const injectedTokens = edits.withPayload
+          ? edits.injected.reduce((sum, text) => sum + estimateTokens(text), 0)
+          : 0;
+        const expectedTotal = estimateTokens(requestPrompt) + injectedTokens;
+        expect(parsed.totalTokens).toBe(expectedTotal);
+        expect(parsed.sections.reduce((sum, section) => sum + section.tokens, 0)).toBe(
+          expectedTotal,
+        );
+        expect(parsed.totalChars).toBe(
+          requestPrompt.length + (edits.withPayload ? edits.injected.join('').length : 0),
+        );
+
+        const extensions = parsed.sections.filter((section) =>
+          section.label.startsWith('Extensions'),
+        );
+        expect(extensions).toHaveLength(1);
+        const [row] = extensions;
+        expect(row?.children?.reduce((sum, entry) => sum + entry.tokens, 0)).toBe(row?.tokens);
+        for (const section of parsed.sections) {
+          if (section !== row) {
+            expect(section.tokens).toBeGreaterThanOrEqual(0);
+          }
+        }
+        for (const entry of row?.children ?? []) {
+          if (!mayBeNegative(entry.label)) {
+            expect(entry.tokens, entry.label).toBeGreaterThanOrEqual(0);
+          }
+        }
+      }),
+    );
+  });
+});

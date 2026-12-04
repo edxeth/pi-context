@@ -54,6 +54,7 @@ interface ReportViewModule {
       onRunTrace?: () => Promise<BasePromptTraceResult>;
       discoveredSkills?: { name: string; mode: string }[];
       onToggleResult?: (result: { applied: boolean; changes: Map<string, DisableMode> }) => boolean;
+      notes?: readonly string[];
       promptTools?: {
         selectedTools?: readonly string[];
         hiddenTools?: readonly string[];
@@ -475,6 +476,159 @@ describe('extension', () => {
     expect(TOOL_ENVELOPE_FOR_MODEL_MOCK).toHaveBeenCalledWith('anthropic-messages', 'openrouter');
     expect(BUILD_TOOL_DEFINITIONS_SECTION_MOCK).toHaveBeenCalledWith(tools, ['read'], 'anthropic');
     expect(PARSE_SYSTEM_PROMPT_MOCK).toHaveBeenCalledWith('prompt', promptOptions);
+  });
+
+  // Bug fix: a tool whose declaration prepareLoadout hides is not sent, so it is not counted.
+  it('leaves hidden declarations out of the Tools row before the first request', async () => {
+    PARSE_SYSTEM_PROMPT_MOCK.mockReturnValue({
+      sections: [],
+      totalChars: 0,
+      totalTokens: 0,
+      skills: [],
+    });
+    BUILD_TOOL_DEFINITIONS_SECTION_MOCK.mockReturnValue(null);
+    TOOL_ENVELOPE_FOR_MODEL_MOCK.mockReturnValue('anthropic');
+    const tools = [
+      { name: 'read', description: 'Read files', parameters: {} },
+      { name: 'secret', description: 'Reached through codemode', parameters: {} },
+    ];
+    let handler: CommandHandler | null = null;
+    const pi = {
+      on: vi.fn(),
+      registerCommand: vi.fn(
+        (name: string, { handler: registeredHandler }: { handler: CommandHandler }) => {
+          handler = registeredHandler;
+        },
+      ),
+      getAllTools: vi.fn(() => tools),
+      getActiveTools: vi.fn(() => ['read', 'secret']),
+    };
+    const { default: extension } = await import('./index.js');
+    await extension(fromPartial(pi));
+
+    await requireHandler(handler)([], {
+      getSystemPrompt: () => 'prompt',
+      getSystemPromptOptions: () => ({ cwd: '/repo', hiddenTools: ['secret'], skills: [] }),
+      getContextUsage: () => null,
+      hasUI: false,
+      isIdle: () => true,
+      cwd: NO_PROJECT_DIR,
+      isProjectTrusted: () => true,
+      model: { api: 'anthropic-messages', provider: 'anthropic' },
+    });
+
+    expect(BUILD_TOOL_DEFINITIONS_SECTION_MOCK).toHaveBeenLastCalledWith(
+      [tools[0]],
+      ['read'],
+      'anthropic',
+    );
+  });
+
+  // Requirement: after a request the report measures it, with one Extensions row in the
+  // total; before it, a note says extension changes appear after the next message.
+  it('measures the last request from its hooks, with the Extensions row counted', async () => {
+    const actual = await vi.importActual<ParserModule>('./parser.js');
+    PARSE_SYSTEM_PROMPT_MOCK.mockImplementation((...args) => actual.parseSystemPrompt(...args));
+    BUILD_TOOL_DEFINITIONS_SECTION_MOCK.mockImplementation((...args) =>
+      actual.buildToolDefinitionsSection(...args),
+    );
+    ESTIMATE_TOKENS_MOCK.mockImplementation((text) => actual.estimateTokens(text));
+    TOOL_ENVELOPE_FOR_MODEL_MOCK.mockImplementation((...args) =>
+      actual.toolEnvelopeForModel(...args),
+    );
+    SHOW_REPORT_MOCK.mockClear();
+    SHOW_REPORT_MOCK.mockResolvedValue(undefined);
+
+    // The module mock spreads Pi's own exports, so this is Pi's real SessionManager.
+    const { SessionManager } = await import('@earendil-works/pi-coding-agent');
+    const hooks = new Map<string, CapturedHandler>();
+    let handler: CommandHandler | null = null;
+    const registry = [{ name: 'read', description: 'Registry text', parameters: {} }];
+    const pi = {
+      on: vi.fn((event: string, hook: CapturedHandler) => hooks.set(event, hook)),
+      registerCommand: vi.fn(
+        (name: string, { handler: registeredHandler }: { handler: CommandHandler }) => {
+          handler = registeredHandler;
+        },
+      ),
+      getAllTools: vi.fn(() => registry),
+      getActiveTools: vi.fn(() => ['read']),
+    };
+    const { default: extension } = await import('./index.js');
+    await extension(fromPartial(pi));
+    const session = SessionManager.inMemory('/repo');
+    const piState = {
+      role: 'system' as const,
+      content: '',
+      sections: {
+        preamble: 'You are pi.',
+        docs: '<docs>\nDocs.\n</docs>',
+        cwd: '<cwd>\n/repo\n</cwd>',
+      },
+      toolsAdded: [{ name: 'read', description: 'Declared text', parameters: {} }],
+      timestamp: 0,
+    };
+    const ctx = {
+      getSystemPrompt: () => 'You are pi.',
+      getSystemPromptOptions: () => ({ cwd: '/repo', skills: [] }),
+      getContextUsage: () => null,
+      hasUI: true,
+      isIdle: () => true,
+      cwd: NO_PROJECT_DIR,
+      isProjectTrusted: () => true,
+      model: { api: 'anthropic-messages', provider: 'anthropic' },
+      sessionManager: session,
+      ui: { notify: vi.fn() },
+    };
+    const hook = (event: string): CapturedHandler => {
+      const found = hooks.get(event);
+      if (!found) {
+        throw new Error(`no ${event} hook`);
+      }
+      return found;
+    };
+
+    await requireHandler(handler)([], ctx);
+    expect(SHOW_REPORT_MOCK.mock.calls.at(-1)?.[2]?.notes?.[0]).toMatch(/after the next message/);
+
+    await hook('before_agent_start')(
+      {
+        type: 'before_agent_start',
+        systemPromptOptions: { cwd: '/repo', sections: {}, skills: [] },
+      },
+      ctx,
+    );
+    session.appendMessage(piState);
+    session.appendMessage({
+      role: 'user',
+      content: [{ type: 'text', text: 'hello' }],
+      timestamp: 1,
+    });
+    const requestSections = Object.fromEntries(
+      Object.entries(piState.sections).filter(([name]) => name !== 'docs'),
+    );
+    await hook('context_with_system')(
+      {
+        type: 'context_with_system',
+        messages: [
+          { ...piState, sections: requestSections },
+          { role: 'user', content: [{ type: 'text', text: 'hello' }], timestamp: 1 },
+        ],
+      },
+      ctx,
+    );
+    await requireHandler(handler)([], ctx);
+
+    const [parsed, , options] = SHOW_REPORT_MOCK.mock.calls.at(-1) ?? [];
+    const extensions = parsed?.sections.find((section) => section.label.startsWith('Extensions'));
+    expect(extensions?.children?.map((child) => child.label)).toStrictEqual(['Removed <docs>']);
+    expect(parsed?.sections.reduce((sum, section) => sum + section.tokens, 0)).toBe(
+      parsed?.totalTokens,
+    );
+    expect(parsed?.sections.find((section) => section.tools)?.tools?.active[0]?.content).toContain(
+      'Declared text',
+    );
+    expect(options?.notes?.[0]).toMatch(/As of the last request/);
   });
 
   // User decision: Pi renders no catalog without read or bash; the report adds no

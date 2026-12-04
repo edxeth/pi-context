@@ -121,9 +121,8 @@ function rowStyle(label: string): { name: string; color: string } {
   if (label.startsWith('Tool')) {
     return { name: 'Tools', color: ROW_COLORS.tools };
   }
-  const extensionSection = /^Extension section \[(.+)\]$/.exec(label)?.[1];
-  if (extensionSection) {
-    return { name: truncateToWidth(extensionSection, 12, '…'), color: ROW_COLORS.extension };
+  if (label.startsWith('Extensions')) {
+    return { name: 'Extensions', color: ROW_COLORS.extension };
   }
   return { name: truncateToWidth(label, 12, '…'), color: ROW_COLORS.other };
 }
@@ -219,8 +218,11 @@ function renderStackedBar(
   row: (content: string) => string,
 ): void {
   const barWidth = innerW - 4;
+  // The bar and legend show what the request is made of: a net removal (an Extensions
+  // row below zero) has no width.
+  const shown = parsed.sections.filter((section) => section.tokens > 0);
   const segments = buildBarSegments(
-    parsed.sections.map((s) => ({ label: s.label, tokens: s.tokens })),
+    shown.map((s) => ({ label: s.label, tokens: s.tokens })),
     barWidth,
   );
 
@@ -234,7 +236,7 @@ function renderStackedBar(
   // Legend: one entry per row, wrapped onto as many lines as it needs.
   const legendWidth = innerW - 2;
   let legendLine = '';
-  for (const section of parsed.sections) {
+  for (const section of shown) {
     const style = rowStyle(section.label);
     const pct =
       parsed.totalTokens > 0 ? ((section.tokens / parsed.totalTokens) * 100).toFixed(1) : '0.0';
@@ -310,6 +312,8 @@ interface ToolsRow {
 
 interface ShowReportOptions {
   contextWindow?: number;
+  /** Lines shown under the title: what the report measured and when. */
+  notes?: readonly string[];
   discoveredSkills?: SkillInfo[];
   onToggleResult?: (result: SkillToggleResult) => boolean;
   onRunTrace?: () => Promise<BasePromptTraceResult>;
@@ -359,6 +363,7 @@ class BudgetOverlay {
   private originalTotalTokens: number;
   private adjustedTotalTokens: number;
   private readonly contextWindow?: number;
+  private readonly notes: readonly string[];
   private readonly skillSession: SkillManagementSession;
   private readonly tui: TUI;
   private readonly done: (value: null) => void;
@@ -401,6 +406,7 @@ class BudgetOverlay {
     this.originalTotalTokens = parsedWithSkillManagement.totalTokens;
     this.adjustedTotalTokens = parsedWithSkillManagement.totalTokens;
     this.contextWindow = options.contextWindow;
+    this.notes = options.notes ?? [];
     this.skillSession = new SkillManagementSession(
       reconciledSkills,
       options.promptTools,
@@ -1457,6 +1463,14 @@ class BudgetOverlay {
 
     const lines: string[] = [renderTitleBorder(innerW), emptyRow()];
 
+    // Zone 0: what the report measured
+    if (this.notes.length > 0) {
+      for (const note of this.notes) {
+        lines.push(row(dim(note)));
+      }
+      lines.push(emptyRow());
+    }
+
     // Zone 1: Context window usage bar
     if (this.contextWindow) {
       renderContextWindowBar(
@@ -1541,6 +1555,10 @@ class BudgetOverlay {
       lines.push(emptyRow());
       const breadcrumb = `${bold(this.state.drilldownSection.label)}  ${dim('←  esc to go back')}`;
       lines.push(row(breadcrumb));
+      const { note } = this.state.drilldownSection;
+      if (note) {
+        lines.push(row(dim(italic(note))));
+      }
     }
 
     // Search bar

@@ -1,4 +1,5 @@
-import type { Skill } from '@earendil-works/pi-coding-agent';
+import type { SystemMessage } from '@earendil-works/pi-ai';
+import type { ContextWithSystemEvent, Skill } from '@earendil-works/pi-coding-agent';
 
 import type { DisableMode, ToolEnvelope } from './enums.js';
 
@@ -39,6 +40,15 @@ interface ToolSectionData {
   countedEnvelope?: ToolEnvelope;
 }
 
+/** One drill-down row of a Budget Section. */
+export interface PromptSectionChild {
+  label: string;
+  chars: number;
+  tokens: number;
+  content?: string;
+  editPath?: string;
+}
+
 /** One measured Budget Section and its optional drill-down data. */
 export interface PromptSection {
   label: string;
@@ -48,14 +58,10 @@ export interface PromptSection {
   content?: string;
   /** Exact source file to edit when this section is file-backed. */
   editPath?: string;
+  /** One line shown above the drill-down rows. */
+  note?: string;
   tools?: ToolSectionData;
-  children?: {
-    label: string;
-    chars: number;
-    tokens: number;
-    content?: string;
-    editPath?: string;
-  }[];
+  children?: PromptSectionChild[];
 }
 
 /** Complete Token Budget Pipeline result for one assembled prompt. */
@@ -102,6 +108,94 @@ export interface SystemPromptSkill {
   disableModelInvocation: boolean;
 }
 
+// ---------------------------------------------------------------------------
+// Request Snapshot types
+// ---------------------------------------------------------------------------
+
+/** System and conversation text read from a provider request payload. */
+export interface PayloadTexts {
+  /** Text the payload sends as system or developer instructions, in payload order. */
+  readonly system: readonly string[];
+  /** Text of user and tool-result entries, in payload order. */
+  readonly conversation: readonly string[];
+}
+
+/** Provider-reported input of one request, from the assistant message's usage. */
+export interface ReportedInput {
+  readonly input: number;
+  readonly cacheRead: number;
+  readonly cacheWrite: number;
+}
+
+/** The model of a captured request: which API serialized it and how. */
+export interface SnapshotModel {
+  readonly api?: string;
+  readonly provider?: string;
+  readonly contextWindow?: number;
+  /** Whether the API keeps later system messages in place instead of collapsing them into one. */
+  readonly inPlaceSystemMessages: boolean;
+}
+
+/**
+ * The last model request, as pi-token-burden's hooks saw it. Taken on every request;
+ * the report computes from it only when it opens.
+ */
+export interface RequestSnapshot {
+  readonly takenAt: number;
+  /** The request transcript at pi-token-burden's `context_with_system` handler. */
+  readonly messages: ContextWithSystemEvent['messages'];
+  /** Session leaf when the request was built: Pi's own prompt state is the branch up to it. */
+  readonly leafId: string | null;
+  /** Prompt text a `before_agent_start` handler forced for the run, if any. */
+  readonly forcedPrompt: string | undefined;
+  /** Section names `before_agent_start` handlers added to the run's prompt options. */
+  readonly extensionSectionNames: readonly string[];
+  /** Tools Pi leaves out of the request's declarations (`prepareLoadout` hidden declarations). */
+  readonly hiddenTools: readonly string[];
+  /** The run's structured prompt options, from which Pi rendered its sections. */
+  readonly promptOptions: SystemPromptOptions | undefined;
+  readonly model: SnapshotModel;
+  /** The provider payload at pi-token-burden's `before_provider_request` handler. */
+  readonly payload?: unknown;
+  /** What the provider reported for the request's input, once the response ended. */
+  readonly reportedInput?: ReportedInput;
+}
+
+/** What one Request Snapshot holds, resolved for the report. */
+export interface RequestReportInput {
+  /** Pi's own prompt state for the request: the session's system messages replayed. */
+  readonly piState: SystemMessage | undefined;
+  /** The request transcript at pi-token-burden's `context_with_system` handler. */
+  readonly requestMessages: readonly (SystemMessage | { readonly role: string })[];
+  readonly forcedPrompt: string | undefined;
+  readonly extensionSectionNames: readonly string[];
+  readonly hiddenTools: readonly string[];
+  readonly inPlaceSystemMessages: boolean;
+  /** Text of the provider payload; undefined when none was captured or its shape is unknown. */
+  readonly payload: PayloadTexts | undefined;
+  /** Conversation text of Pi's messages as the provider receives them (after `convertToLlm`). */
+  readonly conversationTexts: readonly string[];
+}
+
+/** The parts of the Token Budget Pipeline a Request Snapshot yields. */
+export interface RequestReport {
+  /** Pi's own prompt for the request: what Pi rendered before any extension changed it. */
+  readonly piPrompt: string;
+  /** The Extensions Budget Section: every change extensions made, net. */
+  readonly extensions: PromptSection;
+  /** Earlier prompt versions the request keeps in the conversation, for in-place APIs. */
+  readonly promptUpdates?: PromptSection;
+  /** Tool declarations the request carries, as declared. */
+  readonly declaredTools: readonly DeclaredTool[];
+}
+
+/** One tool declaration as the model receives it. */
+interface DeclaredTool {
+  readonly name: string;
+  readonly description: string;
+  readonly parameters: unknown;
+}
+
 /** Item displayed in the interactive table (section or child). */
 export interface TableItem {
   label: string;
@@ -115,6 +209,8 @@ export interface TableItem {
   content?: string;
   /** Exact source file to edit when this row is file-backed. */
   editPath?: string;
+  /** One line shown above the drill-down rows. */
+  note?: string;
   tools?: ToolSectionData;
   /** Children shown when drilling down. */
   children?: TableItem[];

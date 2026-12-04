@@ -550,6 +550,16 @@ const LEGACY_EXTRA_LABEL = 'Extra system prompt [SYSTEM.md / APPEND_SYSTEM.md]';
 const TAGGED_METADATA_LABEL = 'Metadata [cwd]';
 const LEGACY_METADATA_LABEL = 'Metadata [date/time, cwd]';
 const UNATTRIBUTED_LABEL = 'Unattributed prompt text';
+const EXTENSION_SECTION_PATTERN = /^Extension section \[(.+)\]$/;
+
+/**
+ * The tag of a row the parser gives to a tagged section no Pi row owns (a section after
+ * `<cwd>`, or one a rewrite inserted); undefined for every other row. The report moves
+ * these rows into the Extensions section.
+ */
+export function extensionSectionTag(label: string): string | undefined {
+  return EXTENSION_SECTION_PATTERN.exec(label)?.[1];
+}
 
 /**
  * The prompt file whose exact content a row holds, read from the label the

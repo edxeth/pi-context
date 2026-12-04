@@ -43,6 +43,7 @@
     "yaml": "^2.9.1"
   },
   "devDependencies": {
+    "@earendil-works/pi-ai": "1.8.0",
     "@earendil-works/pi-coding-agent": "1.8.0",
     "@earendil-works/pi-tui": "1.8.0",
     "@factory/eslint-plugin": "0.1.0",
@@ -64,6 +65,7 @@
     "vitest": "^5.1.2"
   },
   "peerDependencies": {
+    "@earendil-works/pi-ai": "^1.6.0",
     "@earendil-works/pi-coding-agent": "^1.6.0",
     "@earendil-works/pi-tui": "^1.6.0"
   },

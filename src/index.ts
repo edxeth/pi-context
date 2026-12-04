@@ -16,6 +16,9 @@ import {
   toolEnvelopeForModel,
 } from './parser.js';
 import { showReport } from './report-view.js';
+import { reportSnapshot } from './reportSnapshot.js';
+import { RequestRecorder } from './request-recorder.js';
+import { addExtensionsRow } from './request-report.js';
 import { saveSkillToggleResult } from './saveSkillToggleResult.js';
 import {
   applySkillInvocation,
@@ -27,11 +30,13 @@ import {
 } from './skill-invocation-override.js';
 import { SkillVisibilityStore, loadSettings } from './skill-visibility-store.js';
 import { loadAllSkills } from './skills.js';
+import { isString, isStringArray, isSystemPromptOptions } from './system-prompt-options.js';
 import { readTokenBurdenSettings, tokenBurdenSettingsPath } from './token-burden-settings.js';
 import { ToolActivationStore } from './tool-activation-store.js';
 import type {
   MigrationReport,
   PromptSection,
+  RequestSnapshot,
   SettingsProblem,
   SkillInfo,
   SystemPromptOptions,
@@ -56,48 +61,6 @@ function getSystemPromptOptions(ctx: unknown): SystemPromptOptions | undefined {
   return value;
 }
 
-function isStringArray(value: unknown): value is string[] {
-  return Array.isArray(value) && value.every((item) => typeof item === 'string');
-}
-
-function isOptional<T>(value: unknown, isValue: (item: unknown) => item is T): boolean {
-  return value === undefined || isValue(value);
-}
-
-function isArrayOf<T>(isItem: (item: unknown) => item is T): (value: unknown) => value is T[] {
-  return (value): value is T[] => Array.isArray(value) && value.every((item) => isItem(item));
-}
-
-function isContextFile(value: unknown): value is { path: string; content: string } {
-  return isRecord(value) && typeof value.path === 'string' && typeof value.content === 'string';
-}
-
-function isPromptSkill(
-  value: unknown,
-): value is NonNullable<SystemPromptOptions['skills']>[number] {
-  return (
-    isRecord(value) &&
-    typeof value.name === 'string' &&
-    typeof value.description === 'string' &&
-    typeof value.filePath === 'string' &&
-    typeof value.disableModelInvocation === 'boolean'
-  );
-}
-
-/** Pi's structured prompt options, checked field by field: the parser renders Pi's sections from them. */
-function isSystemPromptOptions(value: unknown): value is SystemPromptOptions {
-  return (
-    isRecord(value) &&
-    typeof value.cwd === 'string' &&
-    isOptional(value.customPrompt, isString) &&
-    isOptional(value.appendSystemPrompt, isString) &&
-    isOptional(value.selectedTools, isStringArray) &&
-    isOptional(value.hiddenTools, isStringArray) &&
-    isOptional(value.contextFiles, isArrayOf(isContextFile)) &&
-    isOptional(value.skills, isArrayOf(isPromptSkill))
-  );
-}
-
 /** Copy a record's own string entries into a Map; undefined when any value has the wrong type. */
 function ownEntries<T>(
   value: unknown,
@@ -115,10 +78,6 @@ function ownEntries<T>(
     valid.push([key, item]);
   }
   return new Map(valid);
-}
-
-function isString(value: unknown): value is string {
-  return typeof value === 'string';
 }
 
 /**
@@ -314,10 +273,48 @@ function attachPromptEditPaths(
   }
 }
 
+const BEFORE_FIRST_REQUEST_NOTE =
+  "Pi's prompt only: changes other extensions make show here after the next message.";
+
+/** The note lines above the report: when the measured request was sent and what the provider counted. */
+function snapshotNotes(
+  snapshot: RequestSnapshot,
+  totalTokens: number,
+  conversationTokens: number,
+): string[] {
+  const time = new Date(snapshot.takenAt).toLocaleTimeString('en-GB');
+  const notes = [`As of the last request (${time}), including extension changes.`];
+  const reported = snapshot.reportedInput;
+  if (reported) {
+    const billed = reported.input + reported.cacheRead + reported.cacheWrite;
+    const estimate = totalTokens + conversationTokens;
+    const gap = billed - estimate;
+    notes.push(
+      `Provider counted ${billed.toLocaleString('en-US')} input tokens; this estimate plus ~${conversationTokens.toLocaleString('en-US')} of conversation is ${estimate.toLocaleString('en-US')} (unexplained ${gap >= 0 ? '+' : ''}${gap.toLocaleString('en-US')}).`,
+    );
+  }
+  return notes;
+}
+
 const EXTENSION: ExtensionFactory = (pi) => {
   const reportProblems = createProblemReporter();
+  const recorder = new RequestRecorder();
+
+  // Request Snapshot: the last request, as late as pi-token-burden's hooks see it.
+  pi.on('context_with_system', (event, ctx) => {
+    recorder.recordRequest(event.messages, ctx);
+    return undefined;
+  });
+  pi.on('before_provider_request', (event) => {
+    recorder.recordPayload(event.payload);
+    return undefined;
+  });
+  pi.on('message_end', (event) => {
+    recorder.recordMessageEnd(event.message);
+  });
 
   pi.on('session_start', async (_event, ctx) => {
+    recorder.reset();
     const agentDir = getAgentDir();
     const settingsPath = path.join(agentDir, 'settings.json');
     const migration = await runLegacyMigration(agentDir, settingsPath, {
@@ -334,6 +331,7 @@ const EXTENSION: ExtensionFactory = (pi) => {
   // Manual at runtime: correct the run's skill list, from which Pi renders the
   // model's skill catalog. No SKILL.md is written; /skill:name ignores the flag.
   pi.on('before_agent_start', (event, ctx) => {
+    recorder.recordRun(event.systemPromptOptions);
     const { settings, problems } = readTokenBurdenSettings(tokenBurdenSettingsPath(getAgentDir()));
     reportProblems(problems, ctx);
     const overrides = effectiveSkillInvocation(settings.skillInvocation);
@@ -368,9 +366,17 @@ const EXTENSION: ExtensionFactory = (pi) => {
       // hook applies to the run; the hook here skips those names.
       const skillInvocation = reportSkillInvocation(tokenBurdenSettings.settings.skillInvocation);
 
-      // Outside a run Pi returns its base prompt, which lacks the per-run
-      // override of before_agent_start; apply it here so the report shows what
-      // the next message sends. During a run the run prompt already has it.
+      // After a request, the report measures that request (Request Snapshot): Pi's own
+      // prompt for it, and every change extensions made, in the Extensions row.
+      const snapshot = recorder.latest();
+      const measured = snapshot
+        ? reportSnapshot(snapshot, ctx.sessionManager.getEntries())
+        : undefined;
+
+      // Before the first request only Pi's prompt can be known. Outside a run Pi
+      // returns its base prompt, which lacks the per-run override of
+      // before_agent_start; apply it here so the report shows what the next message
+      // sends. During a run the run prompt already has it.
       // During a run, getSystemPromptOptions() still returns Pi's base options,
       // but the run's prompt was rendered for the run's tool loadout, which
       // before_agent_start handlers may change; Pi keeps that loadout as the
@@ -378,12 +384,13 @@ const EXTENSION: ExtensionFactory = (pi) => {
       const idle = ctx.isIdle();
       const reportedOptions = getSystemPromptOptions(ctx);
       const basePromptOptions =
-        reportedOptions && !idle
+        snapshot?.promptOptions ??
+        (reportedOptions && !idle
           ? { ...reportedOptions, selectedTools: pi.getActiveTools() }
-          : reportedOptions;
+          : reportedOptions);
       const baseSkills = basePromptOptions?.skills;
       const idleRewrite =
-        baseSkills && idle
+        !measured && baseSkills && idle
           ? applySkillInvocationToPrompt(
               ctx.getSystemPrompt(),
               baseSkills,
@@ -391,9 +398,12 @@ const EXTENSION: ExtensionFactory = (pi) => {
               basePromptOptions,
             )
           : undefined;
-      const prompt = idleRewrite?.kind === 'rewritten' ? idleRewrite.prompt : ctx.getSystemPrompt();
+      const prompt =
+        measured?.report.piPrompt ??
+        (idleRewrite?.kind === 'rewritten' ? idleRewrite.prompt : ctx.getSystemPrompt());
+      // The run's options already hold the run's skill list, with the Manual map applied.
       const promptOptions =
-        basePromptOptions && baseSkills
+        !measured && basePromptOptions && baseSkills
           ? {
               ...basePromptOptions,
               skills: withSkillInvocation(baseSkills, skillInvocation),
@@ -401,19 +411,40 @@ const EXTENSION: ExtensionFactory = (pi) => {
           : basePromptOptions;
       const parsed = parseSystemPrompt(prompt, promptOptions);
       attachPromptEditPaths(parsed, promptOptions, agentDir);
+      addExtensionsRow(parsed, measured?.report.extensions);
+      const promptUpdates = measured?.report.promptUpdates;
+      if (promptUpdates) {
+        parsed.sections.push(promptUpdates);
+        parsed.totalTokens += promptUpdates.tokens;
+        parsed.totalChars += promptUpdates.chars;
+      }
 
-      // Add tool definitions section (function schemas sent via tool-calling API)
+      // Tool definitions (function schemas sent via the tool-calling API): the request's
+      // declarations as declared, or before the first request Pi's active tools without
+      // the declarations prepareLoadout hides. Other registered tools are the inactive ones.
       const allTools = pi.getAllTools();
-      const activeTools = pi.getActiveTools();
+      const hiddenTools = new Set(
+        snapshot ? snapshot.hiddenTools : (basePromptOptions?.hiddenTools ?? []),
+      );
+      const declaredTools = measured?.report.declaredTools;
+      const declaredNames = declaredTools
+        ? declaredTools.map((tool) => tool.name)
+        : pi.getActiveTools().filter((name) => !hiddenTools.has(name));
+      const toolDefinitions = [
+        ...(declaredTools ?? []),
+        ...allTools.filter(
+          (tool) => !declaredTools?.some((declared) => declared.name === tool.name),
+        ),
+      ].filter((tool) => !hiddenTools.has(tool.name));
       const rawModel: unknown = ctx.model;
       const model = isRecord(rawModel) ? rawModel : {};
-      const modelApi = typeof model.api === 'string' ? model.api : undefined;
-      const modelProvider = typeof model.provider === 'string' ? model.provider : undefined;
-      const toolSection = buildToolDefinitionsSection(
-        allTools,
-        activeTools,
-        toolEnvelopeForModel(modelApi, modelProvider),
-      );
+      const modelApi =
+        snapshot?.model.api ?? (typeof model.api === 'string' ? model.api : undefined);
+      const modelProvider =
+        snapshot?.model.provider ??
+        (typeof model.provider === 'string' ? model.provider : undefined);
+      const toolEnvelope = toolEnvelopeForModel(modelApi, modelProvider);
+      const toolSection = buildToolDefinitionsSection(toolDefinitions, declaredNames, toolEnvelope);
       if (toolSection) {
         parsed.sections.push(toolSection);
         parsed.totalTokens += toolSection.tokens;
@@ -425,8 +456,10 @@ const EXTENSION: ExtensionFactory = (pi) => {
 
       const settingsPath = path.join(agentDir, 'settings.json');
       const toolActivationStore = new ToolActivationStore(stateFilePath);
+      // Tools whose declarations prepareLoadout hides stay active: the overlay never lists them.
+      const hiddenActiveTools = pi.getActiveTools().filter((name) => hiddenTools.has(name));
       const onToolToggle = (toolName: string, activeToolNames: string[]): PromptSection | null => {
-        pi.setActiveTools(activeToolNames);
+        pi.setActiveTools([...activeToolNames, ...hiddenActiveTools]);
         try {
           if (activeToolNames.includes(toolName)) {
             toolActivationStore.enable(toolName);
@@ -437,11 +470,7 @@ const EXTENSION: ExtensionFactory = (pi) => {
           const message = error instanceof Error ? error.message : String(error);
           ctx.ui.notify(`Tool change applies to this session only: ${message}`, 'error');
         }
-        return buildToolDefinitionsSection(
-          allTools,
-          activeToolNames,
-          toolEnvelopeForModel(modelApi, modelProvider),
-        );
+        return buildToolDefinitionsSection(toolDefinitions, activeToolNames, toolEnvelope);
       };
 
       if (!ctx.hasUI) {
@@ -516,6 +545,10 @@ const EXTENSION: ExtensionFactory = (pi) => {
 
       await showReport(parsed, ctx, {
         contextWindow,
+        notes:
+          snapshot && measured
+            ? snapshotNotes(snapshot, parsed.totalTokens, measured.conversationTokens)
+            : [BEFORE_FIRST_REQUEST_NOTE],
         discoveredSkills: skills,
         onToggleResult: (result) => {
           const outcome = saveSkillToggleResult(result, (changes) => {
