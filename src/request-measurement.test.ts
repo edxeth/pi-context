@@ -850,6 +850,45 @@ describe('Request Snapshot closure regressions', () => {
     expect(after).toMatch(/Next request \(estimate\): [\d,]+ tokens \(−\d+\)/);
   });
 
+  // Live-check finding: tools whose declarations prepareLoadout hides (codemode hides read
+  // and bash) stay selected when the overlay toggles a listed tool, so the estimate keeps
+  // the skill catalog Pi still renders.
+  it('keeps hidden tools selected in the next-request estimate of a tool toggle', async () => {
+    const harness = await mount();
+    const skillDir = join(harness.agentDir, 'skills', 'alpha');
+    mkdirSync(skillDir, { recursive: true });
+    const filePath = join(skillDir, 'SKILL.md');
+    writeFileSync(
+      filePath,
+      '---\nname: alpha\ndescription: Use alpha for alpha work.\n---\n# Alpha\n',
+    );
+    harness.setBase({
+      ...BASE_INPUT,
+      skills: [
+        {
+          ...ALPHA_SKILL,
+          filePath,
+          baseDir: skillDir,
+          sourceInfo: { ...ALPHA_SKILL.sourceInfo, path: filePath },
+        },
+      ],
+    });
+    await request(harness, { hidden: ['read'] });
+    const { parsed } = await harness.open();
+    const skills = section(parsed, 'Agent skills');
+    expect(skills?.tokens).toBeGreaterThan(0);
+    const overlay = await openOverlay(harness);
+    overlay.handleInput('\u001B[A');
+    overlay.handleInput('\r');
+    overlay.handleInput('\r'); // turn off bash, the only listed tool; read stays hidden
+    overlay.handleInput('\u001B');
+    expect(harness.live).toStrictEqual(['read']);
+    const delta = /Next request \(estimate\): [\d,]+ tokens \(−([\d,]+)\)/.exec(
+      screen(overlay),
+    )?.[1];
+    expect(Number(delta?.replaceAll(',', ''))).toBeLessThan(skills?.tokens ?? 0);
+  });
+
   // F10: the usage cross-check counts the conversation without the text extensions added
   // to it, which the Extensions row already counts.
   it('counts injected conversation text once in the usage cross-check', async () => {

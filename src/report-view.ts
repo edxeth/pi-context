@@ -408,6 +408,8 @@ class BudgetOverlay {
   private readonly toggledTools = new Set<string>();
   /** Skill changes were saved in this overlay: the next request differs from the measured one. */
   private skillsSaved = false;
+  /** Tools whose declarations prepareLoadout hides: never listed, they stay selected. */
+  private readonly hiddenPromptTools: readonly string[];
 
   private cachedWidth?: number;
   private cachedLines?: string[];
@@ -432,6 +434,7 @@ class BudgetOverlay {
     this.tui = tui;
     this.parsed = parsedWithSkillManagement;
     this.predicted = parsedWithSkillManagement;
+    this.hiddenPromptTools = options.promptTools?.hiddenTools ?? [];
     if (options.measuredRequest) {
       this.measuredRequest = { ...options.measuredRequest };
     }
@@ -740,7 +743,10 @@ class BudgetOverlay {
       ? [...this.activeToolNames, row.label]
       : this.activeToolNames.filter((name) => name !== row.label);
     this.activeToolNames = nextActiveNames;
-    this.skillSession.setSelectedTools(nextActiveNames);
+    this.skillSession.setSelectedTools([
+      ...nextActiveNames,
+      ...this.hiddenPromptTools.filter((name) => !nextActiveNames.includes(name)),
+    ]);
     if (this.measuredRequest) {
       // The measured request stays; the toggle goes into the next-request estimate.
       this.measuredRequest.liveToolsEstimateTokens = nextSection.tokens;
