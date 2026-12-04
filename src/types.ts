@@ -1,5 +1,5 @@
 import type { SystemMessage } from '@earendil-works/pi-ai';
-import type { ContextWithSystemEvent, Skill } from '@earendil-works/pi-coding-agent';
+import type { Skill } from '@earendil-works/pi-coding-agent';
 
 import type { DisableMode, ToolEnvelope } from './enums.js';
 
@@ -126,6 +126,16 @@ export interface PayloadTexts {
   readonly system: readonly string[];
   /** Text of user and tool-result entries, in payload order. */
   readonly conversation: readonly string[];
+  /** The payload is Pi's transcript itself (pi-messages): `system` is its current prompt. */
+  readonly transcript?: true;
+}
+
+/** What pi-token-burden keeps of a provider payload: its measurement, never the object. */
+export interface CapturedPayload {
+  /** Text of the payload; undefined when its shape is unknown. */
+  readonly texts: PayloadTexts | undefined;
+  /** Tool declarations of the payload, copied; undefined when its shape is unknown. */
+  readonly tools: PayloadTools | undefined;
 }
 
 /** Tool declarations read from a provider request payload. */
@@ -153,13 +163,18 @@ export interface SnapshotModel {
 }
 
 /**
- * The last model request, as pi-token-burden's hooks saw it. Taken on every request;
- * the report computes from it only when it opens.
+ * The last model request, as pi-token-burden's hooks saw it. Taken on every request and
+ * immutable: it holds copies, never an object a handler can change afterwards. The report
+ * computes from it only when it opens.
  */
 export interface RequestSnapshot {
   readonly takenAt: number;
-  /** The request transcript at pi-token-burden's `context_with_system` handler. */
-  readonly messages: ContextWithSystemEvent['messages'];
+  /**
+   * The request transcript at pi-token-burden's `context_with_system` handler: system
+   * messages copied whole, other messages by role only. Pi's own conversation is read
+   * from the session at `leafId`.
+   */
+  readonly messages: readonly (SystemMessage | { readonly role: string })[];
   /** Session leaf when the request was built: Pi's own prompt state is the branch up to it. */
   readonly leafId: string | null;
   /** Prompt text a `before_agent_start` handler forced for the run, if any. */
@@ -173,8 +188,18 @@ export interface RequestSnapshot {
   /** Whether Pi's converter replaced images with a placeholder (`images.blockImages`). */
   readonly blockImages: boolean;
   readonly model: SnapshotModel;
-  /** The provider payload at pi-token-burden's `before_provider_request` handler. */
-  readonly payload?: unknown;
+  /**
+   * Pi's base prompt options for the request, copied: taken with the request when
+   * pi-token-burden can read them then, otherwise when the report first opens.
+   */
+  readonly baseOptions?: SystemPromptOptions;
+  /** pi-token-burden's Manual/Enabled map the run applied (Skill Invocation Override). */
+  readonly skillInvocation: ReadonlyMap<string, boolean>;
+  /**
+   * The provider payload at pi-token-burden's last `before_provider_request` call for the
+   * request (a retry calls it again), measured when it was sent.
+   */
+  readonly payload?: CapturedPayload;
   /** What the provider reported for the request's input, once the response ended. */
   readonly reportedInput?: ReportedInput;
 }
@@ -209,6 +234,10 @@ export interface RequestReport {
   readonly declaredTools: readonly DeclaredTool[];
   /** Everything the payload sends to declare tools, tool history included. */
   readonly toolWire?: { readonly tokens: number; readonly chars: number; readonly content: string };
+  /** Tokens the extension changes add and remove; a replacement counts in both. */
+  readonly extensionTotals: { readonly added: number; readonly removed: number };
+  /** Pi's own conversation texts the request carries (all of them when the payload is unread). */
+  readonly piConversationSent: readonly string[];
 }
 
 /** One tool declaration as the model receives it. */

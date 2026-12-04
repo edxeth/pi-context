@@ -280,7 +280,10 @@ const BEFORE_FIRST_REQUEST_NOTE =
 // Pi 1.8.0 runs before_provider_request handlers in load order and offers no later hook
 // with the payload, and no extension can list the handlers of others.
 const LATE_HANDLERS_NOTE =
-  'Extensions that load after pi-token-burden can still change the request after this measurement; Pi does not show which ones.';
+  'Extensions that load after pi-token-burden can still change the provider request after this measurement: those changes are not counted, and Pi does not show which extensions make them.';
+
+const INFERRED_TOOLS_NOTE =
+  "pi-token-burden cannot read this provider request's shape: the declared tools are inferred from the transcript and the declarations the run's first turn hid.";
 
 const RENDERER_DRIFT_NOTE =
   "pi-token-burden's copy of Pi's prompt renderer does not match this Pi version: Pi's rows and the Extensions row may be inexact.";
@@ -295,10 +298,7 @@ function snapshotNotes(
   conversationTokens: number,
 ): string[] {
   const time = new Date(snapshot.takenAt).toLocaleTimeString('en-GB');
-  const notes = [
-    `As of the last request (${time}), including extension changes.`,
-    LATE_HANDLERS_NOTE,
-  ];
+  const notes = [`As of the last request (${time}).`, LATE_HANDLERS_NOTE];
   const reported = snapshot.reportedInput;
   if (reported) {
     const billed = reported.input + reported.cacheRead + reported.cacheWrite;
@@ -314,10 +314,14 @@ function snapshotNotes(
 const EXTENSION: ExtensionFactory = (pi) => {
   const reportProblems = createProblemReporter();
   const recorder = new RequestRecorder();
+  // Pi gives only command contexts its base prompt options. Once /token-burden has run in
+  // this session, its context's getter reads them for each request, so a request keeps the
+  // base it was built from; before that, the report freezes them when it first opens.
+  let readBaseOptions: (() => SystemPromptOptions | undefined) | undefined;
 
   // Request Snapshot: the last request, as late as pi-token-burden's hooks see it.
   pi.on('context_with_system', (event, ctx) => {
-    recorder.recordRequest(event.messages, ctx, pi.getSettings());
+    recorder.recordRequest(event.messages, ctx, pi.getSettings(), readBaseOptions?.());
     return undefined;
   });
   pi.on('before_provider_request', (event) => {
@@ -330,6 +334,7 @@ const EXTENSION: ExtensionFactory = (pi) => {
 
   pi.on('session_start', async (_event, ctx) => {
     recorder.reset();
+    readBaseOptions = undefined;
     const agentDir = getAgentDir();
     const settingsPath = path.join(agentDir, 'settings.json');
     const migration = await runLegacyMigration(agentDir, settingsPath, {
@@ -346,8 +351,8 @@ const EXTENSION: ExtensionFactory = (pi) => {
   // Manual at runtime: correct the run's skill list, from which Pi renders the
   // model's skill catalog. No SKILL.md is written; /skill:name ignores the flag.
   pi.on('before_agent_start', (event, ctx) => {
-    recorder.recordRun(event.systemPromptOptions);
     const { settings, problems } = readTokenBurdenSettings(tokenBurdenSettingsPath(getAgentDir()));
+    recorder.recordRun(event.systemPromptOptions, reportSkillInvocation(settings.skillInvocation));
     reportProblems(problems, ctx);
     const overrides = effectiveSkillInvocation(settings.skillInvocation);
     if (overrides.size === 0) {
@@ -384,17 +389,14 @@ const EXTENSION: ExtensionFactory = (pi) => {
       // After a request, the report measures that request (Request Snapshot): Pi's own
       // prompt for it, rendered from Pi's base options, which no before_agent_start handler
       // edits, and every change extensions made, in the Extensions row.
-      const snapshot = recorder.latest();
       const reportedOptions = getSystemPromptOptions(ctx);
+      readBaseOptions = () => getSystemPromptOptions(ctx);
+      if (reportedOptions) {
+        recorder.attachBaseOptions(reportedOptions);
+      }
+      const snapshot = recorder.latest();
       const measured = snapshot
-        ? reportSnapshot(
-            snapshot,
-            ctx.sessionManager.getEntries(),
-            reportedOptions && {
-              ...reportedOptions,
-              skills: withSkillInvocation(reportedOptions.skills ?? [], skillInvocation),
-            },
-          )
+        ? reportSnapshot(snapshot, ctx.sessionManager.getEntries())
         : undefined;
 
       // Before the first request only Pi's prompt can be known. Outside a run Pi
@@ -434,7 +436,7 @@ const EXTENSION: ExtensionFactory = (pi) => {
           : basePromptOptions;
       const parsed = parseSystemPrompt(prompt, promptOptions);
       attachPromptEditPaths(parsed, promptOptions, agentDir);
-      addExtensionsRow(parsed, measured?.report.extensions);
+      addExtensionsRow(parsed, measured?.report.extensions, measured?.report.extensionTotals);
       const promptUpdates = measured?.report.promptUpdates;
       if (promptUpdates) {
         parsed.sections.push(promptUpdates);
@@ -470,18 +472,25 @@ const EXTENSION: ExtensionFactory = (pi) => {
       // Before the first request it is provisional: prepareLoadout hooks rewrite
       // descriptions for each request.
       const finishToolSection = (section: PromptSection | null): PromptSection | null => {
-        if (!section || snapshot) {
+        if (!section || (snapshot && !measured?.toolsInferred)) {
           return section;
         }
-        return {
-          ...section,
-          label: `${section.label} (provisional)`,
-          note: PROVISIONAL_TOOLS_NOTE,
-        };
+        return snapshot
+          ? { ...section, label: `${section.label} (inferred)`, note: INFERRED_TOOLS_NOTE }
+          : { ...section, label: `${section.label} (provisional)`, note: PROVISIONAL_TOOLS_NOTE };
       };
-      const toolSection = finishToolSection(
-        buildToolDefinitionsSection(toolDefinitions, declaredNames, toolEnvelope),
+      const measuredToolsEstimate = buildToolDefinitionsSection(
+        toolDefinitions,
+        declaredNames,
+        toolEnvelope,
       );
+      const liveToolsEstimate = (live: readonly string[]): PromptSection | null =>
+        buildToolDefinitionsSection(
+          toolDefinitions,
+          live.filter((name) => !hiddenTools.has(name)),
+          toolEnvelope,
+        );
+      const toolSection = finishToolSection(measuredToolsEstimate && { ...measuredToolsEstimate });
       const wire = measured?.report.toolWire;
       if (toolSection && wire && wire.tokens !== toolSection.tokens) {
         toolSection.children = [
@@ -526,13 +535,7 @@ const EXTENSION: ExtensionFactory = (pi) => {
           const message = error instanceof Error ? error.message : String(error);
           ctx.ui.notify(`Tool change applies to this session only: ${message}`, 'error');
         }
-        return finishToolSection(
-          buildToolDefinitionsSection(
-            toolDefinitions,
-            next.filter((name) => !hiddenTools.has(name)),
-            toolEnvelope,
-          ),
-        );
+        return finishToolSection(liveToolsEstimate(next));
       };
 
       if (!ctx.hasUI) {
@@ -647,6 +650,15 @@ const EXTENSION: ExtensionFactory = (pi) => {
         },
         onRunTrace,
         onToolToggle,
+        // After a request the rows are that request: toggles show a next-request estimate.
+        ...(measured
+          ? {
+              measuredRequest: {
+                toolsEstimateTokens: measuredToolsEstimate?.tokens ?? 0,
+                liveToolsEstimateTokens: liveToolsEstimate(pi.getActiveTools())?.tokens ?? 0,
+              },
+            }
+          : {}),
         persistedDisabledTools: tokenBurdenSettings.settings.disabledTools,
         catalogSkills: promptOptions?.skills,
         promptTools: basePromptOptions && {

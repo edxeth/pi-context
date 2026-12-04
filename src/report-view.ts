@@ -350,6 +350,22 @@ interface ShowReportOptions {
   promptTools?: PromptToolSelection;
   /** Pi's own skill list for the measured prompt, in Pi's order: predictions re-render it. */
   catalogSkills?: readonly PromptSkill[];
+  /**
+   * Set after a request: the rows and total are that request, as measured, and stay so.
+   * Tool and skill changes show as an estimate of the next request instead. The tool
+   * figures are envelope estimates of the measured request's declared tools and of Pi's
+   * live tools when the report opens; their difference is the tools' part of the estimate.
+   */
+  measuredRequest?: {
+    readonly toolsEstimateTokens: number;
+    readonly liveToolsEstimateTokens: number;
+  };
+}
+
+/** Tool figures of a measured request: see `ShowReportOptions.measuredRequest`. */
+interface MeasuredRequest {
+  readonly toolsEstimateTokens: number;
+  liveToolsEstimateTokens: number;
 }
 
 class BudgetOverlay {
@@ -369,7 +385,11 @@ class BudgetOverlay {
   };
 
   private tableItems: TableItem[];
+  /** What the overlay shows: the measured request after a request, else the prediction. */
   private parsed: ParsedPrompt;
+  /** The prediction with pending and saved skill changes; shown unless a request is measured. */
+  private predicted: ParsedPrompt;
+  private readonly measuredRequest?: MeasuredRequest;
   private originalParsed: ParsedPrompt;
   private originalTotalTokens: number;
   private adjustedTotalTokens: number;
@@ -386,6 +406,8 @@ class BudgetOverlay {
   private activeToolNames: string[] = [];
   /** Tools toggled in this overlay: the persisted list read at open is stale for them. */
   private readonly toggledTools = new Set<string>();
+  /** Skill changes were saved in this overlay: the next request differs from the measured one. */
+  private skillsSaved = false;
 
   private cachedWidth?: number;
   private cachedLines?: string[];
@@ -409,6 +431,10 @@ class BudgetOverlay {
 
     this.tui = tui;
     this.parsed = parsedWithSkillManagement;
+    this.predicted = parsedWithSkillManagement;
+    if (options.measuredRequest) {
+      this.measuredRequest = { ...options.measuredRequest };
+    }
     this.originalParsed = {
       ...parsedWithSkillManagement,
       sections: parsedWithSkillManagement.sections.map((s) => ({ ...s })),
@@ -715,6 +741,12 @@ class BudgetOverlay {
       : this.activeToolNames.filter((name) => name !== row.label);
     this.activeToolNames = nextActiveNames;
     this.skillSession.setSelectedTools(nextActiveNames);
+    if (this.measuredRequest) {
+      // The measured request stays; the toggle goes into the next-request estimate.
+      this.measuredRequest.liveToolsEstimateTokens = nextSection.tokens;
+      this.recalculateTokens();
+      return;
+    }
     this.applyToolsSection(nextSection);
   }
 
@@ -864,16 +896,42 @@ class BudgetOverlay {
   }
 
   private recalculateTokens(): void {
-    this.parsed = applySkillManagementToParsed(
+    this.predicted = applySkillManagementToParsed(
       {
         ...this.originalParsed,
         totalTokens: this.originalTotalTokens,
       },
       this.skillSession,
     );
-    this.adjustedTotalTokens = this.parsed.totalTokens;
-    this.tableItems = buildTableItems(this.parsed);
+    this.adjustedTotalTokens = this.predicted.totalTokens;
+    if (!this.measuredRequest) {
+      this.parsed = this.predicted;
+      this.tableItems = buildTableItems(this.parsed);
+    }
     this.invalidate();
+  }
+
+  /**
+   * The next request's estimated total after a measured request, or undefined while no
+   * tool or skill change was made: the measured total, plus what the skill changes and the
+   * live tools change in the estimates.
+   */
+  private nextRequestEstimate(): { total: number; delta: number } | undefined {
+    const measured = this.measuredRequest;
+    if (!measured) {
+      return undefined;
+    }
+    const delta =
+      this.adjustedTotalTokens -
+      this.parsed.totalTokens +
+      measured.liveToolsEstimateTokens -
+      measured.toolsEstimateTokens;
+    const changed =
+      delta !== 0 ||
+      this.toggledTools.size > 0 ||
+      this.skillSession.pendingCount > 0 ||
+      this.skillsSaved;
+    return changed ? { total: this.parsed.totalTokens + delta, delta } : undefined;
   }
 
   private saveSkillChanges(): void {
@@ -896,9 +954,10 @@ class BudgetOverlay {
       // deltas against the newly persisted state, not the initial load.
       this.originalTotalTokens = this.adjustedTotalTokens;
       this.originalParsed = {
-        ...this.parsed,
-        sections: this.parsed.sections.map((s) => ({ ...s })),
+        ...this.predicted,
+        sections: this.predicted.sections.map((s) => ({ ...s })),
       };
+      this.skillsSaved = true;
 
       this.state.confirmingDiscard = false;
     }
@@ -1487,13 +1546,21 @@ class BudgetOverlay {
 
     const lines: string[] = [renderTitleBorder(innerW), emptyRow()];
 
-    // Zone 0: what the report measured
-    if (this.notes.length > 0) {
-      for (const note of this.notes) {
-        for (const line of wrapTextWithAnsi(note, innerW - 1)) {
-          lines.push(row(dim(line)));
-        }
+    // Zone 0: what the report measured, and the next request's estimate after changes
+    const estimate = this.nextRequestEstimate();
+    for (const note of this.notes) {
+      for (const line of wrapTextWithAnsi(note, innerW - 1)) {
+        lines.push(row(dim(line)));
       }
+    }
+    if (estimate) {
+      const sign = estimate.delta >= 0 ? '+' : '−';
+      const text = `Next request (estimate): ${fmt(estimate.total)} tokens (${sign}${fmt(Math.abs(estimate.delta))}) after your tool and skill changes. The rows below stay as the last request was measured.`;
+      for (const line of wrapTextWithAnsi(text, innerW - 1)) {
+        lines.push(row(sgr('33', line)));
+      }
+    }
+    if (this.notes.length > 0 || estimate) {
       lines.push(emptyRow());
     }
 

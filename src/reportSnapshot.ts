@@ -1,8 +1,9 @@
 /**
  * Resolve a Request Snapshot for the report: Pi's own prompt for the request, rendered
- * from Pi's base prompt options with the request's tool loadout; Pi's own conversation
- * from the session, as Pi's converter sends it; and the payload's text and tools. Runs
- * when the report opens, so payload edits later handlers make in place are included.
+ * from the request's copy of Pi's base prompt options with the request's tool loadout and
+ * Manual/Enabled map; Pi's own conversation from the session, as Pi's converter sends it;
+ * and the payload's measured text and tools. Nothing here reads state that changed after
+ * the request, so the report of one request stays the same however often it opens.
  */
 
 import { getCurrentSystemMessage } from '@earendil-works/pi-ai';
@@ -12,17 +13,22 @@ import type { SessionEntry } from '@earendil-works/pi-coding-agent';
 
 import { estimateTokens } from './parser.js';
 import { renderPiSections } from './pi-prompt-sections.js';
-import { readPayloadTexts, readPayloadTools } from './readPayloadTexts.js';
 import { buildRequestReport, requestToolState } from './request-report.js';
+import { withSkillInvocation } from './skill-invocation-override.js';
 import type { RequestReport, RequestSnapshot, SystemPromptOptions } from './types.js';
 
 /** A request, measured: its Budget Sections and its conversation estimate. */
 interface SnapshotReport {
   readonly report: RequestReport;
-  /** Estimated tokens (o200k) of the conversation the request carries, for the usage cross-check. */
+  /**
+   * Estimated tokens (o200k) of Pi's own conversation the request carries, for the usage
+   * cross-check: without the text extensions added, which the Extensions row counts.
+   */
   readonly conversationTokens: number;
   /** Pi's prompt options for the request: the base options with the request's loadout. */
   readonly options: SystemPromptOptions | undefined;
+  /** True when the request's declared tools are inferred: its payload could not be read. */
+  readonly toolsInferred: boolean;
 }
 
 /** Pi's placeholder for an image when `images.blockImages` is set. */
@@ -55,54 +61,41 @@ function piConversationTexts(
   });
 }
 
-/** The texts of a user or tool-result message, block by block. */
-function messageTexts(message: Message): string[] {
-  if (message.role === 'user' || message.role === 'toolResult') {
-    const { content } = message;
-    if (typeof content === 'string') {
-      return [content];
-    }
-    return content.flatMap((block) => (block.type === 'text' ? [block.text] : []));
+/** The text of an assistant message, as an estimate of what it sends. */
+function assistantText(message: Message): string {
+  if (message.role !== 'assistant') {
+    return '';
   }
-  return [];
-}
-
-/** Everything a message sends the model that can be estimated as text. */
-function estimatedText(message: Message): string {
-  if (message.role === 'assistant') {
-    return message.content
-      .map((block) => {
-        if (block.type === 'text') {
-          return block.text;
-        }
-        if (block.type === 'thinking') {
-          return block.thinking;
-        }
-        return `${block.name} ${JSON.stringify(block.arguments)}`;
-      })
-      .join('\n');
-  }
-  return messageTexts(message).join('\n');
+  return message.content
+    .map((block) => {
+      if (block.type === 'text') {
+        return block.text;
+      }
+      if (block.type === 'thinking') {
+        return block.thinking;
+      }
+      return `${block.name} ${JSON.stringify(block.arguments)}`;
+    })
+    .join('\n');
 }
 
 /**
  * Measure a snapshot. `entries` are the session's entries, which hold Pi's own
- * conversation; `base` is Pi's base prompt options (`ctx.getSystemPromptOptions()`), which
- * no `before_agent_start` handler edits, with the report's skill invocation applied.
+ * conversation; Pi's base prompt options are the snapshot's copy, with the snapshot's
+ * Manual/Enabled map applied.
  */
-export function reportSnapshot(
-  snapshot: RequestSnapshot,
-  entries: SessionEntry[] | undefined,
-  base: SystemPromptOptions | undefined,
-): SnapshotReport {
-  const payload = snapshot.payload === undefined ? undefined : readPayloadTexts(snapshot.payload);
-  const payloadTools =
-    snapshot.payload === undefined ? undefined : readPayloadTools(snapshot.payload);
+export function reportSnapshot(snapshot: RequestSnapshot, entries: SessionEntry[]): SnapshotReport {
+  const payload = snapshot.payload?.texts;
+  const payloadTools = snapshot.payload?.tools;
   const tools = requestToolState(snapshot.messages, payloadTools, snapshot.hiddenTools);
-  const projected = entries
-    ? buildSessionProjection(entries, snapshot.leafId).messages
-    : snapshot.messages;
-  const options = base && { ...base, selectedTools: tools.selected, hiddenTools: tools.hidden };
+  const projected = buildSessionProjection(entries, snapshot.leafId).messages;
+  const base = snapshot.baseOptions;
+  const options = base && {
+    ...base,
+    skills: withSkillInvocation(base.skills ?? [], snapshot.skillInvocation),
+    selectedTools: tools.selected,
+    hiddenTools: tools.hidden,
+  };
   // Without Pi's base options, Pi's own prompt is the state Pi persisted for the request.
   const piSections = options
     ? renderPiSections(options)
@@ -111,10 +104,7 @@ export function reportSnapshot(
           ([name, text]): [string, string][] => (text ? [[name, text]] : []),
         ),
       );
-  const piConversation = piConversationTexts(
-    projected.filter((message) => message.role !== 'system'),
-    snapshot.blockImages,
-  );
+  const conversation = projected.filter((message) => message.role !== 'system');
   const report = buildRequestReport({
     piSections,
     requestMessages: snapshot.messages,
@@ -123,17 +113,19 @@ export function reportSnapshot(
     inPlaceSystemMessages: snapshot.model.inPlaceSystemMessages,
     payload,
     ...(payloadTools ? { payloadTools } : {}),
-    piConversation,
+    piConversation: piConversationTexts(conversation, snapshot.blockImages),
   });
-  const conversation = convertToLlm(
-    snapshot.messages.filter((message) => message.role !== 'system'),
+  const assistantTokens = convertToLlm(conversation).reduce(
+    (sum, message) => sum + estimateTokens(assistantText(message)),
+    0,
   );
   return {
     report,
-    conversationTokens: conversation.reduce(
-      (sum, message) => sum + estimateTokens(estimatedText(message)),
-      0,
+    conversationTokens: report.piConversationSent.reduce(
+      (sum, text) => sum + estimateTokens(text),
+      assistantTokens,
     ),
     options,
+    toolsInferred: tools.inferred,
   };
 }

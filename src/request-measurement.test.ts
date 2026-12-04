@@ -2,14 +2,15 @@
 // Each test drives the extension through its real hooks and its /token-burden command,
 // with Pi's real renderer (buildSystemPromptSections) for Pi's prompt and the run's
 // prompt, Pi's real SessionManager, and pi-ai's real Anthropic serializer for payloads.
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import type { SystemMessage, Tool } from '@earendil-works/pi-ai';
+import type { Api, Model, SystemMessage, Tool } from '@earendil-works/pi-ai';
 import { getModel, stream } from '@earendil-works/pi-ai/compat';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
 import type { BuildSystemPromptOptions } from '@earendil-works/pi-coding-agent';
+import { stripTerminalSequences } from '@earendil-works/pi-tui';
 import { fromAny, fromPartial } from '@total-typescript/shoehorn';
 
 import {
@@ -18,6 +19,8 @@ import {
   normalizeBuildSystemPromptOptions,
 } from '../node_modules/@earendil-works/pi-coding-agent/dist/core/system-prompt.js';
 import { estimateTokens } from './parser.js';
+import { readPayloadTexts, readPayloadTools } from './readPayloadTexts.js';
+import { buildRequestReport } from './request-report.js';
 import type { ParsedPrompt, PromptSection } from './types.js';
 
 interface ShowReportOptions {
@@ -64,14 +67,17 @@ const BASE_INPUT: BuildSystemPromptOptions = {
 const MODEL = getModel('anthropic', 'claude-opus-5-5');
 
 /** The payload pi-ai's real serializer builds for these messages; nothing is sent. */
-async function capturePayload(messages: readonly Message[], inPlace = false): Promise<unknown> {
+async function capturePayload(
+  messages: readonly Message[],
+  inPlace = false,
+  base: Model<Api> = MODEL,
+  compat: Record<string, boolean> = { supportsMidConvoToolChanges: true },
+): Promise<unknown> {
   let payload: unknown;
   const model = {
-    ...MODEL,
+    ...base,
     baseUrl: 'http://127.0.0.1:9',
-    ...(inPlace
-      ? { compat: { supportsMidConvoSystemMessages: true, supportsMidConvoToolChanges: true } }
-      : {}),
+    ...(inPlace ? { compat: { supportsMidConvoSystemMessages: true, ...compat } } : {}),
   };
   const events = stream(model, fromAny({ messages }), {
     apiKey: 'test',
@@ -98,6 +104,11 @@ function text(value: string): { type: 'text'; text: string } {
 
 interface Harness {
   readonly session: SessionManager;
+  readonly agentDir: string;
+  /** Pi's base prompt options from now on, as Pi rebuilds them. */
+  setBase(input: BuildSystemPromptOptions): void;
+  /** The input Pi's base and each run's options are built from. */
+  baseInput(): BuildSystemPromptOptions;
   readonly live: string[];
   readonly setActiveTools: ReturnType<typeof vi.fn>;
   hook(name: string): (event: unknown) => Promise<unknown>;
@@ -111,12 +122,19 @@ afterEach(() => {
   }
 });
 
-async function mount(settings: Record<string, unknown> = {}): Promise<Harness> {
+async function mount(
+  settings: Record<string, unknown> = {},
+  baseInput: BuildSystemPromptOptions = BASE_INPUT,
+): Promise<Harness> {
   const agentDir = mkdtempSync(join(tmpdir(), 'pi-token-burden-measure-'));
   const saved = process.env.PI_CODING_AGENT_DIR;
+  const savedHome = process.env.HOME;
   process.env.PI_CODING_AGENT_DIR = agentDir;
+  // Skill discovery also reads ~/.agents/skills: keep the user's own skills out.
+  process.env.HOME = agentDir;
   cleanups.push(() => {
     process.env.PI_CODING_AGENT_DIR = saved;
+    process.env.HOME = savedHome;
     rmSync(agentDir, { recursive: true, force: true });
   });
 
@@ -140,7 +158,8 @@ async function mount(settings: Record<string, unknown> = {}): Promise<Harness> {
   await extension(fromPartial(pi));
 
   const session = SessionManager.inMemory('/repo');
-  const base = normalizeBuildSystemPromptOptions(BASE_INPUT);
+  let currentInput = baseInput;
+  let base = normalizeBuildSystemPromptOptions(baseInput);
   const ctx = {
     getSystemPrompt: () => buildSystemPrompt(base),
     getSystemPromptOptions: () => base,
@@ -155,6 +174,12 @@ async function mount(settings: Record<string, unknown> = {}): Promise<Harness> {
   };
   return {
     session,
+    agentDir,
+    setBase: (input) => {
+      currentInput = input;
+      base = normalizeBuildSystemPromptOptions(input);
+    },
+    baseInput: () => currentInput,
     live,
     setActiveTools,
     hook: (name) => {
@@ -194,11 +219,13 @@ interface RequestSpec {
   editPayload?: (payload: Record<string, unknown>) => void;
   /** The payload of a later turn whose loadout declares other tools. */
   payloadTools?: Tool[];
+  /** Send with the pi-messages API, whose payload is Pi's transcript itself. */
+  piMessages?: boolean;
 }
 
 /** One request through the hooks, in Pi's order, and Pi's persisted session entries. */
 async function request(harness: Harness, spec: RequestSpec = {}): Promise<Record<string, unknown>> {
-  const options = normalizeBuildSystemPromptOptions(BASE_INPUT);
+  const options = normalizeBuildSystemPromptOptions(harness.baseInput());
   await harness.hook('before_agent_start')({
     type: 'before_agent_start',
     prompt: 'hello',
@@ -228,7 +255,10 @@ async function request(harness: Harness, spec: RequestSpec = {}): Promise<Record
     }
     return spec.converted === undefined ? entry : { ...entry, content: spec.converted };
   });
-  const payload: Record<string, unknown> = fromAny(await capturePayload(sent));
+  const payload: Record<string, unknown> =
+    spec.piMessages === true
+      ? { model: MODEL.id, context: { messages: sent }, options: {} }
+      : fromAny(await capturePayload(sent));
   spec.editPayload?.(payload);
   await harness.hook('before_provider_request')({ type: 'before_provider_request', payload });
   return payload;
@@ -240,6 +270,38 @@ function section(parsed: ParsedPrompt, prefix: string): PromptSection | undefine
 
 function changeLabels(parsed: ParsedPrompt): string[] {
   return section(parsed, 'Extensions')?.children?.map((child) => child.label) ?? [];
+}
+
+interface Overlay {
+  handleInput(data: string): void;
+  render(width: number): string[];
+}
+
+/** Open /token-burden with the real overlay and return it. */
+async function openOverlay(harness: Harness): Promise<Overlay> {
+  const actual = await vi.importActual<{ showReport: ShowReport }>('./report-view.js');
+  let overlay: Overlay | undefined;
+  const custom = (factory: (...args: unknown[]) => Overlay): Promise<void> => {
+    overlay = factory(
+      { requestRender() {}, stop() {}, start() {} },
+      undefined,
+      undefined,
+      () => {},
+    );
+    return Promise.resolve();
+  };
+  SHOW_REPORT_MOCK.mockImplementationOnce((parsed, ctx, options) =>
+    actual.showReport(parsed, Object.assign({}, ctx, { ui: { custom, notify: vi.fn() } }), options),
+  );
+  await harness.open();
+  if (!overlay) {
+    throw new Error('no overlay');
+  }
+  return overlay;
+}
+
+function screen(overlay: Overlay): string {
+  return stripTerminalSequences(overlay.render(160).join('\n'));
 }
 
 const PLAIN_SECTIONS = buildSystemPromptSections(
@@ -443,32 +505,13 @@ describe('Request Snapshot review regressions', () => {
   // F6: the report's tool toggles change Pi's live tools, one tool at a time; reopening
   // the report after a request never undoes an earlier toggle.
   it('keeps an earlier tool toggle when the report is reopened after a request', async () => {
-    const actual = await vi.importActual<{ showReport: ShowReport }>('./report-view.js');
-    SHOW_REPORT_MOCK.mockImplementation(actual.showReport);
     const harness = await mount();
     await request(harness);
 
     const drive = async (keys: string[]): Promise<void> => {
-      let overlay: { handleInput(data: string): void } | undefined;
-      const custom = (factory: (...args: unknown[]) => { handleInput(data: string): void }) => {
-        overlay = factory(
-          { requestRender() {}, stop() {}, start() {} },
-          undefined,
-          undefined,
-          () => {},
-        );
-        return Promise.resolve();
-      };
-      SHOW_REPORT_MOCK.mockImplementationOnce((parsed, ctx, options) =>
-        actual.showReport(
-          parsed,
-          Object.assign({}, ctx, { ui: { custom, notify: vi.fn() } }),
-          options,
-        ),
-      );
-      await harness.open();
+      const overlay = await openOverlay(harness);
       for (const key of keys) {
-        overlay?.handleInput(key);
+        overlay.handleInput(key);
       }
     };
     // Up from the first row wraps to the last one, the Tools row.
@@ -504,5 +547,326 @@ describe('Request Snapshot review regressions', () => {
     expect(usage).toMatch(/difference/i);
     expect(usage).toMatch(/tokenizer/i);
     expect(usage).not.toMatch(/unexplained/i);
+  });
+});
+
+const ALPHA_SKILL = {
+  name: 'alpha',
+  description: 'Use alpha for alpha work.',
+  filePath: '/skills/alpha/SKILL.md',
+  baseDir: '/skills/alpha',
+  sourceInfo: {
+    path: '/skills/alpha/SKILL.md',
+    source: 'local',
+    scope: 'user' as const,
+    origin: 'top-level' as const,
+  },
+  disableModelInvocation: false,
+};
+
+function conversationContents(parsed: ParsedPrompt): (string | undefined)[] {
+  return (
+    section(parsed, 'Extensions')
+      ?.children?.filter((child) => child.label.startsWith('Added to the conversation'))
+      .map((child) => child.content) ?? []
+  );
+}
+
+describe('Request Snapshot closure regressions', () => {
+  beforeEach(() => {
+    SHOW_REPORT_MOCK.mockReset();
+    SHOW_REPORT_MOCK.mockResolvedValue(undefined);
+  });
+
+  // F1: the payload is copied when it is recorded. A handler that keeps the object and
+  // changes it after the request was sent changes nothing in the report.
+  it('keeps the payload as it was sent when a handler changes it afterwards', async () => {
+    const harness = await mount();
+    const payload = await request(harness);
+    const before = await harness.open();
+    const system: unknown[] = fromAny(payload.system);
+    system.push(text('AFTER SEND'));
+    const messages: { content: unknown[] }[] = fromAny(payload.messages);
+    messages[0]?.content.push(text('LATE'));
+    const after = await harness.open();
+    expect(changeLabels(after.parsed)).toStrictEqual(changeLabels(before.parsed));
+    expect(after.parsed.totalTokens).toBe(before.parsed.totalTokens);
+  });
+
+  // F1: Anthropic and Bedrock call onPayload again when they retry a rejected strict-tool
+  // request; the payload sent last is the request's.
+  it('measures the last payload of a request that is retried', async () => {
+    const harness = await mount();
+    const strict = await request(harness, {
+      editPayload: (payload) => {
+        const tools: Record<string, unknown>[] = fromAny(payload.tools);
+        payload.tools = tools.map((tool) => ({ ...tool, strict: true }));
+      },
+    });
+    const strictTools: Record<string, unknown>[] = fromAny(strict.tools);
+    const retried = {
+      ...strict,
+      tools: strictTools.map((tool) =>
+        Object.fromEntries(Object.entries(tool).filter(([key]) => key !== 'strict')),
+      ),
+    };
+    await harness.hook('before_provider_request')({
+      type: 'before_provider_request',
+      payload: retried,
+    });
+    const { parsed } = await harness.open();
+    expect(parsed.sections.find((entry) => entry.tools)?.tokens).toBe(
+      estimateTokens(JSON.stringify(retried.tools)),
+    );
+  });
+
+  // F1: later handlers stay unobserved, so the header does not claim every change.
+  it('does not claim that the total holds every extension change', async () => {
+    const harness = await mount();
+    await request(harness);
+    const { options } = await harness.open();
+    expect(options.notes?.[0]).not.toMatch(/including extension changes/i);
+    expect(options.notes?.join(' ')).toMatch(/load after pi-token-burden/i);
+  });
+
+  // F2: the baseline is the request's. Setting a skill to Manual after the request does
+  // not turn the request's own catalog into an extension change.
+  it("keeps the request's skill baseline when a skill is set to Manual afterwards", async () => {
+    const harness = await mount({}, { ...BASE_INPUT, skills: [ALPHA_SKILL] });
+    await request(harness);
+    const before = await harness.open();
+    writeFileSync(
+      join(harness.agentDir, 'pi-token-burden.json'),
+      JSON.stringify({ skills: { 'disable-model-invocation': { alpha: true } } }),
+    );
+    const after = await harness.open();
+    expect(changeLabels(before.parsed)).toStrictEqual([]);
+    expect(changeLabels(after.parsed)).toStrictEqual([]);
+    expect(after.parsed.totalTokens).toBe(before.parsed.totalTokens);
+  });
+
+  // F2: Pi's base options are taken with the request (here the report was opened before,
+  // which gives pi-token-burden Pi's getter), not when the report opens.
+  it("keeps the request's Pi baseline when Pi's base options change afterwards", async () => {
+    const harness = await mount();
+    await harness.open();
+    await request(harness);
+    harness.setBase({ ...BASE_INPUT, appendSystemPrompt: 'Changed after the request.' });
+    const { parsed } = await harness.open();
+    expect(changeLabels(parsed)).toStrictEqual([]);
+  });
+
+  // F3: an injected text that contains the user's text is kept whole.
+  it("keeps injected text whole when it contains the user's text", async () => {
+    const harness = await mount();
+    await request(harness, {
+      transform: ([state, message]) => [
+        state!,
+        fromAny<Message, unknown>({
+          ...message!,
+          content: [text('<note>hello world</note>'), text('hello')],
+        }),
+      ],
+    });
+    const { parsed } = await harness.open();
+    expect(conversationContents(parsed)).toStrictEqual(['<note>hello world</note>']);
+  });
+
+  // F3: everything extensions add to the last request counts, also text that depends on
+  // the conversation, labelled as the last request's.
+  it('counts text an extension adds to the last request only, by its whole text', async () => {
+    const harness = await mount();
+    await request(harness, {
+      transform: ([state, message]) => [
+        state!,
+        message!,
+        fromAny<Message, unknown>({ ...message!, content: [text('Triggered by hello: secrets')] }),
+      ],
+    });
+    const { parsed } = await harness.open();
+    expect(conversationContents(parsed)).toStrictEqual(['Triggered by hello: secrets']);
+    expect(changeLabels(parsed)[0]).toMatch(/^Added to the conversation \(last request\)/);
+  });
+
+  // F3: the pi-messages API sends Pi's transcript itself, under payload.context.messages.
+  it('reads the conversation of a pi-messages request', async () => {
+    const harness = await mount();
+    await request(harness, {
+      piMessages: true,
+      transform: ([state, message]) => [
+        state!,
+        fromAny<Message, unknown>({ ...message!, content: [text('ALWAYS '), text('hello')] }),
+      ],
+    });
+    const { parsed } = await harness.open();
+    expect(conversationContents(parsed).map((content) => content?.trim())).toStrictEqual([
+      'ALWAYS',
+    ]);
+  });
+
+  // F4: OpenAI Responses sends Pi's incremental-tools and removal notices as developer
+  // messages; they are tool history, counted in Tools, not extension changes.
+  it('counts the OpenAI Responses tool notices with the tools, not the extensions', async () => {
+    const head: SystemMessage = {
+      role: 'system',
+      content: '',
+      sections: PLAIN_SECTIONS,
+      toolsAdded: TOOLS,
+      timestamp: 0,
+    };
+    const grep: Tool = {
+      name: 'grep',
+      description: 'Search files.',
+      parameters: { type: 'object', properties: {} },
+    };
+    const patch: SystemMessage = {
+      role: 'system',
+      content: '',
+      toolsRemoved: [{ name: 'read' }],
+      toolsAdded: [grep],
+      timestamp: 2,
+    };
+    const messages: Message[] = [head, user([text('hello')]), patch, user([text('next')], 3)];
+    const payload = await capturePayload(messages, true, getModel('openai', 'gpt-5'), {
+      supportsAdditionalTools: true,
+    });
+    const payloadTools = readPayloadTools(payload);
+    const report = buildRequestReport({
+      piSections: PLAIN_SECTIONS,
+      requestMessages: messages,
+      forcedPrompt: undefined,
+      hiddenTools: [],
+      inPlaceSystemMessages: true,
+      payload: readPayloadTexts(payload),
+      ...(payloadTools ? { payloadTools } : {}),
+      piConversation: ['hello', 'next'],
+    });
+    expect(report.extensions.children).toStrictEqual([]);
+    expect(report.toolWire?.content).toContain('incremental tools update');
+    expect(report.toolWire?.content).toContain('no longer available');
+  });
+
+  // F5: hidden declarations of a pi-messages request come from its own transcript.
+  it('takes hidden declarations from a pi-messages request', async () => {
+    const harness = await mount();
+    await request(harness, { hidden: ['read'], payloadTools: TOOLS, piMessages: true });
+    const { parsed } = await harness.open();
+    const tools = parsed.sections.find((entry) => entry.tools);
+    expect(tools?.tools?.active.map((tool) => tool.name)).toContain('read');
+    expect(tools?.label).not.toMatch(/inferred/i);
+  });
+
+  // F5: a payload shape pi-token-burden cannot read gives no certainty about the tools.
+  it('marks the Tools row as inferred for a request it cannot read', async () => {
+    const harness = await mount();
+    await request(harness, {
+      editPayload: (payload) => {
+        for (const key of Object.keys(payload)) {
+          delete payload[key];
+        }
+        payload.custom = 'shape';
+      },
+    });
+    const { parsed } = await harness.open();
+    expect(parsed.sections.find((entry) => entry.tools)?.label).toMatch(/inferred/i);
+  });
+
+  // F8: the header keeps both halves of a replacement.
+  it('keeps the added and removed tokens of a replacement in the Extensions header', async () => {
+    const harness = await mount();
+    await request(harness, {
+      edit: (options) => {
+        options.sections = { ...options.sections, docs: 'Replacement docs.' };
+      },
+    });
+    const { parsed } = await harness.open();
+    const extensions = section(parsed, 'Extensions');
+    const replaced = extensions?.children?.find((child) => child.label.startsWith('Replaced'));
+    const [, removed, added] = /\(−(\d+) \+(\d+)\)/.exec(replaced?.label ?? '') ?? [];
+    expect(removed).toBeDefined();
+    expect(extensions?.label).toBe(`Extensions [+${added ?? ''} −${removed ?? ''}]`);
+  });
+
+  // F9: after a request the rows are the request's. A tool toggle leaves them and the
+  // total as measured and shows its effect as an estimate of the next request.
+  it('keeps the measured rows and total after a tool toggle and shows a next-request estimate', async () => {
+    const harness = await mount();
+    await request(harness);
+    const overlay = await openOverlay(harness);
+    const before = screen(overlay);
+    overlay.handleInput('\u001B[A');
+    overlay.handleInput('\r');
+    overlay.handleInput('\r'); // turn off the largest tool, read
+    overlay.handleInput('\u001B');
+    const after = screen(overlay);
+    expect(harness.live).toStrictEqual(['bash']);
+    const totalLine = (view: string): string | undefined =>
+      view.split('\n').find((line) => line.includes('o200k-base tokens est.'));
+    const toolsLine = (view: string): string | undefined =>
+      view.split('\n').find((line) => line.includes('Tools ['));
+    expect(totalLine(after)).toBe(totalLine(before));
+    expect(toolsLine(after)).toBe(toolsLine(before));
+    expect(after).toMatch(/Next request \(estimate\): [\d,]+ tokens \(−\d+\)/);
+  });
+
+  // F9: a saved skill change does not alter the measured request either.
+  it('keeps the measured total after a skill change is saved, with a next-request estimate', async () => {
+    const harness = await mount();
+    const skillDir = join(harness.agentDir, 'skills', 'alpha');
+    mkdirSync(skillDir, { recursive: true });
+    const filePath = join(skillDir, 'SKILL.md');
+    writeFileSync(
+      filePath,
+      '---\nname: alpha\ndescription: Use alpha for alpha work.\n---\n# Alpha\n',
+    );
+    harness.setBase({
+      ...BASE_INPUT,
+      skills: [
+        {
+          ...ALPHA_SKILL,
+          filePath,
+          baseDir: skillDir,
+          sourceInfo: { ...ALPHA_SKILL.sourceInfo, path: filePath },
+        },
+      ],
+    });
+    await request(harness);
+    const { parsed } = await harness.open();
+    const skillsRow = parsed.sections.findIndex((entry) => entry.label.startsWith('Agent skills'));
+    expect(skillsRow).toBeGreaterThan(-1);
+    const overlay = await openOverlay(harness);
+    const before = screen(overlay);
+    for (let index = 0; index < skillsRow; index += 1) {
+      overlay.handleInput('\u001B[B');
+    }
+    overlay.handleInput('\r'); // skill view
+    overlay.handleInput('\r'); // alpha: Enabled -> Manual
+    overlay.handleInput('\u0013'); // ctrl+s
+    overlay.handleInput('\u001B');
+    const after = screen(overlay);
+    const totalLine = (view: string): string | undefined =>
+      view.split('\n').find((line) => line.includes('o200k-base tokens est.'));
+    expect(totalLine(after)).toBe(totalLine(before));
+    expect(after).toMatch(/Next request \(estimate\): [\d,]+ tokens \(−\d+\)/);
+  });
+
+  // F10: the usage cross-check counts the conversation without the text extensions added
+  // to it, which the Extensions row already counts.
+  it('counts injected conversation text once in the usage cross-check', async () => {
+    const harness = await mount();
+    await request(harness, {
+      transform: ([state, message]) => [
+        state!,
+        fromAny<Message, unknown>({ ...message!, content: [text('ALWAYS '), text('hello')] }),
+      ],
+    });
+    await harness.hook('message_end')({
+      type: 'message_end',
+      message: { role: 'assistant', usage: { input: 9000, cacheRead: 0, cacheWrite: 0 } },
+    });
+    const { options } = await harness.open();
+    const usage = options.notes?.find((note) => note.startsWith('Provider counted')) ?? '';
+    const conversation = /plus ~([\d,]+) of conversation/.exec(usage)?.[1];
+    expect(conversation).toBe(String(estimateTokens('hello')));
   });
 });

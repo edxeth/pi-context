@@ -134,7 +134,41 @@ describe('readPayloadTexts', () => {
   });
 
   it('reads nothing from a payload without a known message list', () => {
-    expect(readPayloadTexts({ model: 'm', context: { messages: [] } })).toBeUndefined();
+    expect(readPayloadTexts({ model: 'm', prompt: 'hello' })).toBeUndefined();
+    expect(readPayloadTools({ model: 'm', prompt: 'hello' })).toBeUndefined();
     expect(readPayloadTexts('text')).toBeUndefined();
+  });
+
+  // The pi-messages API sends Pi's transcript itself under context.messages.
+  it("reads a pi-messages payload: the transcript's prompt, conversation and tool changes", () => {
+    const read = { name: 'read', description: 'Read', parameters: {} };
+    const payload = {
+      model: 'm',
+      context: {
+        messages: [
+          {
+            role: 'system',
+            content: '',
+            sections: { preamble: 'Base.' },
+            toolsAdded: [read],
+            timestamp: 0,
+          },
+          { role: 'user', content: [{ type: 'text', text: 'hello' }] },
+          { role: 'assistant', content: [{ type: 'text', text: 'hi' }] },
+          { role: 'toolResult', content: [{ type: 'text', text: 'output' }] },
+          { role: 'system', content: '', toolsRemoved: [{ name: 'read' }], timestamp: 2 },
+        ],
+      },
+      options: {},
+    };
+    expect(readPayloadTexts(payload)).toStrictEqual({
+      system: ['Base.'],
+      conversation: ['hello', 'output'],
+      transcript: true,
+    });
+    expect(readPayloadTools(payload)).toStrictEqual({
+      names: new Set(['read']),
+      pieces: [[read], [{ name: 'read' }]],
+    });
   });
 });

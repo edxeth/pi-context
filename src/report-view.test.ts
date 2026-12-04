@@ -959,6 +959,44 @@ describe('showReport — tool activation', () => {
   });
 });
 
+describe('showReport — re-enabled marker', () => {
+  // F11 (closure review): a persisted-disabled tool the user turns back on in this
+  // overlay was not re-enabled by another extension.
+  it('does not mark a persisted-disabled tool the user re-enables in the overlay', async () => {
+    const read = { name: 'read', chars: 40, tokens: 10, content: '{"name":"read"}' };
+    const bash = { name: 'bash', chars: 50, tokens: 12, content: '{"name":"bash"}' };
+    const section = (active: (typeof read)[], inactive: (typeof read)[]): PromptSection => ({
+      label: `Tools [2 total, ${String(active.length)} active]`,
+      chars: 90,
+      tokens: active.reduce((sum, tool) => sum + tool.tokens, 0),
+      children: [],
+      tools: { active, inactive },
+    });
+    const overlay = await mountOverlay(
+      {
+        sections: [section([read], [bash])],
+        totalChars: 90,
+        totalTokens: 10,
+        skills: [],
+      },
+      [],
+      undefined,
+      () => section([read, bash], []),
+      ['bash'],
+    );
+    overlay.handleInput('\r'); // Tools view
+    overlay.handleInput('\u001B[B'); // Inactive header
+    overlay.handleInput('\r'); // expand
+    overlay.handleInput('\u001B[B'); // bash
+    overlay.handleInput('\r'); // turn bash on
+
+    const text = stripTerminalSequences(overlay.render(120).join('\n'));
+    expect(text).toContain('Active (2)');
+    expect(text).not.toContain('↻');
+    expect(text).not.toContain('re-enabled by another extension');
+  });
+});
+
 describe('getEditor — editor resolution', () => {
   function withEnv(env: { VISUAL?: string; EDITOR?: string }, fn: () => void): void {
     const savedVisual = process.env.VISUAL;

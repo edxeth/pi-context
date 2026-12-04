@@ -14,7 +14,7 @@ import {
   buildSystemPromptSections,
 } from '../node_modules/@earendil-works/pi-coding-agent/dist/core/system-prompt.js';
 import { estimateTokens, parseSystemPrompt } from './parser.js';
-import { addExtensionsRow, buildRequestReport } from './request-report.js';
+import { addExtensionsRow, alignConversation, buildRequestReport } from './request-report.js';
 import type { PayloadTexts, PromptSection, RequestReportInput } from './types.js';
 
 function skill(name: string): Skill {
@@ -130,7 +130,7 @@ describe('buildRequestReport', () => {
       'Removed <docs>',
       'Added <reply_style>',
       'Added <agent_skills>',
-      'Added to the conversation',
+      'Added to the conversation (last request)',
     ]);
     const withoutDocs = render(withoutSection(buildSystemPromptSections(OPTIONS), 'docs'));
     expect(child(report.extensions, 'Removed <docs>').tokens).toBe(
@@ -432,54 +432,105 @@ describe('Extensions row property', () => {
 
 describe('conversation injections property', () => {
   const piText = fc.constantFrom('hello', 'second block', 'tool output\nline 2', 'ok then');
-  const injected = fc.constantFrom('<note>per request</note>', 'Mode: plan.', DATE_NOTE, '[ctx] ');
+  // Injected texts, some of which contain Pi's texts (F3: overlap must not corrupt them).
+  const injected = fc.constantFrom(
+    '<note>per request</note>',
+    'Mode: plan.',
+    DATE_NOTE,
+    '[ctx] ',
+    '<note>hello again</note>',
+    'Quote: ok then.',
+  );
   const placement = fc.oneof(
     fc.constant({ kind: 'none' as const }),
     fc.record({ kind: fc.constant('block' as const), text: injected }),
     fc.record({ kind: fc.constant('prefix' as const), text: injected }),
     fc.record({ kind: fc.constant('wrap' as const), text: injected, after: injected }),
     fc.constant({ kind: 'edit' as const }),
+    // A conditional injection: only after this text, and quoting it.
+    fc.constant({ kind: 'conditional' as const }),
   );
+  type Placement = typeof placement extends fc.Arbitrary<infer T> ? T : never;
 
-  // Requirement: text inserted into the request (blocks, or text around a message) is
-  // counted exactly once; the user's own text and edits of Pi's messages, which depend on
-  // the conversation, are never counted.
-  it("counts each inserted text once and no text of Pi's conversation", () => {
+  function request(texts: readonly string[], placements: readonly Placement[]) {
+    const sent: string[] = [];
+    const expected: string[] = [];
+    texts.forEach((text, index) => {
+      const place = placements[index] ?? { kind: 'none' as const };
+      if (place.kind === 'block') {
+        sent.push(place.text, text);
+        expected.push(place.text);
+      } else if (place.kind === 'prefix') {
+        sent.push(place.text + text);
+        expected.push(place.text);
+      } else if (place.kind === 'wrap') {
+        sent.push(place.text + text + place.after);
+        expected.push(place.text, place.after);
+      } else if (place.kind === 'edit') {
+        sent.push(text.toUpperCase());
+        expected.push(text.toUpperCase());
+      } else if (place.kind === 'conditional') {
+        sent.push(text, `Triggered by ${text}: details`);
+        expected.push(`Triggered by ${text}: details`);
+      } else {
+        sent.push(text);
+      }
+    });
+    return { sent, expected: expected.filter((text) => text.trim().length > 0) };
+  }
+
+  function contents(texts: readonly string[], sent: readonly string[]): string[] {
+    const piPrompt = buildSystemPrompt(OPTIONS);
+    const report = buildRequestReport(
+      input({ piConversation: texts, payload: { system: [piPrompt], conversation: sent } }),
+    );
+    return (report.extensions.children ?? []).map((entry) => entry.content ?? '');
+  }
+
+  // Requirement (user decision for F3): everything extensions add to the last request is
+  // counted exactly once and whole, also text that quotes Pi's texts, conditional text and
+  // edited text; the user's and Pi's own text never is. Excluded: a Pi text that is not
+  // sent as itself (wrapped or edited) while an injected text quotes it, where the text
+  // alone cannot tell which copy is Pi's.
+  it("counts each added text once and whole, and no text of Pi's conversation", () => {
     fc.assert(
       fc.property(
-        fc.uniqueArray(piText, { minLength: 1, maxLength: 4 }),
+        fc.array(piText, { minLength: 1, maxLength: 4 }),
         fc.array(placement, { minLength: 4, maxLength: 4 }),
         (texts, placements) => {
-          const sent: string[] = [];
-          const expected: string[] = [];
-          texts.forEach((text, index) => {
-            const place = placements[index] ?? { kind: 'none' as const };
-            if (place.kind === 'block') {
-              sent.push(place.text, text);
-              expected.push(place.text);
-            } else if (place.kind === 'prefix') {
-              sent.push(place.text + text);
-              expected.push(place.text);
-            } else if (place.kind === 'wrap') {
-              sent.push(place.text + text + place.after);
-              expected.push(place.text, place.after);
-            } else if (place.kind === 'edit') {
-              sent.push(text.toUpperCase());
-            } else {
-              sent.push(text);
-            }
-          });
-          const piPrompt = buildSystemPrompt(OPTIONS);
-          const report = buildRequestReport(
-            input({ piConversation: texts, payload: { system: [piPrompt], conversation: sent } }),
+          const { sent, expected } = request(texts, placements);
+          fc.pre(
+            texts.every((text, index) => {
+              const kind = placements[index]?.kind;
+              const notSentAsItself = kind === 'prefix' || kind === 'wrap' || kind === 'edit';
+              return !notSentAsItself || expected.every((added) => !added.includes(text));
+            }),
           );
-          const children = report.extensions.children ?? [];
-          expect(children.map((entry) => entry.content)).toStrictEqual(
-            expected.filter((text) => text.trim().length > 0),
-          );
-          for (const entry of children) {
-            for (const text of texts) {
-              expect(entry.content).not.toContain(text);
+          expect(contents(texts, sent)).toStrictEqual(expected);
+        },
+      ),
+    );
+  });
+
+  // Requirement: no character is counted both as Pi's and as added, every added piece is
+  // sent text, and a sent text that holds no Pi text is counted whole.
+  it('never counts a character twice and counts text without Pi text whole', () => {
+    fc.assert(
+      fc.property(
+        fc.array(piText, { minLength: 1, maxLength: 4 }),
+        fc.array(placement, { minLength: 4, maxLength: 4 }),
+        (texts, placements) => {
+          const { sent } = request(texts, placements);
+          const { inserted, matched } = alignConversation(texts, sent);
+          const length = (list: readonly string[]): number =>
+            list.reduce((sum, text) => sum + text.length, 0);
+          expect(length(inserted) + length(matched)).toBeLessThanOrEqual(length(sent));
+          for (const piece of inserted) {
+            expect(sent.some((text) => text.includes(piece))).toBe(true);
+          }
+          for (const text of sent) {
+            if (text.trim().length > 0 && texts.every((pi) => !text.includes(pi))) {
+              expect(inserted).toContain(text);
             }
           }
         },

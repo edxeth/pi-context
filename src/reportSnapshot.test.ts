@@ -5,6 +5,7 @@ import type { SystemMessage } from '@earendil-works/pi-ai';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
 
 import { estimateTokens } from './parser.js';
+import { readPayloadTexts, readPayloadTools } from './readPayloadTexts.js';
 import { reportSnapshot } from './reportSnapshot.js';
 import type { RequestSnapshot } from './types.js';
 
@@ -17,6 +18,14 @@ const PI_STATE: SystemMessage = {
     cwd: '<cwd>\n/repo\n</cwd>',
   },
   timestamp: 0,
+};
+
+const PAYLOAD = {
+  system: [{ type: 'text', text: 'You are pi.\n\n<cwd>\n/repo\n</cwd>' }],
+  messages: [
+    { role: 'user', content: [{ type: 'text', text: 'hello' }] },
+    { role: 'user', content: 'extension message' },
+  ],
 };
 
 describe('reportSnapshot', () => {
@@ -49,36 +58,21 @@ describe('reportSnapshot', () => {
     );
     const snapshot: RequestSnapshot = {
       takenAt: 0,
-      messages: [
-        { ...PI_STATE, sections: withoutDocs },
-        { role: 'user', content: [{ type: 'text', text: 'hello' }], timestamp: 1 },
-        {
-          role: 'custom',
-          customType: 'note',
-          content: 'extension message',
-          display: false,
-          timestamp: 2,
-        },
-      ],
+      // The recorder keeps system messages whole and the others by role.
+      messages: [{ ...PI_STATE, sections: withoutDocs }, { role: 'user' }, { role: 'custom' }],
       leafId,
       forcedPrompt: undefined,
       hiddenTools: [],
       blockImages: false,
       model: { inPlaceSystemMessages: false },
+      skillInvocation: new Map(),
       payload: {
-        system: [{ type: 'text', text: 'You are pi.\n\n<cwd>\n/repo\n</cwd>' }],
-        messages: [
-          { role: 'user', content: [{ type: 'text', text: 'hello' }] },
-          { role: 'user', content: 'extension message' },
-        ],
+        texts: readPayloadTexts(PAYLOAD),
+        tools: readPayloadTools(PAYLOAD),
       },
     };
 
-    const { report, conversationTokens } = reportSnapshot(
-      snapshot,
-      session.getEntries(),
-      undefined,
-    );
+    const { report, conversationTokens } = reportSnapshot(snapshot, session.getEntries());
 
     expect(report.extensions.children?.map((child) => child.label)).toStrictEqual([
       'Removed <docs>',

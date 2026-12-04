@@ -17,8 +17,8 @@
  *   3. add each request section Pi lacks, and each replacement, in request order.
  * A replaced section's removal and addition show as one "Replaced" row. Then the text the
  * provider payload adds: system text that differs from the transcript (positive or
- * negative), and conversation text inserted into the request beyond Pi's own conversation
- * (the per-request injections, such as a date note in the first user message).
+ * negative), and every text the last request's conversation carries beyond Pi's own
+ * conversation (inserted blocks and messages, text around Pi's texts, edited texts).
  */
 
 import {
@@ -244,65 +244,258 @@ function preview(text: string): string {
   return flat.length > 40 ? `${flat.slice(0, 39)}…` : flat;
 }
 
-/** `text` without any of the `known` texts in it. */
-function withoutKnown(text: string, known: readonly string[]): string {
-  return known.reduce((rest, candidate) => rest.split(candidate).join(''), text);
+/** True when `text` is only whole `known` texts and whitespace: Pi's own text repeated or joined. */
+function onlyKnown(text: string, known: readonly string[]): boolean {
+  const longestFirst = known.toSorted((left, right) => right.length - left.length);
+  return (
+    longestFirst.reduce((rest, candidate) => rest.split(candidate).join(''), text).trim() === ''
+  );
+}
+
+/** How the request's conversation texts divide into Pi's own texts and added text. */
+interface ConversationAlignment {
+  /** Text the request carries beyond Pi's conversation, one entry per contiguous piece. */
+  readonly inserted: readonly string[];
+  /** Pi's own conversation texts the request carries. */
+  readonly matched: readonly string[];
+}
+
+/** Where a Pi text is sent: in which sent text, from which character. */
+interface Placement {
+  readonly sent: number;
+  readonly start: number;
 }
 
 /**
- * The text the request inserts into the conversation, measured against Pi's own
- * conversation `pi` (what Pi's converter makes of Pi's messages, before any handler).
- * Payload texts are matched to Pi's texts in order:
- *   - a payload text holding Pi texts: the text around them is inserted (a wrapper, such
- *     as a note before the user's message); the user's text itself is not counted;
- *   - a payload text holding no Pi text, while Pi's next text is sent later: an inserted
- *     block or message, counted;
- *   - a payload text holding no Pi text in place of Pi's next text: an edit of the
- *     conversation (it depends on what was said), not counted.
- * Pi texts the payload lacks are conversation edits too and are not counted.
+ * Pairs of a Pi text and a sent text that are equal and each unique on its side, as the
+ * longest chain in order (patience diff): anchors no duplicate can make ambiguous.
  */
-function conversationChanges(pi: readonly string[], sent: readonly string[]): PromptSectionChild[] {
-  const piTexts = pi.filter((text) => text.trim().length > 0);
-  const known = piTexts.toSorted((left, right) => right.length - left.length);
-  const inserted: string[] = [];
-  let next = 0;
-  sent.forEach((text, index) => {
-    let first = next;
-    while (first < piTexts.length && !text.includes(piTexts[first] ?? '')) {
-      first += 1;
+function uniqueAnchors(pi: readonly string[], sent: readonly string[]): [number, number][] {
+  const count = (texts: readonly string[]): Map<string, number> => {
+    const counts = new Map<string, number>();
+    for (const text of texts) {
+      counts.set(text, (counts.get(text) ?? 0) + 1);
     }
-    if (first === piTexts.length) {
-      const expected = piTexts[next];
-      const sentLater =
-        expected !== undefined && sent.slice(index + 1).some((later) => later.includes(expected));
-      if (expected === undefined || sentLater) {
-        inserted.push(withoutKnown(text, known));
+    return counts;
+  };
+  const piCounts = count(pi);
+  const sentCounts = count(sent);
+  const pairs = pi.flatMap((text, index): [number, number][] =>
+    piCounts.get(text) === 1 && sentCounts.get(text) === 1 ? [[index, sent.indexOf(text)]] : [],
+  );
+  // Longest chain whose sent indices increase, with links to rebuild it.
+  interface Link {
+    readonly pair: [number, number];
+    readonly previous: Link | undefined;
+  }
+  const tails: Link[] = [];
+  for (const pair of pairs) {
+    let low = 0;
+    let high = tails.length;
+    while (low < high) {
+      const middle = Math.floor((low + high) / 2);
+      if ((tails[middle]?.pair[1] ?? 0) < pair[1]) {
+        low = middle + 1;
       } else {
-        next += 1;
+        high = middle;
       }
+    }
+    tails[low] = { pair, previous: low > 0 ? tails[low - 1] : undefined };
+  }
+  const chain: [number, number][] = [];
+  for (let link = tails.at(-1); link; link = link.previous) {
+    chain.unshift(link.pair);
+  }
+  return chain;
+}
+
+/** Above this many Pi-by-sent cells, a window is aligned greedily, in order. */
+const ALIGNMENT_CELLS = 250_000;
+
+/** Pi's texts of one window, and the sent texts they are placed in. */
+interface AlignmentWindow {
+  readonly pi: readonly string[];
+  readonly sent: readonly string[];
+  readonly piStart: number;
+  readonly sentStart: number;
+}
+
+/** Place a window's Pi texts in order, each in the first sent text that holds it. */
+function placeGreedily(window: AlignmentWindow, placements: (Placement | undefined)[]): void {
+  let column = 0;
+  let offset = 0;
+  window.pi.forEach((text, row) => {
+    for (let candidate = column; candidate < window.sent.length; candidate += 1) {
+      const start = (window.sent[candidate] ?? '').indexOf(text, candidate === column ? offset : 0);
+      if (start !== -1) {
+        placements[window.piStart + row] = { sent: window.sentStart + candidate, start };
+        column = candidate;
+        offset = start + text.length;
+        return;
+      }
+    }
+  });
+}
+
+/**
+ * Place a window's Pi texts in its sent texts, in order and one per sent text, keeping the
+ * placement with the best score: 2 for a Pi text that is a whole sent text, 1 for one
+ * inside a sent text (a wrapper around it).
+ */
+function placeWindow(window: AlignmentWindow, placements: (Placement | undefined)[]): void {
+  const rows = window.pi.length;
+  const columns = window.sent.length;
+  if (rows === 0 || columns === 0) {
+    return;
+  }
+  if (rows * columns > ALIGNMENT_CELLS) {
+    placeGreedily(window, placements);
+    return;
+  }
+  const gain = (row: number, column: number): number => {
+    const text = window.pi[row] ?? '';
+    const candidate = window.sent[column] ?? '';
+    if (candidate === text) {
+      return 2;
+    }
+    return candidate.includes(text) ? 1 : 0;
+  };
+  // The best score for pi[row..] in sent[column..], flattened.
+  const width = columns + 1;
+  const score = new Uint32Array((rows + 1) * width);
+  const at = (row: number, column: number): number => score[row * width + column] ?? 0;
+  for (let row = rows - 1; row >= 0; row -= 1) {
+    for (let column = columns - 1; column >= 0; column -= 1) {
+      const placed = gain(row, column);
+      score[row * width + column] = Math.max(
+        at(row + 1, column),
+        at(row, column + 1),
+        placed > 0 ? placed + at(row + 1, column + 1) : 0,
+      );
+    }
+  }
+  let row = 0;
+  let column = 0;
+  while (row < rows && column < columns) {
+    const placed = gain(row, column);
+    const best = at(row, column);
+    if (placed > 0 && best === placed + at(row + 1, column + 1)) {
+      const start = (window.sent[column] ?? '').indexOf(window.pi[row] ?? '');
+      placements[window.piStart + row] = { sent: window.sentStart + column, start };
+      row += 1;
+      column += 1;
+    } else if (best === at(row + 1, column)) {
+      row += 1;
+    } else {
+      column += 1;
+    }
+  }
+}
+
+/**
+ * Place each Pi text still unplaced between its placed neighbours, after the text before
+ * it: a provider that joins Pi's texts sends several in one sent text.
+ */
+function placeJoined(
+  pi: readonly string[],
+  sent: readonly string[],
+  placements: (Placement | undefined)[],
+): void {
+  pi.forEach((text, index) => {
+    if (placements[index]) {
       return;
     }
-    let cursor = 0;
-    let matched = first;
-    for (; matched < piTexts.length; matched += 1) {
-      const at = text.indexOf(piTexts[matched] ?? '', cursor);
-      if (at === -1) {
-        break;
+    const beforeIndex = placements.slice(0, index).findLastIndex((placement) => placement);
+    const before = placements[beforeIndex];
+    const after = placements.slice(index + 1).find((placement) => placement !== undefined);
+    const first = before?.sent ?? 0;
+    const last = after?.sent ?? sent.length - 1;
+    for (let candidate = first; candidate <= last; candidate += 1) {
+      const from =
+        before && candidate === before.sent ? before.start + (pi[beforeIndex]?.length ?? 0) : 0;
+      const start = (sent[candidate] ?? '').indexOf(text, from);
+      const end = after && candidate === after.sent ? after.start : Infinity;
+      if (start !== -1 && start + text.length <= end) {
+        placements[index] = { sent: candidate, start };
+        return;
       }
-      inserted.push(withoutKnown(text.slice(cursor, at), known));
-      cursor = at + (piTexts[matched] ?? '').length;
     }
-    inserted.push(withoutKnown(text.slice(cursor), known));
-    next = matched;
   });
-  return inserted
-    .filter((text) => text.trim().length > 0)
-    .map((text) => ({
-      label: `Added to the conversation: "${preview(text)}"`,
-      chars: text.length,
-      tokens: estimateTokens(text),
-      content: text,
-    }));
+}
+
+/**
+ * Align the request's conversation texts `sent` with Pi's own conversation `pi` (what
+ * Pi's converter makes of Pi's messages, before any handler), as spans:
+ *   1. Pi texts equal to a sent text, each unique on both sides, anchor the alignment;
+ *   2. between anchors, each Pi text is placed in order, as a whole sent text or inside
+ *      one (the text around it there is a wrapper), with the placement that keeps most
+ *      of Pi's texts whole: a duplicate of Pi's text never takes another's place;
+ *   3. every sent text outside those spans is added text, kept whole: an inserted block
+ *      or message, or an edited text. A piece that holds only Pi's texts and whitespace
+ *      (Pi's text repeated or joined by the provider) is Pi's.
+ * Pi texts placed nowhere are not sent (an extension removed or edited them).
+ */
+export function alignConversation(
+  pi: readonly string[],
+  sent: readonly string[],
+): ConversationAlignment {
+  const piTexts = pi.filter((text) => text.trim().length > 0);
+  const placements: (Placement | undefined)[] = piTexts.map(() => undefined);
+  const anchors: [number, number][] = [
+    ...uniqueAnchors(piTexts, sent),
+    [piTexts.length, sent.length],
+  ];
+  let piStart = 0;
+  let sentStart = 0;
+  for (const [piIndex, sentIndex] of anchors) {
+    placeWindow(
+      {
+        pi: piTexts.slice(piStart, piIndex),
+        sent: sent.slice(sentStart, sentIndex),
+        piStart,
+        sentStart,
+      },
+      placements,
+    );
+    if (piIndex < piTexts.length) {
+      placements[piIndex] = { sent: sentIndex, start: 0 };
+    }
+    piStart = piIndex + 1;
+    sentStart = sentIndex + 1;
+  }
+  placeJoined(piTexts, sent, placements);
+
+  const spans: [number, number][][] = sent.map(() => []);
+  const matched: string[] = [];
+  piTexts.forEach((text, index) => {
+    const placement = placements[index];
+    if (placement) {
+      spans[placement.sent]?.push([placement.start, placement.start + text.length]);
+      matched.push(text);
+    }
+  });
+
+  const inserted = sent.flatMap((text, index) => {
+    const pieces: string[] = [];
+    let start = 0;
+    for (const [spanStart, spanEnd] of spans[index] ?? []) {
+      pieces.push(text.slice(start, spanStart));
+      start = spanEnd;
+    }
+    pieces.push(text.slice(start));
+    return pieces.filter((piece) => piece.trim().length > 0 && !onlyKnown(piece, piTexts));
+  });
+  return { inserted, matched };
+}
+
+/** One row per text the request adds to Pi's conversation. */
+function conversationChanges(inserted: readonly string[]): PromptSectionChild[] {
+  return inserted.map((text) => ({
+    label: `Added to the conversation (last request): "${preview(text)}"`,
+    chars: text.length,
+    tokens: estimateTokens(text),
+    content: text,
+  }));
 }
 
 function signedTotal(children: readonly PromptSectionChild[], sign: 1 | -1): number {
@@ -312,17 +505,25 @@ function signedTotal(children: readonly PromptSectionChild[], sign: 1 | -1): num
   );
 }
 
+/** Tokens the changes add and remove; a replacement counts in both. */
+interface ChangeTotals {
+  readonly added: number;
+  readonly removed: number;
+}
+
+function totalsOf(steps: readonly PromptSectionChild[]): ChangeTotals {
+  return { added: signedTotal(steps, 1), removed: signedTotal(steps, -1) };
+}
+
 /**
- * One Extensions Budget Section from its change rows. `steps` are the rows before
+ * One Extensions Budget Section from its change rows. `totals` come from the rows before
  * replacements were merged, so the header's added and removed tokens count both halves.
  */
 function extensionsSection(
   children: PromptSectionChild[],
   note: string,
-  steps: readonly PromptSectionChild[] = children,
+  { added, removed }: ChangeTotals = totalsOf(children),
 ): PromptSection {
-  const added = signedTotal(steps, 1);
-  const removed = signedTotal(steps, -1);
   return {
     label: `Extensions [+${String(added)} −${String(-removed)}]`,
     chars: children.reduce((sum, child) => sum + child.chars, 0),
@@ -338,10 +539,15 @@ const ATTRIBUTION_NOTE =
 /**
  * Give the parsed prompt its Extensions row: the parser's extension-section rows move
  * into it as additions, and `changes`, the request's changes measured outside the parsed
- * text, join them and count toward the total. No Extensions row when there is nothing
- * to show and no request was measured.
+ * text, join them and count toward the total; `totals` are their added and removed
+ * tokens, both halves of each replacement. No Extensions row when there is nothing to
+ * show and no request was measured.
  */
-export function addExtensionsRow(parsed: ParsedPrompt, changes: PromptSection | undefined): void {
+export function addExtensionsRow(
+  parsed: ParsedPrompt,
+  changes: PromptSection | undefined,
+  totals?: ChangeTotals,
+): void {
   const moved: PromptSectionChild[] = [];
   const kept: PromptSection[] = [];
   for (const section of parsed.sections) {
@@ -360,27 +566,44 @@ export function addExtensionsRow(parsed: ParsedPrompt, changes: PromptSection | 
   if (!changes && moved.length === 0) {
     return;
   }
+  const changeTotals = totals ?? totalsOf(changes?.children ?? []);
+  const movedTotals = totalsOf(moved);
   parsed.sections = [
     ...kept,
-    extensionsSection([...moved, ...(changes?.children ?? [])], ATTRIBUTION_NOTE),
+    extensionsSection([...moved, ...(changes?.children ?? [])], ATTRIBUTION_NOTE, {
+      added: movedTotals.added + changeTotals.added,
+      removed: movedTotals.removed + changeTotals.removed,
+    }),
   ];
   parsed.totalTokens += changes?.tokens ?? 0;
   parsed.totalChars += changes?.chars ?? 0;
 }
 
-/** The tools a request's loadout selected, and those whose declarations it left out. */
+/**
+ * The tools a request's loadout selected, and those whose declarations it left out. When
+ * the payload's tools cannot be read, the hidden ones are the run's first turn's, which a
+ * later turn's loadout may have changed: `inferred` is then true.
+ */
 export function requestToolState(
   messages: RequestReportInput['requestMessages'],
   payloadTools: PayloadTools | undefined,
   fallbackHidden: readonly string[],
-): { selected: string[]; hidden: string[] } {
+): { selected: string[]; hidden: string[]; inferred: boolean } {
   const selected = getCurrentTools(messages).map((tool) => tool.name);
   if (!payloadTools) {
-    return { selected, hidden: selected.filter((name) => fallbackHidden.includes(name)) };
+    return {
+      selected,
+      hidden: selected.filter((name) => fallbackHidden.includes(name)),
+      inferred: true,
+    };
   }
   // Claude Code OAuth requests rename tools by case (read -> Read).
   const sent = new Set([...payloadTools.names].map((name) => name.toLowerCase()));
-  return { selected, hidden: selected.filter((name) => !sent.has(name.toLowerCase())) };
+  return {
+    selected,
+    hidden: selected.filter((name) => !sent.has(name.toLowerCase())),
+    inferred: false,
+  };
 }
 
 /** Estimated tokens, characters and text of everything a payload sends to declare tools. */
@@ -407,12 +630,20 @@ export function buildRequestReport(input: RequestReportInput): RequestReport {
       : forcedChanges(piPrompt, input.forcedPrompt);
 
   const pieces = systemPieces(input, requestPrompt);
+  let piConversationSent = input.piConversation;
   if (input.payload) {
-    const systemChange = payloadSystemChange(pieces, input.payload.system);
+    // A transcript payload (pi-messages) carries the prompt as Pi's current state.
+    const expected = input.payload.transcript === true ? [requestPrompt] : pieces;
+    const systemChange = payloadSystemChange(
+      expected.filter((text) => text.length > 0),
+      input.payload.system,
+    );
     if (systemChange) {
       steps.push(systemChange);
     }
-    steps.push(...conversationChanges(input.piConversation, input.payload.conversation));
+    const conversation = alignConversation(input.piConversation, input.payload.conversation);
+    steps.push(...conversationChanges(conversation.inserted));
+    piConversationSent = conversation.matched;
   }
 
   const updatesTokens = tokensOf(pieces) - estimateTokens(requestPrompt);
@@ -437,7 +668,9 @@ export function buildRequestReport(input: RequestReportInput): RequestReport {
 
   return {
     piPrompt,
-    extensions: extensionsSection(mergeReplacements(steps), ATTRIBUTION_NOTE, steps),
+    extensions: extensionsSection(mergeReplacements(steps), ATTRIBUTION_NOTE, totalsOf(steps)),
+    extensionTotals: totalsOf(steps),
+    piConversationSent,
     ...(promptUpdates ? { promptUpdates } : {}),
     declaredTools,
     ...(input.payloadTools ? { toolWire: toolWire(input.payloadTools) } : {}),
