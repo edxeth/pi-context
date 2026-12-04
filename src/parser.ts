@@ -1,13 +1,16 @@
 /**
  * Parse the assembled system prompt into measurable sections.
  *
- * The system prompt built by pi follows a predictable structure:
- *   1. Base prompt (tools, guidelines, pi docs reference)
- *   2. Optional SYSTEM.md / APPEND_SYSTEM.md content
+ * The system prompt built by pi follows a predictable structure. Current pi
+ * wraps each part after the preamble in a tag (`<tools>`, `<rules>`,
+ * `<docs>`, `<addendum>`, `<project_context>`, `<skills>`, `<cwd>`);
+ * older pi rendered the same parts untagged:
+ *   1. Base prompt (built-in or SYSTEM.md; tools, guidelines, pi docs reference)
+ *   2. Optional APPEND_SYSTEM.md content
  *   3. Project Context (AGENTS.md files, each under `## <path>` or
  *      `<project_instructions path="...">`)
  *   4. Skills preamble + available-skills block
- *   5. Date/time + cwd metadata footer
+ *   5. Date/time + cwd metadata footer (`<cwd>` in the tagged shape)
  *   6. Runtime-appended trailing text (injected skill catalogs carved into
  *      the Agent skills section; the rest absorbed into the System prompt row)
  */
@@ -369,14 +372,9 @@ function findInjectedSkillCatalogs(
   return catalogs;
 }
 
-/** Fold a rewrite-region span into the System prompt section. */
-function absorbTrailingSpan(
-  target: PromptSection,
-  prompt: string,
-  start: number,
-  end: number,
-): void {
-  const span = measureSpan('System prompt [SYSTEM.md]', prompt, start, end);
+/** Fold a span outside the base prompt span into the System prompt section. */
+function absorbSpan(target: PromptSection, prompt: string, start: number, end: number): void {
+  const span = measureSpan(target.label, prompt, start, end);
   target.tokens += span.tokens;
   target.chars += span.chars;
   target.content = (target.content ?? '') + (span.content ?? '');
@@ -502,23 +500,30 @@ function findSkillsSectionEnd(
   return promptLength;
 }
 
-// ---------------------------------------------------------------------------
-// Main parser
-// ---------------------------------------------------------------------------
+interface Span {
+  start: number;
+  end: number;
+}
+
+/** Where each System prompt row sits in the prompt; absent spans have no row. */
+interface PromptLayout {
+  /** Pi's base prompt, from the start of the prompt. */
+  base: Span;
+  /** Further spans folded into the System prompt row. */
+  baseExtras: Span[];
+  extraSystem?: Span & { label: string };
+  context?: Span;
+  skills?: Span;
+  metadata?: Span;
+  /** Start of the text that runtime rewrites appended after the metadata footer. */
+  rewriteStart?: number;
+}
 
 /**
- * Parse a system prompt string into sections with token estimates.
- *
- * Uses known structural markers emitted by `buildSystemPrompt()`:
- *   - `# Project Context` heading or `<project_context>` wrapper
- *   - `The following skills provide specialized instructions` preamble
- *   - `<available_skills>` / `</available_skills>` XML block
- *   - `Current date:` / `Current date and time:` footer
+ * Layout of the untagged prompt shape Pi rendered before tagged sections:
+ * `# Project Context`, a skills preamble, and a `Current ...:` footer.
  */
-export function parseSystemPrompt(prompt: string, options?: SystemPromptOptions): ParsedPrompt {
-  const sections: PromptSection[] = [];
-  const skills: SkillEntry[] = [];
-
+function findLegacyLayout(prompt: string, options?: SystemPromptOptions): PromptLayout {
   const metadataFooter = findMetadataFooter(prompt);
   // Depth-aware footer start keeps extension blocks from shifting boundaries;
   // the marker fallback preserves legacy behavior when no footer line exists.
@@ -532,10 +537,8 @@ export function parseSystemPrompt(prompt: string, options?: SystemPromptOptions)
   const skillsPreambleIdx = nativeCatalogSearch.indexOf(
     '\n\nThe following skills provide specialized instructions',
   );
-  const availableSkillsStart = nativeCatalogSearch.indexOf('<available_skills>');
   const availableSkillsEnd = nativeCatalogSearch.indexOf('</available_skills>');
 
-  // 1. Base system prompt
   // `customPrompt` positions the span only when the prompt still starts with
   // it; a `before_agent_start` rewrite can replace the whole string while the
   // structured options still report the base inputs.
@@ -547,41 +550,200 @@ export function parseSystemPrompt(prompt: string, options?: SystemPromptOptions)
   const nextSectionStart =
     projectCtxIdx === -1 ? firstPositive(skillsPreambleIdx, dateLineIdx) : projectCtxIdx;
 
-  let baseSectionEnd = baseEnd >= 0 ? baseEnd : prompt.length;
-  let systemGapStart = -1;
-  let systemGapEnd = -1;
+  const layout: PromptLayout = {
+    base: { start: 0, end: baseEnd >= 0 ? baseEnd : prompt.length },
+    baseExtras: [],
+  };
 
   if (baseEnd >= 0 && nextSectionStart >= 0 && nextSectionStart > baseEnd) {
     const gap = prompt.slice(baseEnd, nextSectionStart);
     if (gap.trim().length > 0) {
-      systemGapStart = baseEnd;
-      systemGapEnd = nextSectionStart;
+      layout.extraSystem = {
+        start: baseEnd,
+        end: nextSectionStart,
+        label: options?.appendSystemPrompt
+          ? 'Extra system prompt [APPEND_SYSTEM.md]'
+          : 'Extra system prompt [SYSTEM.md / APPEND_SYSTEM.md]',
+      };
     } else {
-      baseSectionEnd = nextSectionStart;
+      layout.base.end = nextSectionStart;
     }
   }
 
-  const systemSection = measureSpan('System prompt [SYSTEM.md]', prompt, 0, baseSectionEnd);
+  if (projectCtxIdx !== -1) {
+    const contextEndBoundary = firstPositive(skillsPreambleIdx, dateLineIdx);
+    layout.context = {
+      start: projectCtxIdx,
+      end: contextEndBoundary >= 0 ? contextEndBoundary : prompt.length,
+    };
+  }
+
+  if (skillsPreambleIdx !== -1) {
+    layout.skills = {
+      start: skillsPreambleIdx,
+      end: findSkillsSectionEnd(availableSkillsEnd, dateLineIdx, prompt.length),
+    };
+  }
+
+  if (dateLineIdx !== -1) {
+    const metadataEnd = metadataFooter ? metadataFooter.end : prompt.length;
+    layout.metadata = { start: dateLineIdx, end: metadataEnd };
+    layout.rewriteStart = metadataEnd;
+  }
+
+  return layout;
+}
+
+/** Opening line of a tagged section, with the "\n\n" separator before it. */
+const TAGGED_SECTION_START_PATTERN = /\n\n<([a-z][a-z0-9_-]*)>\n/y;
+
+/** First tagged section Pi renders after the preamble. */
+const FIRST_PI_SECTION_PATTERN = /\n\n<(?:tools|rules|docs|addendum|project_context|skills|cwd)>\n/;
+
+/** Pi sections that get their own row; other sections fold into the System prompt row. */
+const PI_ROW_SECTIONS = new Set(['addendum', 'project_context', 'skills', 'cwd']);
+
+function startsTaggedSection(prompt: string, index: number): boolean {
+  TAGGED_SECTION_START_PATTERN.lastIndex = index;
+  return TAGGED_SECTION_START_PATTERN.test(prompt);
+}
+
+/**
+ * End of the tagged section `name` whose content starts at `contentStart`:
+ * the first `\n</name>` that ends the prompt or precedes the next section,
+ * else the first `\n</name>` at all (text a rewrite appended may follow it).
+ */
+function findTaggedSectionEnd(prompt: string, name: string, contentStart: number): number {
+  const close = `\n</${name}>`;
+  let fallback = -1;
+  for (
+    let idx = prompt.indexOf(close, contentStart);
+    idx !== -1;
+    idx = prompt.indexOf(close, idx + 1)
+  ) {
+    const end = idx + close.length;
+    if (end === prompt.length || startsTaggedSection(prompt, end)) {
+      return end;
+    }
+    if (fallback === -1) {
+      fallback = end;
+    }
+  }
+  return fallback;
+}
+
+/**
+ * Layout of the tagged prompt shape: Pi's `buildSystemPrompt` joins its
+ * sections with "\n\n" and wraps each section after the preamble in a tag
+ * (`<tools>`, `<rules>`, `<docs>`, `<addendum>`, `<project_context>`,
+ * `<skills>`, `<cwd>`). Each row owns the separator before its section.
+ * Returns null unless the sections run from the preamble to a `<cwd>`
+ * section; text after `<cwd>` is the rewrite region.
+ */
+function findTaggedLayout(prompt: string, options?: SystemPromptOptions): PromptLayout | null {
+  const customPrompt = options?.customPrompt;
+  const preambleEnd =
+    customPrompt && prompt.startsWith(customPrompt)
+      ? customPrompt.length
+      : (FIRST_PI_SECTION_PATTERN.exec(prompt)?.index ?? -1);
+  if (preambleEnd === -1) {
+    return null;
+  }
+
+  const blocks: (Span & { name: string })[] = [];
+  let cursor = preambleEnd;
+  while (!blocks.some((block) => block.name === 'cwd')) {
+    TAGGED_SECTION_START_PATTERN.lastIndex = cursor;
+    const match = TAGGED_SECTION_START_PATTERN.exec(prompt);
+    if (!match) {
+      break;
+    }
+    const name = getRequiredItem(match, 1);
+    const end = findTaggedSectionEnd(prompt, name, cursor + match[0].length);
+    if (end === -1) {
+      break;
+    }
+    blocks.push({ name, start: cursor, end });
+    cursor = end;
+  }
+
+  const cwd = blocks.find((block) => block.name === 'cwd');
+  if (!cwd) {
+    return null;
+  }
+
+  const rows = new Map<string, Span>();
+  const baseExtras: Span[] = [];
+  for (const block of blocks) {
+    if (PI_ROW_SECTIONS.has(block.name) && !rows.has(block.name)) {
+      rows.set(block.name, { start: block.start, end: block.end });
+    } else if (rows.size > 0) {
+      baseExtras.push({ start: block.start, end: block.end });
+    }
+  }
+  const firstRowStart = getRequiredItem(
+    blocks,
+    blocks.findIndex((block) => rows.has(block.name)),
+  ).start;
+  const addendum = rows.get('addendum');
+
+  return {
+    base: { start: 0, end: firstRowStart },
+    baseExtras,
+    extraSystem: addendum && { ...addendum, label: 'Extra system prompt [APPEND_SYSTEM.md]' },
+    context: rows.get('project_context'),
+    skills: rows.get('skills'),
+    metadata: cwd,
+    rewriteStart: cwd.end,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Main parser
+// ---------------------------------------------------------------------------
+
+/**
+ * Parse a system prompt string into sections with token estimates.
+ *
+ * Reads Pi's tagged section shape (`<addendum>`, `<project_context>`,
+ * `<skills>`, `<cwd>`, ...) and falls back to the untagged shape's markers:
+ *   - `# Project Context` heading or `<project_context>` wrapper
+ *   - `The following skills provide specialized instructions` preamble
+ *   - `<available_skills>` / `</available_skills>` XML block
+ *   - `Current date:` / `Current date and time:` footer
+ */
+export function parseSystemPrompt(prompt: string, options?: SystemPromptOptions): ParsedPrompt {
+  const sections: PromptSection[] = [];
+  const skills: SkillEntry[] = [];
+
+  const layout = findTaggedLayout(prompt, options) ?? findLegacyLayout(prompt, options);
+
+  // 1. Base system prompt: SYSTEM.md when a custom prompt replaces Pi's own.
+  const systemSection = measureSpan(
+    options?.customPrompt ? 'System prompt [SYSTEM.md]' : 'System prompt [built-in]',
+    prompt,
+    layout.base.start,
+    layout.base.end,
+  );
+  for (const extra of layout.baseExtras) {
+    absorbSpan(systemSection, prompt, extra.start, extra.end);
+  }
   sections.push(systemSection);
 
-  if (systemGapStart >= 0 && systemGapEnd >= 0) {
+  if (layout.extraSystem) {
     sections.push(
       measureSpan(
-        options?.appendSystemPrompt
-          ? 'Extra system prompt [APPEND_SYSTEM.md]'
-          : 'Extra system prompt [SYSTEM.md / APPEND_SYSTEM.md]',
+        layout.extraSystem.label,
         prompt,
-        systemGapStart,
-        systemGapEnd,
+        layout.extraSystem.start,
+        layout.extraSystem.end,
       ),
     );
   }
 
   // 2. Project Context / AGENTS.md and CLAUDE.md files
-  if (projectCtxIdx !== -1) {
-    const contextStart = projectCtxIdx;
-    const contextEndBoundary = firstPositive(skillsPreambleIdx, dateLineIdx);
-    const contextEnd = contextEndBoundary >= 0 ? contextEndBoundary : prompt.length;
+  if (layout.context) {
+    const { start: contextStart, end: contextEnd } = layout.context;
     const contextBlock = prompt.slice(contextStart, contextEnd);
     const structuredContextPaths = options?.contextFiles
       ? new Set(options.contextFiles.map((file) => file.path))
@@ -620,9 +782,15 @@ export function parseSystemPrompt(prompt: string, options?: SystemPromptOptions)
   // same section so the report owns exactly one Agent skills row.
   let skillsSection: PromptSection | null = null;
   let skillsChildren: ChildRow[] = [];
-  if (skillsPreambleIdx !== -1) {
-    const skillsSectionStart = skillsPreambleIdx;
-    const skillsSectionEnd = findSkillsSectionEnd(availableSkillsEnd, dateLineIdx, prompt.length);
+  if (layout.skills) {
+    const { start: skillsSectionStart, end: skillsSectionEnd } = layout.skills;
+    const skillsBlock = prompt.slice(skillsSectionStart, skillsSectionEnd);
+    const availableSkillsOffset = skillsBlock.indexOf('<available_skills>');
+    const availableSkillsStart =
+      availableSkillsOffset === -1 ? -1 : skillsSectionStart + availableSkillsOffset;
+    const availableSkillsEndOffset = skillsBlock.indexOf('</available_skills>');
+    const availableSkillsEnd =
+      availableSkillsEndOffset === -1 ? -1 : skillsSectionStart + availableSkillsEndOffset;
     const parsedSkillEntries: ParsedSkillEntry[] = [];
     if (availableSkillsStart !== -1 && availableSkillsEnd !== -1) {
       const xmlBlock = prompt.slice(
@@ -673,9 +841,11 @@ export function parseSystemPrompt(prompt: string, options?: SystemPromptOptions)
   // 4. Metadata footer
   let runtimePromptRewrites = false;
   let injectedSkillCatalogsFound = false;
-  if (dateLineIdx !== -1) {
-    const metadataEnd = metadataFooter ? metadataFooter.end : prompt.length;
-    sections.push(measureSpan('Metadata [date/time, cwd]', prompt, dateLineIdx, metadataEnd));
+  if (layout.metadata) {
+    const metadataEnd = layout.rewriteStart ?? layout.metadata.end;
+    sections.push(
+      measureSpan('Metadata [date/time, cwd]', prompt, layout.metadata.start, layout.metadata.end),
+    );
 
     // 5. Content appended after the footer by runtime prompt rewrites.
     // Skill catalogs injected here are carved out into a measured Agent
@@ -693,12 +863,12 @@ export function parseSystemPrompt(prompt: string, options?: SystemPromptOptions)
       let cursor = metadataEnd;
       for (const catalog of injectedCatalogs) {
         if (metadataEnd + catalog.start > cursor) {
-          absorbTrailingSpan(systemSection, prompt, cursor, metadataEnd + catalog.start);
+          absorbSpan(systemSection, prompt, cursor, metadataEnd + catalog.start);
         }
         cursor = metadataEnd + catalog.end;
       }
       if (cursor < prompt.length) {
-        absorbTrailingSpan(systemSection, prompt, cursor, prompt.length);
+        absorbSpan(systemSection, prompt, cursor, prompt.length);
       }
 
       if (injectedCatalogs.length > 0) {
@@ -769,7 +939,7 @@ export function parseSystemPrompt(prompt: string, options?: SystemPromptOptions)
     totalChars,
     totalTokens,
     skills,
-    skillsCatalogPresent: skillsPreambleIdx !== -1 || injectedSkillCatalogsFound,
+    skillsCatalogPresent: layout.skills !== undefined || injectedSkillCatalogsFound,
     runtimePromptRewrites,
   };
 }
