@@ -384,6 +384,8 @@ class BudgetOverlay {
   private readonly onRunTrace?: () => Promise<BasePromptTraceResult>;
   private readonly persistedDisabledTools: ReadonlySet<string>;
   private activeToolNames: string[] = [];
+  /** Tools toggled in this overlay: the persisted list read at open is stale for them. */
+  private readonly toggledTools = new Set<string>();
 
   private cachedWidth?: number;
   private cachedLines?: string[];
@@ -707,6 +709,7 @@ class BudgetOverlay {
     if (!nextSection) {
       return;
     }
+    this.toggledTools.add(row.label);
     const nextActiveNames = enable
       ? [...this.activeToolNames, row.label]
       : this.activeToolNames.filter((name) => name !== row.label);
@@ -742,7 +745,11 @@ class BudgetOverlay {
       label: tool.name,
       tokens: tool.tokens,
       content: tool.content,
-      reasserted: this.persistedDisabledTools.has(tool.name),
+      // Re-enabled by something else: persisted off, yet live, and not turned on here.
+      reasserted:
+        this.persistedDisabledTools.has(tool.name) &&
+        this.activeToolNames.includes(tool.name) &&
+        !this.toggledTools.has(tool.name),
       ...(this.activeToolNames.includes(tool.name) ? {} : { pending: 'off' as const }),
     }));
 
@@ -1576,7 +1583,9 @@ class BudgetOverlay {
       lines.push(row(breadcrumb));
       const { note } = this.state.drilldownSection;
       if (note) {
-        lines.push(row(dim(italic(note))));
+        for (const line of wrapTextWithAnsi(note, innerW - 1)) {
+          lines.push(row(dim(italic(line))));
+        }
       }
     }
 
