@@ -29,11 +29,11 @@ The effective tool/function schema payload assembled from active pi core tools, 
 _Avoid_: tool prompt, tool text, tools in prompt
 
 **Request Snapshot**:
-The last model request as pi-token-burden's hooks saw it: the run's prompt options (`before_agent_start`), the request transcript (`context_with_system`), the provider payload (`before_provider_request`) and the provider-reported input (`message_end`). The report measures it when it opens ("as of the last request"). Handlers that load after pi-token-burden can change the request after it.
+The last model request as pi-token-burden's hooks saw it, kept as immutable copies: the run's forced prompt and pi-token-burden's Manual/Enabled map (`before_agent_start`), the request's system messages and Pi's base prompt options (`context_with_system`; the base options are read with the request once `/token-burden` has run in the session, otherwise frozen when the report first opens), the measured provider payload (`before_provider_request`, the last call before the response when a request is retried) and the provider-reported input (`message_end`). Pi's own conversation is read from the session at the request's leaf. The report measures it when it opens ("as of the last request"); later tool or skill changes show only as a next-request estimate. Handlers that load after pi-token-burden can change the provider request after it, unseen.
 _Avoid_: live prompt, sent prompt cache
 
 **Extensions Row**:
-The Budget Section, labelled `Extensions`, that holds every change other extensions made to Pi's prompt for the measured request, net (it can be negative), counted in the total. Its rows name what changed (added, removed or replaced section by tag, forced prompt, provider-request text, text added to every request's conversation), never an extension, because Pi records no owner for prompt changes. Tools stay in Combined Tool Definitions.
+The Budget Section, labelled `Extensions [+added −removed]`, that holds every change other extensions made to Pi's prompt and conversation for the measured request that pi-token-burden could see, net (it can be negative), counted in the total. Its rows name what changed (added, removed or replaced section by tag, forced prompt, provider-request text, text added to the last request's conversation), never an extension, because Pi records no owner for prompt changes. The user's text, Pi's own text and messages saved in the session are not extension changes. Tools, tool history and Pi's tool notices stay in Combined Tool Definitions.
 _Avoid_: Extension section, extension prompt additions
 
 **Skill Management Session**:
