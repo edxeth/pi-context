@@ -1,16 +1,16 @@
 # Initial-load extension burden analysis
 
 Date: 2026-07-09
-Issue: [Brute-force extension burden analysis](https://github.com/Whamp/pi-context/issues/20)
+Issue: Brute-force extension burden analysis (#20)
 Status: Decision recorded for wayfinding
 
 ## Decision
 
-Support extension burden analysis as an **optional deep analysis**, not as part of the initial `/context` display.
+Support extension burden analysis as an **optional deep analysis**, not as part of the initial report display.
 
 Do **not** make brute-force subprocess diffing the default architecture. Use a smarter staged strategy:
 
-1. **Fast display stays deterministic and local.** `/context` reads an observed current-prompt snapshot plus structured base inputs from `ctx.getSystemPrompt()`, `ctx.getSystemPromptOptions()`, `pi.getAllTools()`, and `pi.getActiveTools()`.
+1. **Fast display stays deterministic and local.** The report command reads an observed current-prompt snapshot plus structured base inputs from `ctx.getSystemPrompt()`, `ctx.getSystemPromptOptions()`, `pi.getAllTools()`, and `pi.getActiveTools()`.
 2. **Primary attribution uses structured runtime data and literal spans.** Measure exact costs from the rendered prompt or tool payload, then attribute only where Pi exposes sufficient source evidence.
 3. **Differential subprocess runs are a fallback.** Use isolated Pi runs only for optional deep analysis when structured attribution leaves an unexplained extension-owned delta.
 4. **Turn-start and provider-payload behavior stays clearly labeled.** The current prompt can retain the latest turn's `before_agent_start` rewrite until the next prompt path resets it, but the command cannot isolate that rewrite by extension. `before_provider_request` payload rewrites remain outside `ctx.getSystemPrompt()`.
@@ -43,7 +43,7 @@ This path supports exact measurement with evidence-qualified attribution:
 Add an explicit user-triggered analysis mode that can run one or more subprocess probes:
 
 ```bash
-PI_DUMP_OUT=/tmp/pi-context-snapshot.json \
+PI_DUMP_OUT=/tmp/<snapshot>.json \
   pi --no-session --offline --no-extensions \
   -e <probe-extension-file> [-e <resolved-target-extension-file>] \
   -p /<probe-command>
@@ -65,11 +65,11 @@ Some extension behavior cannot be separated by the fast snapshot:
 
 - `before_agent_start` runs only when a user prompt starts an agent turn. Its final rewrite can remain in the observed current prompt after that turn, but the command receives neither the baseline string nor per-extension deltas. A last-loaded observer can measure the aggregate final turn-start prompt; exact per-extension attribution requires isolated runs or deeper runner instrumentation.
 - `context` handlers mutate messages before each LLM call, not the system prompt string.
-- `before_provider_request` can rewrite provider payloads after provider serialization. It is not reflected by `ctx.getSystemPrompt()` and should remain out of scope for `/context` prompt attribution unless a separate provider-payload analysis is explicitly designed.
+- `before_provider_request` can rewrite provider payloads after provider serialization. It is not reflected by `ctx.getSystemPrompt()` and should remain out of scope for the report's prompt attribution unless a separate provider-payload analysis is explicitly designed.
 
 ## TUI trigger model
 
-Keep opening `/context` fast.
+Keep opening the report fast.
 
 Recommended UI behavior:
 
@@ -138,15 +138,15 @@ npm identifies [`cc62baa442b5c0333923fdfdcc1d7264f445b5b0`](https://github.com/e
 - `before_agent_start` [chains prompt replacements](https://github.com/earendil-works/pi/blob/cc62baa442b5c0333923fdfdcc1d7264f445b5b0/packages/coding-agent/src/core/extensions/runner.ts#L1025-L1088), and `AgentSession` [applies or resets the override in the prompt path](https://github.com/earendil-works/pi/blob/cc62baa442b5c0333923fdfdcc1d7264f445b5b0/packages/coding-agent/src/core/agent-session.ts#L1182-L1213). Extension commands [run before that path](https://github.com/earendil-works/pi/blob/cc62baa442b5c0333923fdfdcc1d7264f445b5b0/packages/coding-agent/src/core/agent-session.ts#L1076-L1092), so a command can observe the latest retained override.
 - `before_provider_request` [chains provider-payload replacements](https://github.com/earendil-works/pi/blob/cc62baa442b5c0333923fdfdcc1d7264f445b5b0/packages/coding-agent/src/core/extensions/runner.ts#L952-L985), and Pi documents that those changes [do not appear in `ctx.getSystemPrompt()`](https://github.com/earendil-works/pi/blob/cc62baa442b5c0333923fdfdcc1d7264f445b5b0/packages/coding-agent/docs/extensions.md#L670-L680).
 
-### pi-context at the decision point
+### The extension at the decision point
 
-These links pin the repository evidence to commit [`e1a5bfb096f51ad3e71acb0b3d020357a3de8300`](https://github.com/Whamp/pi-context/tree/e1a5bfb096f51ad3e71acb0b3d020357a3de8300).
+The repository evidence below is pinned to commit `e1a5bfb096f51ad3e71acb0b3d020357a3de8300`.
 
-- `/context` performs [prompt parsing and tool-schema counting before rendering](https://github.com/Whamp/pi-context/blob/e1a5bfb096f51ad3e71acb0b3d020357a3de8300/src/index.ts#L43-L64).
-- Source tracing is [user-triggered through `onRunTrace`](https://github.com/Whamp/pi-context/blob/e1a5bfb096f51ad3e71acb0b3d020357a3de8300/src/index.ts#L70-L117), not part of the initial display.
-- Tool accounting separates [active counted tools, inactive counterfactual tools, and envelope reconciliation](https://github.com/Whamp/pi-context/blob/e1a5bfb096f51ad3e71acb0b3d020357a3de8300/src/parser.ts#L546-L637), with [active/inactive regression coverage](https://github.com/Whamp/pi-context/blob/e1a5bfb096f51ad3e71acb0b3d020357a3de8300/src/parser.test.ts#L450-L542).
-- Current trace extraction reads only extension tool [`promptSnippet` and `promptGuidelines`](https://github.com/Whamp/pi-context/blob/e1a5bfb096f51ad3e71acb0b3d020357a3de8300/src/base-trace/extractContributions.ts#L16-L37).
-- The current [`SourceTraceReportCache`](https://github.com/Whamp/pi-context/blob/e1a5bfb096f51ad3e71acb0b3d020357a3de8300/src/source-trace-report-cache.ts#L1-L22) stores one in-memory result and supports explicit refresh, but has no input key.
+- The report command performs prompt parsing and tool-schema counting before rendering.
+- Source tracing is user-triggered through `onRunTrace`, not part of the initial display.
+- Tool accounting separates active counted tools, inactive counterfactual tools, and envelope reconciliation, with active/inactive regression coverage.
+- Current trace extraction reads only extension tool `promptSnippet` and `promptGuidelines`.
+- The current `SourceTraceReportCache` stores one in-memory result and supports explicit refresh, but has no input key.
 
 ## Implementation handoff notes
 

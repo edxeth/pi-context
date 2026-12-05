@@ -1,5 +1,7 @@
 # Plan: View Base Prompt in Editor
 
+> Placeholders: `<command>`, `<overlay title>` and `<extension name>` stand for the names the project used when this document was written.
+
 ## Context
 
 Skills and AGENTS.md files can be opened in `$VISUAL`/`$EDITOR` by pressing
@@ -85,7 +87,7 @@ tests still pass.
       1. Get selected `TableItem`'s `content`.
       2. Guard: return if no `content`.
       3. Sanitize label for filename (`"Base prompt"` → `"base-prompt"`).
-      4. Write to temp file: `path.join(os.tmpdir(), 'pi-context-<label>.md')`.
+      4. Write to temp file: `path.join(os.tmpdir(), '<extension name>-<label>.md')`.
          - Non-file sections (Base prompt, Metadata, SYSTEM.md): prepend
            `<!-- Read-only view. Edits here have no effect. -->\n\n`.
          - File-backed sections (AGENTS.md, Skills): raw content, no header.
@@ -117,9 +119,9 @@ tests still pass.
       it("should open editor on 'e' in sections mode and recover overlay")
       ```
       Navigate to "Base prompt" row, press `e` (with `EDITOR: "true"`), wait
-      for overlay to recover. Assert "Context" and "navigate" visible.
+      for overlay to recover. Assert the overlay title and "navigate" visible.
       Follow existing patterns: `VISUAL: ""`, `EDITOR: "true"` for instant
-      exit; `sleepMs(1500)` then `waitFor("Context", 10_000)`.
+      exit; `sleepMs(1500)` then `waitFor("<overlay title>", 10_000)`.
 
 **Verify:** `pnpm run test:e2e` — new e2e test passes alongside existing ones.
 

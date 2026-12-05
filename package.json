@@ -8,6 +8,10 @@
     "token-budget"
   ],
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/edxeth/pi-context.git"
+  },
   "files": [
     "src/",
     "scripts/install-git-hooks.mjs",

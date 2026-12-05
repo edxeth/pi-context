@@ -2,11 +2,11 @@
 
 Date: 2026-03-17
 Status: Validated via iterative review
-Owner: `pi-context`
+Owner: this project
 
 ## 1) Problem Statement
 
-`/context` currently reports total token usage by high-level sections. The
+The report command currently reports total token usage by high-level sections. The
 **Base prompt** bucket can include additions from extensions (notably tool
 `promptSnippet` and `promptGuidelines`) but does not show provenance.
 
@@ -27,14 +27,14 @@ Users need actionable answers to:
 ### Goals
 - Deterministically attribute Base prompt additions to extension sources when
   evidence exists.
-- Keep normal `/context` performance unchanged (trace is on-demand).
+- Keep normal report performance unchanged (trace is on-demand).
 - Provide drillable, line-level evidence for every attributed token.
 - Preserve additive accounting (all displayed buckets reconcile).
 
 ### Non-Goals (v1)
 - Tracing all possible extension side effects outside tool snippet/guideline
   additions.
-- Automatic background tracing on every `/context` open.
+- Automatic background tracing on every report open.
 - Modifying pi runtime behavior.
 
 ## 4) Recommended Approach
@@ -209,11 +209,11 @@ interface BasePromptTraceResult {
 - Invalid/missing extension path:
   - skip, record error
 
-No fatal trace errors should break `/context` overlay.
+No fatal trace errors should break the report overlay.
 
 ## 12) Performance Expectations
 
-- Default `/context`: unchanged (no trace work).
+- Default report: unchanged (no trace work).
 - Trace action: one discovery/load/match pass; expected interactive but slower
   than normal render.
 - Cache makes repeated view opens fast within same overlay session.

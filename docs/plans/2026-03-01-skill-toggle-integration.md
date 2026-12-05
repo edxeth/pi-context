@@ -1,8 +1,10 @@
 # Skill Toggle Integration Plan
 
+> Placeholders: `<command>`, `<overlay title>` and `<extension name>` stand for the names the project used when this document was written.
+
 > **REQUIRED SUB-SKILL:** Use the executing-plans skill to implement this plan task-by-task.
 
-**Goal:** Absorb pi-skill-toggle's core functionality into pi-context so users can toggle skills enabled/hidden/disabled from within the `/context` TUI, with live-updating token graphs.
+**Goal:** Absorb pi-skill-toggle's core functionality into this extension so users can toggle skills enabled/hidden/disabled from within the report TUI, with live-updating token graphs.
 
 **Architecture:** Add two new modules — `skills.ts` for filesystem-based skill discovery and `skills-persistence.ts` for writing changes to `settings.json` and SKILL.md frontmatter. Extend `BudgetOverlay` with a `skill-toggle` mode that activates when drilling into the Skills section. Token totals and bar charts update in place as skills are toggled.
 
@@ -1868,7 +1870,7 @@ import { applyChanges, loadSettings } from "./skills-persistence.js";
 const SETTINGS_PATH = path.join(os.homedir(), ".pi", "agent", "settings.json");
 
 const extension: ExtensionFactory = (pi) => {
-  pi.registerCommand("context", {
+  pi.registerCommand("<command>", {
     description: "Show token budget breakdown and manage skills",
     handler: async (_args, ctx) => {
       const prompt = ctx.getSystemPrompt();
@@ -2029,7 +2031,7 @@ Expected: No errors.
 
 ```bash
 git add -A
-git commit -m "feat: wire skill discovery into /context command"
+git commit -m "feat: wire skill discovery into the report command"
 ```
 
 ---
@@ -2142,7 +2144,7 @@ Expected: All checks pass.
 
 Run: `pi -e ./src/index.ts`
 
-Then type `/context` and verify:
+Then run the report command and verify:
 
 1. The overview renders correctly (context window bar, stacked bar, section table).
 2. Navigate to the Skills section and press `enter` — should enter skill-toggle mode.
@@ -2154,7 +2156,7 @@ Then type `/context` and verify:
 8. Press `n` to cancel, then `ctrl+s` to save.
 9. Check `~/.pi/agent/settings.json` — `-path` entries appear for disabled skills.
 10. Check SKILL.md frontmatter — `disable-model-invocation: true` set for hidden skills.
-11. Run `/reload` then `/context` again — saved changes are reflected.
+11. Run `/reload`, then the report command again — saved changes are reflected.
 
 **Step 3: Fix any issues found during manual testing**
 
@@ -2173,7 +2175,7 @@ git commit -m "feat: skill toggle integration complete"
 
 | Path                          | Purpose                                                        |
 | ----------------------------- | -------------------------------------------------------------- |
-| `src/index.ts`                | Extension entry: registers `/context`, wires skill toggle |
+| `src/index.ts`                | Extension entry: registers the report command, wires skill toggle |
 | `src/parser.ts`               | Parses system prompt into sections                             |
 | `src/skills.ts`               | Filesystem skill discovery, dedup, state computation           |
 | `src/skills-persistence.ts`   | Settings.json + SKILL.md frontmatter persistence               |

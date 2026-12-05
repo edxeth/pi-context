@@ -10,7 +10,7 @@ tags:
 
 ## Decision
 
-Adopt Whamp's shared [TypeScript standard](https://github.com/Whamp/coding-standards/blob/main/typescript.md) and [file-organization standard](https://github.com/Whamp/coding-standards/blob/main/structure.md) for `pi-context`.
+Adopt Whamp's shared [TypeScript standard](https://github.com/Whamp/coding-standards/blob/main/typescript.md) and [file-organization standard](https://github.com/Whamp/coding-standards/blob/main/structure.md) for this project.
 
 The project uses:
 

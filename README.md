@@ -1,10 +1,10 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/Whamp/pi-context/main/banner.png" alt="pi-context banner" width="720" />
+  <img src="https://raw.githubusercontent.com/edxeth/pi-context/main/banner.png" alt="pi-context banner" width="720" />
 </p>
 
 # pi-context
 
-[![CI](https://img.shields.io/github/actions/workflow/status/Whamp/pi-context/check.yml)](https://github.com/Whamp/pi-context/actions)
+[![CI](https://img.shields.io/github/actions/workflow/status/edxeth/pi-context/check.yml)](https://github.com/edxeth/pi-context/actions)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 See where your system prompt tokens go.
@@ -17,11 +17,11 @@ extra system prompt (APPEND_SYSTEM.md), context files, agent skills, and tools.
 ## Install
 
 ```bash
-pi install git:github.com/Whamp/pi-context
+pi install git:github.com/edxeth/pi-context
 ```
 
 To try it for a single session without installing, use
-`pi -e git:github.com/Whamp/pi-context`.
+`pi -e git:github.com/edxeth/pi-context`.
 
 ### Requirements
 
@@ -33,7 +33,7 @@ Type `/context` in any pi session. An overlay appears with a stacked bar
 and a drill-down table:
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/Whamp/pi-context/main/screenshot.png" alt="pi-context main view" width="720" />
+  <img src="https://raw.githubusercontent.com/edxeth/pi-context/main/screenshot.png" alt="pi-context main view" width="720" />
 </p>
 
 The table is sorted by token count (descending). Use arrow keys to navigate,
@@ -43,17 +43,17 @@ and `/` to fuzzy-search items.
 **Drill-down views:**
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/Whamp/pi-context/main/screenshot-drilldown-agents.png" alt="Context files drilldown" width="720" />
+  <img src="https://raw.githubusercontent.com/edxeth/pi-context/main/screenshot-drilldown-agents.png" alt="Context files drilldown" width="720" />
   <br/><em>AGENTS.md and CLAUDE.md context files with per-file token counts</em>
 </p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/Whamp/pi-context/main/screenshot-drilldown-tools.png" alt="Tool definitions drilldown" width="720" />
+  <img src="https://raw.githubusercontent.com/edxeth/pi-context/main/screenshot-drilldown-tools.png" alt="Tool definitions drilldown" width="720" />
   <br/><em>Tool definitions with per-tool JSON schemas and envelope overhead</em>
 </p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/Whamp/pi-context/main/screenshot-trace.png" alt="Base prompt trace view" width="720" />
+  <img src="https://raw.githubusercontent.com/edxeth/pi-context/main/screenshot-trace.png" alt="Base prompt trace view" width="720" />
   <br/><em>System prompt source attribution (press <code>t</code> on the System prompt row)</em>
 </p>
 
@@ -141,7 +141,7 @@ not character-based approximations.
 ## Development
 
 ```bash
-git clone https://github.com/Whamp/pi-context.git
+git clone https://github.com/edxeth/pi-context.git
 cd pi-context
 pnpm install
 pnpm run test     # 166 unit tests

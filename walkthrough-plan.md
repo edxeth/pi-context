@@ -4,9 +4,11 @@ _2026-03-03T05:30:36Z by Showboat 0.6.1_
 
 <!-- showboat-id: 9e233c12-1e8c-4ceb-b806-cacf470709b8 -->
 
+> Placeholders: `<command>`, `<overlay title>` and `<extension name>` stand for the names the project used when this document was written.
+
 ## What we're building
 
-When you run `/context` and drill into the Skills section, you enter **skill-toggle mode** — a list of skills with status icons, toggle controls, and fuzzy search. We're adding a single keybinding: press `e` on any skill and it opens that skill's SKILL.md file in your default editor ($VISUAL / $EDITOR / vi).
+When you run the report command and drill into the Skills section, you enter **skill-toggle mode** — a list of skills with status icons, toggle controls, and fuzzy search. We're adding a single keybinding: press `e` on any skill and it opens that skill's SKILL.md file in your default editor ($VISUAL / $EDITOR / vi).
 
 The trick: the TUI overlay doesn't close. It temporarily yields the terminal to the editor, then resumes exactly where it was.
 
@@ -480,11 +482,11 @@ sed -n '42,61p' src/e2e/skill-toggle.test.ts
       agentDir,
     });
     harness.start();
-    harness.waitFor("pi-context", 15_000);
+    harness.waitFor("<extension name>", 15_000);
 
     // Open overlay
-    harness.sendKeys("/context", "Enter");
-    harness.waitFor("Context", 10_000);
+    harness.sendKeys("/<command>", "Enter");
+    harness.waitFor("<overlay title>", 10_000);
 
     // Navigate to Skills and enter skill-toggle mode
     navigateToSkillToggle(harness);
@@ -536,7 +538,7 @@ This is the critical test:
 2. Press `e`
 3. The fake editor (`true`) exits immediately
 4. Wait 1.5 seconds for the TUI to recover
-5. Assert the overlay is still visible ("Context" in output)
+5. Assert the overlay is still visible (the overlay title in output)
 6. Assert we're still in skill-toggle mode ("cycle state" in hints)
 7. Assert the cursor indicator (▸) is still present
 
@@ -667,7 +669,7 @@ Not possible — when `searchActive` is true, `handleSearchInput()` handles all 
 Not possible — the `confirmingDiscard` guard at the top of `handleSkillToggleInput()` swallows all input except y/n/esc via the bare `return` on line 520.
 
 **Risk 4: TUI doesn't recover after editor.**
-The e2e round-trip test directly validates this. If `tui.start()` or `requestRender(true)` fails, the test will timeout waiting for "Context" to reappear.
+The e2e round-trip test directly validates this. If `tui.start()` or `requestRender(true)` fails, the test will timeout waiting for the overlay title to reappear.
 
 **Risk 5: `getEditor()` returns a command with spaces.**
 Handled by `editorCmd.split(" ")` which splits `"code --wait"` into `["code", "--wait"]`. The first element becomes the binary, the rest become arguments prepended before the file path.

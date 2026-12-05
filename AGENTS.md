@@ -11,7 +11,7 @@ A pi extension that measures model-facing prompt and tool-schema tokens and pres
 
 Work is complete when each requirement is backed by passing command output or an exercised interface.
 
-When blocked, use **1-3-1**: state one problem, three options, and one recommendation, then wait for Will before implementing an option.
+When blocked, use **1-3-1**: state one problem, three options, and one recommendation, then wait for the user before implementing an option.
 
 ## Context pointers
 
@@ -22,7 +22,7 @@ When blocked, use **1-3-1**: state one problem, three options, and one recommend
 
 ## Change boundaries
 
-Get Will's approval before:
+Get the user's approval before:
 
 - adding a dependency;
 - registering a tool that executes shell commands;

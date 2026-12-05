@@ -12,13 +12,13 @@ drill-down table with fuzzy search. Inspired by
 
 ## Layout
 
-The `/context` command opens a centered overlay (`anchor: "center"`,
+The report command opens a centered overlay (`anchor: "center"`,
 width ~80) with Unicode box-drawing borders (`╭╮╰╯│─├┤`).
 
 Three vertical zones:
 
 ```
-╭─────────────────── Context ───────────────────╮
+╭─────────────────── <title> ───────────────────╮
 │                                                  │
 │  Zone 1: Context window usage bar + label        │
 │  ─────────────────────────────────────────────── │

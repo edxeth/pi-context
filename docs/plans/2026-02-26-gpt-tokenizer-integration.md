@@ -255,10 +255,10 @@ Expected: All checks pass.
 **Step 2: Manual test**
 
 Run: `pi -e ./src/index.ts`
-Then type: `/context`
+Then run the report command.
 Expected: The overlay renders with token counts. Numbers should differ from previous runs (they'll be more accurate now).
 
 **Step 3: Run the comparison script to verify improvement**
 
 Run: `pnpm compare-tokenizers`
-Expected: The heuristic column still shows `ceil(chars/4)` values (the script has its own heuristic function), but the BPE column should match what `/context` now reports.
+Expected: The heuristic column still shows `ceil(chars/4)` values (the script has its own heuristic function), but the BPE column should match what the report command now reports.

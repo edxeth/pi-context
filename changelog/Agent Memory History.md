@@ -21,7 +21,7 @@ This note preserves the useful Brain branch commit history that used to live in 
 
 ### Branch Purpose
 
-Primary development branch for `pi-context`, a `pi` extension designed to analyze and visualize the system prompt's token budget and section breakdown.
+Primary development branch for this project, a `pi` extension designed to analyze and visualize the system prompt's token budget and section breakdown.
 
 ### Previous Progress Summary
 
@@ -41,7 +41,7 @@ Initial commit.
 
 ### Branch Purpose
 
-Primary development branch for `pi-context`, a `pi` extension designed to analyze and visualize the system prompt's token budget and section breakdown.
+Primary development branch for this project, a `pi` extension designed to analyze and visualize the system prompt's token budget and section breakdown.
 
 ### Previous Progress Summary
 
@@ -49,7 +49,7 @@ Initialized the project memory and established a v0.1.0 foundation. This include
 
 ### This Commit's Contribution
 
-- Renamed the extension command from `/context-budget` to `/context` across all source code, documentation, and implementation plans for better clarity and branding.
+- Renamed the extension command from `/context-budget` across all source code, documentation, and implementation plans for better clarity and branding.
 - Upgraded the token counting implementation and documentation to use actual BPE tokenization (`gpt-tokenizer` with `o200k_base` encoding) instead of the previous character-based heuristic.
 - Corrected architectural documentation by removing a "phantom" `formatter.ts` reference, simplifying the core data flow description to match the actual implementation.
 - Resolved a tooling conflict where `oxfmt` incorrectly attempted to format hidden `.memory/` or `.gcc/` state files; fixed by switching to the `ignorePatterns` configuration key in `.oxfmtrc.jsonc`.
@@ -62,15 +62,15 @@ Initialized the project memory and established a v0.1.0 foundation. This include
 
 ### Branch Purpose
 
-Refine and extend the `pi-context` extension to include skill management (enable/hide/disable) directly within the token-budget visualization.
+Refine and extend the extension to include skill management (enable/hide/disable) directly within the token-budget visualization.
 
 ### Previous Progress Summary
 
-Initialized the project and established a v0.1.0 foundation with a decoupled architecture for analyzing the `pi` system prompt. Implemented a `/context` command with an interactive TUI overlay and BPE tokenization (`o200k_base`). Standardized the command name and fixed architectural documentation to match the implemented Parser/Report-View model. Established a rigorous CI pipeline with Vitest, oxlint, and oxfmt.
+Initialized the project and established a v0.1.0 foundation with a decoupled architecture for analyzing the `pi` system prompt. Implemented the report command with an interactive TUI overlay and BPE tokenization (`o200k_base`). Standardized the command name and fixed architectural documentation to match the implemented Parser/Report-View model. Established a rigorous CI pipeline with Vitest, oxlint, and oxfmt.
 
 ### This Commit's Contribution
 
-- Completed brainstorming and detailed technical planning for integrating `pi-skill-toggle` functionality into the `pi-context` TUI.
+- Completed brainstorming and detailed technical planning for integrating `pi-skill-toggle` functionality into the extension's TUI.
 - Decided on a merged-overlay architecture where skill toggling is accessible only within the "Skills" drill-down view to maintain a clean top-level overview.
 - Committed to a three-state skill model (Enabled/Hidden/Disabled), confirming that `disable-model-invocation` (Hidden) removes skills from the system prompt, thus reducing token usage.
 - Designed a hybrid data-sourcing strategy: using prompt parsing for the overall budget view and filesystem discovery for the skill management list (to show disabled skills).
@@ -84,11 +84,11 @@ Initialized the project and established a v0.1.0 foundation with a decoupled arc
 
 ### Branch Purpose
 
-Refine and extend the `pi-context` extension to include skill management (enable/hide/disable) directly within the token-budget visualization.
+Refine and extend the extension to include skill management (enable/hide/disable) directly within the token-budget visualization.
 
 ### Previous Progress Summary
 
-Initialized the `pi-context` extension with a decoupled architecture for analyzing the `pi` system prompt using BPE tokenization (`o200k_base`) and an interactive TUI overlay. Brainstormed and planned the integration of `pi-skill-toggle` functionality, defining a three-state model (Enabled/Hidden/Disabled) and a merged-overlay architecture where skill management is handled within the "Skills" drill-down view. Designed a hybrid data-sourcing strategy combining prompt parsing with filesystem discovery to allow management of skills not currently in the prompt.
+Initialized the extension with a decoupled architecture for analyzing the `pi` system prompt using BPE tokenization (`o200k_base`) and an interactive TUI overlay. Brainstormed and planned the integration of `pi-skill-toggle` functionality, defining a three-state model (Enabled/Hidden/Disabled) and a merged-overlay architecture where skill management is handled within the "Skills" drill-down view. Designed a hybrid data-sourcing strategy combining prompt parsing with filesystem discovery to allow management of skills not currently in the prompt.
 
 ### This Commit's Contribution
 
@@ -106,11 +106,11 @@ Initialized the `pi-context` extension with a decoupled architecture for analyzi
 
 ### Branch Purpose
 
-Refine and extend the `pi-context` extension to include skill management (enable/hide/disable) and comprehensive end-to-end (e2e) TUI testing via tmux.
+Refine and extend the extension to include skill management (enable/hide/disable) and comprehensive end-to-end (e2e) TUI testing via tmux.
 
 ### Previous Progress Summary
 
-Established a decoupled architecture for the `pi-context` extension, providing an interactive TUI for analyzing system prompt token usage via BPE tokenization (`o200k_base`). Integrated a three-state skill management model (Enabled/Hidden/Disabled) into the "Skills" drill-down view, enabling users to toggle skills and observe real-time budget impact. Implemented filesystem-based skill discovery, state persistence to `settings.json`, and a robust interactive UI with fuzzy search and "Ctrl+S" saving, supported by a 67-test unit and integration suite.
+Established a decoupled architecture for the extension, providing an interactive TUI for analyzing system prompt token usage via BPE tokenization (`o200k_base`). Integrated a three-state skill management model (Enabled/Hidden/Disabled) into the "Skills" drill-down view, enabling users to toggle skills and observe real-time budget impact. Implemented filesystem-based skill discovery, state persistence to `settings.json`, and a robust interactive UI with fuzzy search and "Ctrl+S" saving, supported by a 67-test unit and integration suite.
 
 ### This Commit's Contribution
 
@@ -128,7 +128,7 @@ Established a decoupled architecture for the `pi-context` extension, providing a
 
 ### Branch Purpose
 
-Primary development branch for `pi-context`, a `pi` extension for visualizing and managing the system prompt's token budget, including skill-toggle management and integrated file editing.
+Primary development branch for this project, a `pi` extension for visualizing and managing the system prompt's token budget, including skill-toggle management and integrated file editing.
 
 ### Previous Progress Summary
 
@@ -150,7 +150,7 @@ Initialized the project with a decoupled architecture for parsing system prompts
 
 ### Branch Purpose
 
-Refine and extend the `pi-context` extension to provide deep visibility and management of the system prompt token budget, including interactive skill toggling, e2e testing, and integrated viewing/editing of prompt components.
+Refine and extend the extension to provide deep visibility and management of the system prompt token budget, including interactive skill toggling, e2e testing, and integrated viewing/editing of prompt components.
 
 ### Previous Progress Summary
 
@@ -171,7 +171,7 @@ The project established a modular architecture for parsing `pi` system prompts u
 
 ### Branch Purpose
 
-Primary development branch for `pi-context`, focusing on system prompt token analysis, skill management, and interactive visualization within the `pi` TUI.
+Primary development branch for this project, focusing on system prompt token analysis, skill management, and interactive visualization within the `pi` TUI.
 
 ### Previous Progress Summary
 
@@ -191,11 +191,11 @@ The project established a modular architecture for parsing `pi` system prompts u
 
 ### Branch Purpose
 
-Primary development branch for `pi-context`, a pi extension for system prompt token analysis and skill management, now featuring deterministic source tracing for extension-added bloat.
+Primary development branch for this project, a pi extension for system prompt token analysis and skill management, now featuring deterministic source tracing for extension-added bloat.
 
 ### Previous Progress Summary
 
-`pi-context` provides an interactive TUI for analyzing system prompt token usage via BPE tokenization (`o200k_base`). It features a three-state skill management model (Enabled/Hidden/Disabled) with `settings.json` persistence and a terminal-handover pattern for editing all prompt components (skills, AGENTS.md, and raw sections) directly from the overlay. Stability is ensured by a comprehensive test suite including a custom tmux-based e2e TUI harness for visual verification and a modular architecture that separates parsing, attribution, and rendering.
+The extension provides an interactive TUI for analyzing system prompt token usage via BPE tokenization (`o200k_base`). It features a three-state skill management model (Enabled/Hidden/Disabled) with `settings.json` persistence and a terminal-handover pattern for editing all prompt components (skills, AGENTS.md, and raw sections) directly from the overlay. Stability is ensured by a comprehensive test suite including a custom tmux-based e2e TUI harness for visual verification and a modular architecture that separates parsing, attribution, and rendering.
 
 ### This Commit's Contribution
 
@@ -212,11 +212,11 @@ Primary development branch for `pi-context`, a pi extension for system prompt to
 
 ### Branch Purpose
 
-Primary development branch for `pi-context`, a `pi` extension for system prompt token analysis and skill management, featuring interactive visualization and deterministic source tracing.
+Primary development branch for this project, a `pi` extension for system prompt token analysis and skill management, featuring interactive visualization and deterministic source tracing.
 
 ### Previous Progress Summary
 
-`pi-context` provides an interactive TUI for analyzing system prompt token usage via BPE tokenization (`o200k_base`). It features a three-state skill management model (Enabled/Hidden/Disabled) and a terminal-handover pattern for editing all prompt components (skills, AGENTS.md, and raw sections) directly from the overlay. It includes a deterministic source-tracing engine for the Base prompt, attributing token usage to specific extensions using a one-pass introspection analyzer and an interactive "Trace Mode" with evidence drill-downs and fingerprint-based caching.
+The extension provides an interactive TUI for analyzing system prompt token usage via BPE tokenization (`o200k_base`). It features a three-state skill management model (Enabled/Hidden/Disabled) and a terminal-handover pattern for editing all prompt components (skills, AGENTS.md, and raw sections) directly from the overlay. It includes a deterministic source-tracing engine for the Base prompt, attributing token usage to specific extensions using a one-pass introspection analyzer and an interactive "Trace Mode" with evidence drill-downs and fingerprint-based caching.
 
 ### This Commit's Contribution
 
@@ -233,11 +233,11 @@ Primary development branch for `pi-context`, a `pi` extension for system prompt 
 
 ### Branch Purpose
 
-Primary development branch for `pi-context`, a pi extension for system prompt token analysis and skill management, featuring interactive visualization, deterministic source tracing, and tool definition counting.
+Primary development branch for this project, a pi extension for system prompt token analysis and skill management, featuring interactive visualization, deterministic source tracing, and tool definition counting.
 
 ### Previous Progress Summary
 
-`pi-context` provides an interactive TUI for analyzing system prompt token usage via BPE tokenization (`o200k_base`). It features a three-state skill management model (Enabled/Hidden/Disabled), a terminal-handover pattern for editing prompt components, and a deterministic source-tracing engine for Base prompt attribution. The project uses a robust modular architecture with a 134-test suite (105 unit + 29 e2e) ensured by a custom tmux-based TUI harness (`TmuxHarness`). Recent work confirmed that the Base prompt consists of built-in pi-core content, as extension tools contribute via the LLM function-calling API rather than the system prompt text.
+The extension provides an interactive TUI for analyzing system prompt token usage via BPE tokenization (`o200k_base`). It features a three-state skill management model (Enabled/Hidden/Disabled), a terminal-handover pattern for editing prompt components, and a deterministic source-tracing engine for Base prompt attribution. The project uses a robust modular architecture with a 134-test suite (105 unit + 29 e2e) ensured by a custom tmux-based TUI harness (`TmuxHarness`). Recent work confirmed that the Base prompt consists of built-in pi-core content, as extension tools contribute via the LLM function-calling API rather than the system prompt text.
 
 ### This Commit's Contribution
 

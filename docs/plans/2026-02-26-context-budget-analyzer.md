@@ -1,10 +1,12 @@
 # Context Budget Analyzer — Implementation Plan
 
+> Placeholders: `<command>`, `<overlay title>` and `<extension name>` stand for the names the project used when this document was written.
+
 > **REQUIRED SUB-SKILL:** Use the executing-plans skill to implement this plan task-by-task.
 
-**Goal:** Build a pi extension that parses the assembled system prompt into sections and displays a token-budget breakdown via a `/context` command with a TUI table.
+**Goal:** Build a pi extension that parses the assembled system prompt into sections and displays a token-budget breakdown via a slash command with a TUI table.
 
-**Architecture:** A parser module splits the concatenated system prompt string into sections (base prompt, AGENTS.md files, skills frontmatter, SYSTEM.md overrides, metadata) using regex for major boundaries and XML matching for per-skill detail. A formatter module renders the parsed data into a table. The extension entry point registers a `/context` command that calls `ctx.getSystemPrompt()`, parses it, and displays the report via `ctx.ui.custom()`.
+**Architecture:** A parser module splits the concatenated system prompt string into sections (base prompt, AGENTS.md files, skills frontmatter, SYSTEM.md overrides, metadata) using regex for major boundaries and XML matching for per-skill detail. A formatter module renders the parsed data into a table. The extension entry point registers a `/<command>` command that calls `ctx.getSystemPrompt()`, parses it, and displays the report via `ctx.ui.custom()`.
 
 **Tech Stack:** TypeScript, `@mariozechner/pi-coding-agent` (ExtensionAPI, DynamicBorder), `@mariozechner/pi-tui` (Container, Text, matchesKey)
 
@@ -386,7 +388,7 @@ git commit -m "feat: add TUI report view component for the token budget"
 
 ---
 
-### Task 4: Extension entry point — `/context` command
+### Task 4: Extension entry point — the report command
 
 **TDD scenario:** Modifying tested code — run existing test first.
 
@@ -424,7 +426,7 @@ import { parseSystemPrompt } from "./parser.js";
 import { showReport } from "./report-view.js";
 
 export default function (pi: ExtensionAPI) {
-  pi.registerCommand("context", {
+  pi.registerCommand("<command>", {
     description: "Show token budget breakdown of the system prompt",
     handler: async (_args, ctx) => {
       const prompt = ctx.getSystemPrompt();
@@ -453,7 +455,7 @@ Expected: PASS
 
 ```bash
 git add src/index.ts src/index.test.ts
-git commit -m "feat: register /context command"
+git commit -m "feat: register the report command"
 ```
 
 ---
@@ -476,7 +478,7 @@ Fix lint, format, or typecheck errors. Re-run `pnpm run check` until clean.
 **Step 3: Manual test**
 
 Run: `pi -e ./src/index.ts`
-Then type: `/context`
+Then type: `/<command>`
 Expected: TUI table showing system prompt breakdown by section.
 
 **Step 4: Final commit**
