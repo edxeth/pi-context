@@ -92,7 +92,7 @@ describe('extractBaseLines()', () => {
     expect(result.guidelineLines).toStrictEqual(['- Be concise', '- Show file paths']);
   });
 
-  it('extracts tool and guideline lines from fenced XML blocks (Pi 0.99+ shape)', () => {
+  it('extracts tool and guideline lines from fenced XML blocks (Pi 0.86+ shape)', () => {
     const base = [
       'You are an expert coding assistant operating inside pi, a coding agent harness.',
       '',

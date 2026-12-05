@@ -4,7 +4,7 @@ import type { BaseLines } from './types.js';
  * Extract tool and guideline bullet lines from Base prompt text.
  *
  * Supports both prompt shapes:
- *   - Pi 0.99+: fenced XML blocks, `<tools>` (tool bullets plus a trailing
+ *   - Pi 0.86+: fenced XML blocks, `<tools>` (tool bullets plus a trailing
  *     "In addition to the tools above" line) and `<rules>` (guideline bullets)
  *   - Older pi: plain "Available tools:" and "Guidelines:" headers
  *

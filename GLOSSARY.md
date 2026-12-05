@@ -17,7 +17,7 @@ The effective literal system/developer prompt text assembled from pi core, user 
 _Avoid_: Base prompt, preamble, core instructions
 
 **Prompt Boundary Overhead**:
-The counted reconciliation row under Combined System Prompt for token or character differences caused by BPE boundaries and separators between measured literal prompt spans.
+The counted reconciliation child row of a Budget Section that has drill-in rows (Project Instructions, Skill Catalog, or Combined Tool Definitions). It holds what the section has beyond its other child rows: wrapper text, separators, the tool envelope, and BPE boundary effects. Its label ends in `overhead`, such as `Tool envelope overhead`.
 _Avoid_: Base prompt overhead; do not use it for prompt text that no row owns (that is **Unattributed Prompt Text**)
 
 **Unattributed Prompt Text**:
@@ -68,7 +68,7 @@ _Avoid_: trace UI state, attribution helper
 
 - The **Token Budget Pipeline** produces **Budget Sections**.
 - **Combined System Prompt** and **Combined Tool Definitions** are top-level **Budget Sections** for separate model-facing API surfaces.
-- **Combined System Prompt** child rows explain literal prompt-text contributors; **Prompt Boundary Overhead** reconciles measured spans with the parent.
+- **Combined System Prompt** rows partition the literal prompt text and sum to its total; **Prompt Boundary Overhead** reconciles a section's child rows with that section.
 - **Combined Tool Definitions** child rows explain tool-schema contributors.
 - A **Request Snapshot** yields Pi's own prompt rows, the **Extensions Row**, and the declared tools; rows and the **Extensions Row** sum to the request's total.
 - A **Skill Management Session** changes **Skill Visibility State** values before persistence.
