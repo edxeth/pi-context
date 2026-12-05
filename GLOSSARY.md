@@ -41,7 +41,7 @@ A pending editing session for skill visibility states before changes are saved t
 _Avoid_: skill toggle state, skill UI state
 
 **Skill Visibility State**:
-The user-visible state of a skill: Enabled, Manual, or Disabled. Manual has the meaning of Pi's native `disable-model-invocation: true` (the model cannot see or call the skill; the user can via `/skill:name`); the extension applies it at runtime from its settings file or honours it from the skill's own frontmatter. Disabled maps to Pi's native `-path` denylist entry in the settings Pi applies to that skill's scope: user settings, the trusted project's `.pi/settings.json`, or the package entry's `skills` filter.
+The user-visible state of a skill: Enabled, Manual, or Disabled. Manual has the meaning of Pi's native `disable-model-invocation: true` (the model cannot see or call the skill; the user can via `/skill:name`); the extension applies it at runtime from its settings file or honours it from the skill's own frontmatter. Disabled maps to Pi's native `-path` entry in the list Pi's resolver reports for that skill (user settings, the trusted project's `.pi/settings.json`, or the package entry's `skills` filter); when a pattern or include filter would still exclude the skill, Enabled also adds a `+path`, as `pi config` does.
 _Avoid_: disable mode, toggle value
 
 **Skill Visibility Store**:
