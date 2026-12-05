@@ -97,7 +97,12 @@ function assistantText(message: Message): string {
 export function reportSnapshot(snapshot: RequestSnapshot, entries: SessionEntry[]): SnapshotReport {
   const payload = snapshot.payload?.texts;
   const payloadTools = snapshot.payload?.tools;
-  const tools = requestToolState(snapshot.messages, payloadTools, snapshot.hiddenTools);
+  const tools = requestToolState(
+    snapshot.messages,
+    snapshot.activeTools,
+    payloadTools,
+    snapshot.hiddenTools,
+  );
   const projected = buildSessionProjection(entries, snapshot.leafId).messages;
   const base = snapshot.baseOptions;
   const options = base && {

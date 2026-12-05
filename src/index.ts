@@ -328,7 +328,13 @@ const EXTENSION: ExtensionFactory = (pi) => {
 
   // Request Snapshot: the last request, as late as pi-token-burden's hooks see it.
   pi.on('context_with_system', (event, ctx) => {
-    recorder.recordRequest(event.messages, ctx, pi.getSettings(), readBaseOptions?.());
+    recorder.recordRequest(
+      event.messages,
+      ctx,
+      pi.getSettings(),
+      pi.getActiveTools(),
+      readBaseOptions?.(),
+    );
     return undefined;
   });
   pi.on('before_provider_request', (event) => {

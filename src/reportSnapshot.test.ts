@@ -64,6 +64,7 @@ describe('reportSnapshot', () => {
       forcedPrompt: undefined,
       hiddenTools: [],
       blockImages: false,
+      activeTools: [],
       model: { inPlaceSystemMessages: false },
       skillInvocation: new Map(),
       payload: {

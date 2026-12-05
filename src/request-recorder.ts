@@ -134,13 +134,15 @@ export class RequestRecorder {
   }
 
   /**
-   * `context_with_system`: take the request transcript, the run's prompt state and Pi's
-   * base prompt options, when they can be read now.
+   * `context_with_system`: take the request transcript, the run's prompt state, Pi's
+   * active tools (`pi.getActiveTools()`) and Pi's base prompt options, when they can be
+   * read now.
    */
   recordRequest(
     messages: ContextWithSystemEvent['messages'],
     ctx: RequestContext,
     settings: unknown,
+    activeTools: readonly string[],
     baseOptions?: SystemPromptOptions,
   ): void {
     const options = this.runOptions;
@@ -159,6 +161,7 @@ export class RequestRecorder {
       forcedPrompt: options?.forceSystemPrompt,
       hiddenTools: [...(options?.hiddenTools ?? [])],
       blockImages: blocksImages(settings),
+      activeTools: [...activeTools],
       model: snapshotModel(ctx.model),
       ...(base ? { baseOptions: base } : {}),
       skillInvocation: this.runSkillInvocation,

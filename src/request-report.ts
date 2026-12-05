@@ -980,16 +980,23 @@ export function addExtensionsRow(
 }
 
 /**
- * The tools a request's loadout selected, and those whose declarations it left out. When
- * the payload's tools cannot be read, the hidden ones are the run's first turn's, which a
- * later turn's loadout may have changed: `inferred` is then true.
+ * The tools a request's loadout selected, in Pi's order, and those whose declarations it
+ * left out. The transcript's declarations say which tools the request selected; Pi's
+ * active tools at the request (`activeTools`) say their order, which Pi's prompt follows.
+ * When the payload's tools cannot be read, the hidden ones are the run's first turn's,
+ * which a later turn's loadout may have changed: `inferred` is then true.
  */
 export function requestToolState(
   messages: RequestReportInput['requestMessages'],
+  activeTools: readonly string[],
   payloadTools: PayloadTools | undefined,
   fallbackHidden: readonly string[],
 ): { selected: string[]; hidden: string[]; inferred: boolean } {
-  const selected = getCurrentTools(messages).map((tool) => tool.name);
+  const declared = getCurrentTools(messages).map((tool) => tool.name);
+  const selected = [
+    ...activeTools.filter((name) => declared.includes(name)),
+    ...declared.filter((name) => !activeTools.includes(name)),
+  ];
   if (!payloadTools) {
     return {
       selected,

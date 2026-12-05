@@ -200,6 +200,13 @@ export interface RequestSnapshot {
   readonly hiddenTools: readonly string[];
   /** Whether Pi's converter replaced images with a placeholder (`images.blockImages`). */
   readonly blockImages: boolean;
+  /**
+   * `pi.getActiveTools()` at the request: the request's loadout in Pi's order, which orders
+   * Pi's own <tools> and <rules>. Pi keeps the order of tools that stay active and appends
+   * a tool turned on, also one turned off and on again before the request, while the
+   * transcript keeps the order the tools were first declared in.
+   */
+  readonly activeTools: readonly string[];
   readonly model: SnapshotModel;
   /**
    * Pi's base prompt options for the request, copied: taken with the request when

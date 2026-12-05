@@ -5,6 +5,8 @@ import { readPayloadTexts } from './readPayloadTexts.js';
 import { RequestRecorder } from './request-recorder.js';
 
 const MESSAGES = [{ role: 'user' as const, content: 'hi', timestamp: 1 }];
+/** Pi's active tools at each request, in Pi's order. */
+const ACTIVE_TOOLS = ['read'];
 
 function requestContext(model: unknown = { api: 'anthropic-messages', provider: 'anthropic' }) {
   return { model, sessionManager: { getLeafId: () => 'leaf-1' } };
@@ -38,7 +40,12 @@ describe('RequestRecorder', () => {
     options.forceSystemPrompt = 'Forced.';
     options.hiddenTools = ['secret'];
 
-    recorder.recordRequest(MESSAGES, requestContext(), { images: { blockImages: true } });
+    recorder.recordRequest(
+      MESSAGES,
+      requestContext(),
+      { images: { blockImages: true } },
+      ACTIVE_TOOLS,
+    );
 
     expect(recorder.latest()).toMatchObject({
       // Conversation messages are kept by role only: the session holds them.
@@ -47,6 +54,7 @@ describe('RequestRecorder', () => {
       forcedPrompt: 'Forced.',
       hiddenTools: ['secret'],
       blockImages: true,
+      activeTools: ['read'],
       model: { api: 'anthropic-messages', provider: 'anthropic', inPlaceSystemMessages: false },
     });
   });
@@ -58,7 +66,7 @@ describe('RequestRecorder', () => {
     const recorder = new RequestRecorder();
     recorder.recordPayload(payload('before'));
     recorder.recordRun(runOptions());
-    recorder.recordRequest(MESSAGES, requestContext(), {});
+    recorder.recordRequest(MESSAGES, requestContext(), {}, ACTIVE_TOOLS);
     recorder.recordPayload(payload('first'));
     recorder.recordPayload(payload('retry'));
     recorder.recordMessageEnd({ role: 'user', content: 'x' });
@@ -81,19 +89,21 @@ describe('RequestRecorder', () => {
       MESSAGES,
       requestContext({ api: 'anthropic-messages', compat: inPlace }),
       {},
+      ACTIVE_TOOLS,
     );
     expect(recorder.latest()?.model.inPlaceSystemMessages).toBe(true);
     recorder.recordRequest(
       MESSAGES,
       requestContext({ api: 'google-generative-ai', compat: inPlace }),
       {},
+      ACTIVE_TOOLS,
     );
     expect(recorder.latest()?.model.inPlaceSystemMessages).toBe(false);
   });
 
   it('forgets the last request when a new session starts', () => {
     const recorder = new RequestRecorder();
-    recorder.recordRequest(MESSAGES, requestContext(), {});
+    recorder.recordRequest(MESSAGES, requestContext(), {}, ACTIVE_TOOLS);
     recorder.reset();
     recorder.recordPayload({ late: true });
 
@@ -107,7 +117,7 @@ describe('RequestRecorder snapshot', () => {
   // image data stays in memory.
   it('keeps a copy of the payload measurement, and no image data', () => {
     const recorder = new RequestRecorder();
-    recorder.recordRequest(MESSAGES, requestContext(), {});
+    recorder.recordRequest(MESSAGES, requestContext(), {}, ACTIVE_TOOLS);
     const image = 'IMAGEDATA'.repeat(1000);
     const sent = {
       system: 'Base.',
@@ -142,7 +152,7 @@ describe('RequestRecorder snapshot', () => {
       sections: { preamble: 'Base.' },
       timestamp: 0,
     };
-    recorder.recordRequest([system, ...MESSAGES], requestContext(), {});
+    recorder.recordRequest([system, ...MESSAGES], requestContext(), {}, ACTIVE_TOOLS);
     system.sections.preamble = 'Changed later.';
     expect(recorder.latest()?.messages[0]).toMatchObject({ sections: { preamble: 'Base.' } });
   });
@@ -170,7 +180,7 @@ describe('RequestRecorder snapshot', () => {
         };
         for (const entry of steps) {
           if (entry.kind === 'request') {
-            recorder.recordRequest(MESSAGES, requestContext(), {});
+            recorder.recordRequest(MESSAGES, requestContext(), {}, ACTIVE_TOOLS);
             model = { taken: true, open: true };
           } else if (entry.kind === 'payload') {
             recorder.recordPayload(payload(entry.name));
