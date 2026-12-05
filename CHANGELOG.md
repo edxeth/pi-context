@@ -1,9 +1,9 @@
 # Changelog
 
 
-## v0.6.5...9388698
+## v0.6.5...36709a8
 
-[compare changes](https://github.com/edxeth/pi-context/compare/v0.6.5...9388698)
+[compare changes](https://github.com/edxeth/pi-context/compare/v0.6.5...36709a8)
 
 ### 🚀 Enhancements
 
@@ -72,7 +72,7 @@
 
 ### 💅 Refactors
 
-- ⚠️  Rename extension to pi-context ([9388698](https://github.com/edxeth/pi-context/commit/9388698))
+- ⚠️  Rename extension to pi-context ([36709a8](https://github.com/edxeth/pi-context/commit/36709a8))
 
 ### 📖 Documentation
 
@@ -111,7 +111,7 @@
 
 #### ⚠️ Breaking Changes
 
-- ⚠️  Rename extension to pi-context ([9388698](https://github.com/edxeth/pi-context/commit/9388698))
+- ⚠️  Rename extension to pi-context ([36709a8](https://github.com/edxeth/pi-context/commit/36709a8))
 
 ### ❤️ Contributors
 
