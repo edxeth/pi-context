@@ -255,10 +255,10 @@ Expected: All checks pass.
 **Step 2: Manual test**
 
 Run: `pi -e ./src/index.ts`
-Then type: `/token-burden`
+Then type: `/context`
 Expected: The overlay renders with token counts. Numbers should differ from previous runs (they'll be more accurate now).
 
 **Step 3: Run the comparison script to verify improvement**
 
 Run: `pnpm compare-tokenizers`
-Expected: The heuristic column still shows `ceil(chars/4)` values (the script has its own heuristic function), but the BPE column should match what `/token-burden` now reports.
+Expected: The heuristic column still shows `ceil(chars/4)` values (the script has its own heuristic function), but the BPE column should match what `/context` now reports.

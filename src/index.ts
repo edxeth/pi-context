@@ -7,8 +7,8 @@ import type { ExtensionContext, ExtensionFactory } from '@earendil-works/pi-codi
 
 import { attributeBasePrompt, extractBaseLines, extractContributions } from './base-trace/index.js';
 import type { BasePromptTraceResult, ToolPromptSnapshot } from './base-trace/index.js';
+import { readContextSettings, contextSettingsPath } from './context-settings.js';
 import { DisableMode } from './enums.js';
-import { migrateLegacySettings } from './legacy-settings-migration.js';
 import { nextRequestPredictor } from './next-request.js';
 import {
   buildToolDefinitionsSection,
@@ -35,10 +35,8 @@ import {
 import { SkillVisibilityStore } from './skill-visibility-store.js';
 import { loadAllSkills } from './skills.js';
 import { isString, isStringArray, isSystemPromptOptions } from './system-prompt-options.js';
-import { readTokenBurdenSettings, tokenBurdenSettingsPath } from './token-burden-settings.js';
 import { ToolActivationStore } from './tool-activation-store.js';
 import type {
-  MigrationReport,
   PromptSection,
   RequestSnapshot,
   SavedSkillCatalog,
@@ -167,49 +165,9 @@ function createProblemReporter(): (
         continue;
       }
       shown.add(key);
-      ctx.ui.notify(`pi-token-burden: ${problem.message}`, problem.level);
+      ctx.ui.notify(`pi-context: ${problem.message}`, problem.level);
     }
   };
-}
-
-/** Move old settings.json keys once; startup never fails on it. */
-async function runLegacyMigration(
-  agentDir: string,
-  settingsPath: string,
-  project: { cwd: string; projectTrusted: boolean },
-): Promise<MigrationReport> {
-  try {
-    return await migrateLegacySettings({
-      settingsPath,
-      stateFilePath: tokenBurdenSettingsPath(agentDir),
-      discoverSkillFiles: async () => {
-        const { byName } = await loadAllSkills({ agentDir, ...project });
-        return new Map([...byName].map(([name, skill]) => [name, skill.filePath]));
-      },
-    });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    return {
-      migrated: false,
-      cleanedFiles: [],
-      authorShippedFiles: [],
-      problems: [{ level: 'warning', message: `Settings migration failed: ${message}` }],
-    };
-  }
-}
-
-function notifyMigration(report: MigrationReport, ctx: NotifyingContext): void {
-  if (!report.migrated) {
-    return;
-  }
-  const cleaned = report.cleanedFiles.length;
-  const kept = report.authorShippedFiles.length;
-  ctx.ui.notify(
-    `pi-token-burden moved its settings from settings.json to pi-token-burden.json` +
-      `; removed the old disable-model-invocation line from ${String(cleaned)} SKILL.md file(s)` +
-      (kept > 0 ? `; kept ${String(kept)} the skill author ships` : ''),
-    'info',
-  );
 }
 
 /** Whether a save moves any skill into or out of Disabled, which only a resource reload applies. */
@@ -224,7 +182,7 @@ function changesDisabledState(
 }
 
 const FORCED_PROMPT_WARNING =
-  'Another extension replaced the system prompt, and it lists skills that pi-token-burden.json sets to Manual; the model may see them in this session.';
+  'Another extension replaced the system prompt, and it lists skills that pi-context.json sets to Manual; the model may see them in this session.';
 
 function findMatchingPromptFile(
   filename: 'SYSTEM.md' | 'APPEND_SYSTEM.md',
@@ -284,13 +242,13 @@ const BEFORE_FIRST_REQUEST_NOTE =
 // Pi 1.8.0 runs before_provider_request handlers in load order and offers no later hook
 // with the payload, and no extension can list the handlers of others.
 const LATE_HANDLERS_NOTE =
-  'Extensions that load after pi-token-burden can still change the provider request after this measurement: those changes are not counted, and Pi does not show which extensions make them.';
+  'Extensions that load after pi-context can still change the provider request after this measurement: those changes are not counted, and Pi does not show which extensions make them.';
 
 const INFERRED_TOOLS_NOTE =
-  "pi-token-burden cannot read this provider request's shape: the declared tools are inferred from the transcript and the declarations the run's first turn hid.";
+  "pi-context cannot read this provider request's shape: the declared tools are inferred from the transcript and the declarations the run's first turn hid.";
 
 const RENDERER_DRIFT_NOTE =
-  "pi-token-burden's copy of Pi's prompt renderer does not match this Pi version: Pi's rows and the Extensions row may be inexact.";
+  "pi-context's copy of Pi's prompt renderer does not match this Pi version: Pi's rows and the Extensions row may be inexact.";
 
 const PROVISIONAL_TOOLS_NOTE =
   'Provisional until the next message: these are the registered tool descriptions. Tools with a prepareLoadout hook (codemode, for example) rewrite their description for each request, so the next request may declare a different size.';
@@ -318,12 +276,12 @@ function snapshotNotes(
 const EXTENSION: ExtensionFactory = (pi) => {
   const reportProblems = createProblemReporter();
   const recorder = new RequestRecorder();
-  // Pi gives only command contexts its base prompt options. Once /token-burden has run in
+  // Pi gives only command contexts its base prompt options. Once /context has run in
   // this session, its context's getter reads them for each request, so a request keeps the
   // base it was built from; before that, the report freezes them when it first opens.
   let readBaseOptions: (() => SystemPromptOptions | undefined) | undefined;
 
-  // Request Snapshot: the last request, as late as pi-token-burden's hooks see it.
+  // Request Snapshot: the last request, as late as pi-context's hooks see it.
   pi.on('context_with_system', (event, ctx) => {
     recorder.recordRequest(
       event.messages,
@@ -345,23 +303,15 @@ const EXTENSION: ExtensionFactory = (pi) => {
   pi.on('session_start', async (_event, ctx) => {
     recorder.reset();
     readBaseOptions = undefined;
-    const agentDir = getAgentDir();
-    const settingsPath = path.join(agentDir, 'settings.json');
-    const migration = await runLegacyMigration(agentDir, settingsPath, {
-      cwd: ctx.cwd,
-      projectTrusted: ctx.isProjectTrusted(),
-    });
-    notifyMigration(migration, ctx);
-    const { settings, problems } = readTokenBurdenSettings(tokenBurdenSettingsPath(agentDir));
-    // One deduplicated path: a file error the migration hit is shown once.
-    reportProblems([...migration.problems, ...problems], ctx);
+    const { settings, problems } = readContextSettings(contextSettingsPath(getAgentDir()));
+    reportProblems(problems, ctx);
     applyPersistedToolState(pi, settings.disabledTools);
   });
 
   // Manual at runtime: correct the run's skill list, from which Pi renders the
   // model's skill catalog. No SKILL.md is written; /skill:name ignores the flag.
   pi.on('before_agent_start', (event, ctx) => {
-    const { settings, problems } = readTokenBurdenSettings(tokenBurdenSettingsPath(getAgentDir()));
+    const { settings, problems } = readContextSettings(contextSettingsPath(getAgentDir()));
     recorder.recordRun(event.systemPromptOptions, reportSkillInvocation(settings.skillInvocation));
     reportProblems(problems, ctx);
     const overrides = effectiveSkillInvocation(settings.skillInvocation);
@@ -385,16 +335,16 @@ const EXTENSION: ExtensionFactory = (pi) => {
     return rewrite.kind === 'rewritten' ? { systemPrompt: rewrite.prompt } : undefined;
   });
 
-  pi.registerCommand('token-burden', {
+  pi.registerCommand('context', {
     description: 'Show token budget breakdown and manage skills',
     handler: async (args, ctx) => {
       const agentDir = getAgentDir();
-      const stateFilePath = tokenBurdenSettingsPath(agentDir);
-      const tokenBurdenSettings = readTokenBurdenSettings(stateFilePath);
-      reportProblems(tokenBurdenSettings.problems, ctx);
+      const stateFilePath = contextSettingsPath(agentDir);
+      const contextSettings = readContextSettings(stateFilePath);
+      reportProblems(contextSettings.problems, ctx);
       // The report also shows a pi-subagents helper's own annotations, which its
       // hook applies to the run; the hook here skips those names.
-      const skillInvocation = reportSkillInvocation(tokenBurdenSettings.settings.skillInvocation);
+      const skillInvocation = reportSkillInvocation(contextSettings.settings.skillInvocation);
 
       // After a request, the report measures that request (Request Snapshot): Pi's own
       // prompt for it, rendered from Pi's base options, which no before_agent_start handler
@@ -718,7 +668,7 @@ const EXTENSION: ExtensionFactory = (pi) => {
             }
           : {}),
         ...(savedSkillCatalog ? { savedSkillCatalog } : {}),
-        persistedDisabledTools: tokenBurdenSettings.settings.disabledTools,
+        persistedDisabledTools: contextSettings.settings.disabledTools,
         catalogSkills: savedOptions?.skills ?? promptOptions?.skills,
         piSkills: savedOptions ? snapshot?.baseOptions?.skills : promptOptions && baseSkills,
         promptTools: basePromptOptions && {

@@ -14,7 +14,7 @@ interface LintFixtureOptions {
 }
 
 function lintSource(source: string, options: LintFixtureOptions = {}): LintResult {
-  const fixtureDirectory = mkdtempSync(join(tmpdir(), 'token-burden-lint-'));
+  const fixtureDirectory = mkdtempSync(join(tmpdir(), 'pi-context-lint-'));
   const fixturePath = join(fixtureDirectory, options.fileName ?? 'contract.ts');
   writeFileSync(fixturePath, source);
   for (const [fileName, content] of Object.entries(options.companionFiles ?? {})) {

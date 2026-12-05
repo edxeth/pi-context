@@ -1,5 +1,5 @@
 {
-  "name": "pi-token-burden",
+  "name": "pi-context",
   "version": "0.6.5",
   "description": "Pi extension that shows a token-budget breakdown of the assembled system prompt",
   "keywords": [

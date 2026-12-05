@@ -32,8 +32,8 @@ describe('overlay rendering', () => {
     harness = new TmuxHarness({ sessionName: 'e2e-overlay', agentDir });
     harness.start();
     harness.waitForReady(15_000);
-    harness.sendKeys('/token-burden', 'Enter');
-    harness.waitFor('Token Burden', 10_000);
+    harness.sendKeys('/context', 'Enter');
+    harness.waitFor('─ Context ─', 10_000);
   });
 
   afterEach(() => {
@@ -45,7 +45,7 @@ describe('overlay rendering', () => {
     const lines = harness.capture();
     const text = lines.join('\n');
 
-    expect(text).toContain('Token Burden');
+    expect(text).toContain('─ Context ─');
     expect(text).toContain('tokens');
     // Stacked bar legend
     expect(text).toMatch(/System.*%/);
@@ -122,7 +122,7 @@ describe('overlay rendering', () => {
     harness.sendKeys('Escape');
     sleepMs(500);
     const lines = harness.capture();
-    const stillOpen = lines.some((l) => l.includes('Token Burden'));
+    const stillOpen = lines.some((l) => l.includes('─ Context ─'));
     expect(stillOpen).toBeFalsy();
   });
 });
@@ -142,8 +142,8 @@ describe('overlay — tools view with inactive tools', () => {
     });
     harness.start();
     harness.waitForReady(120_000);
-    harness.sendKeys('/token-burden', 'Enter');
-    harness.waitFor('Token Burden', 10_000);
+    harness.sendKeys('/context', 'Enter');
+    harness.waitFor('─ Context ─', 10_000);
     navigateToToolsView(harness);
   });
 
@@ -198,8 +198,8 @@ describe('overlay — tools view with inactive tools', () => {
     harness.waitFor('esc close', 5000); // back to sections view
     harness.sendKeys('Escape');
     sleepMs(500);
-    harness.sendKeys('/token-burden', 'Enter');
-    harness.waitFor('Token Burden', 10_000);
+    harness.sendKeys('/context', 'Enter');
+    harness.waitFor('─ Context ─', 10_000);
 
     for (let i = 0; i < 8; i++) {
       const lines = harness.capture();
@@ -219,8 +219,8 @@ describe('overlay — persisted tool activation', () => {
   const defaultPiFlags = ['--no-session', '--provider', 'zai', '--model', 'glm-4.7'];
 
   function openOverlayAndNavigateToToolsRow(target: TmuxHarness): void {
-    target.sendKeys('/token-burden', 'Enter');
-    target.waitFor('Token Burden', 10_000);
+    target.sendKeys('/context', 'Enter');
+    target.waitFor('─ Context ─', 10_000);
     for (let i = 0; i < 8; i++) {
       const lines = target.capture();
       const cursorLine = lines.find((l) => l.includes('▸'));
@@ -277,7 +277,7 @@ describe('overlay — persisted tool activation', () => {
 
   it('keeps an explicit --tools launch in control of the active set', () => {
     const agentDir = createIsolatedAgentDir();
-    writeFileSync(join(agentDir, 'pi-token-burden.json'), JSON.stringify({ tools: ['-read'] }));
+    writeFileSync(join(agentDir, 'pi-context.json'), JSON.stringify({ tools: ['-read'] }));
 
     const harness = new TmuxHarness({
       sessionName: 'e2e-tools-cli-wins',
@@ -292,9 +292,9 @@ describe('overlay — persisted tool activation', () => {
       const sections = harness.capture().join('\n');
       // read stays active: the explicit flag wins over the persisted denylist.
       expect(sections).toMatch(/Tools \[\d+ total, 1 active\]/);
-      expect(
-        JSON.parse(readFileSync(join(agentDir, 'pi-token-burden.json'), 'utf8')),
-      ).toMatchObject({ tools: ['-read'] });
+      expect(JSON.parse(readFileSync(join(agentDir, 'pi-context.json'), 'utf8'))).toMatchObject({
+        tools: ['-read'],
+      });
     } finally {
       harness.stop();
       removeIsolatedAgentDir(agentDir);
@@ -315,8 +315,8 @@ describe('overlay — open in editor', () => {
     });
     harness.start();
     harness.waitForReady(15_000);
-    harness.sendKeys('/token-burden', 'Enter');
-    harness.waitFor('Token Burden', 10_000);
+    harness.sendKeys('/context', 'Enter');
+    harness.waitFor('─ Context ─', 10_000);
   });
 
   afterEach(() => {
@@ -360,7 +360,7 @@ describe('overlay — open in editor', () => {
     sleepMs(1500);
 
     // Overlay should recover
-    const afterLines = harness.waitFor('Token Burden', 10_000);
+    const afterLines = harness.waitFor('─ Context ─', 10_000);
     const afterText = afterLines.join('\n');
     expect(afterText).toContain('AGENTS');
     expect(afterText).toContain('esc to go back');
@@ -387,7 +387,7 @@ describe('overlay — open in editor', () => {
     sleepMs(1500);
 
     // Overlay should recover to sections view
-    const afterLines = harness.waitFor('Token Burden', 10_000);
+    const afterLines = harness.waitFor('─ Context ─', 10_000);
     const afterText = afterLines.join('\n');
     expect(afterText).toContain('view');
     expect(afterText).toContain('drill-in');

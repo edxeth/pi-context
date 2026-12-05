@@ -5,9 +5,9 @@ import { syncBuiltinESMExports } from 'node:module';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
+import { readContextSettings } from './context-settings.js';
 import { DisableMode, SettingsScope } from './enums.js';
 import { loadSettings, saveSettings, SkillVisibilityStore } from './skill-visibility-store.js';
-import { readTokenBurdenSettings } from './token-burden-settings.js';
 import type { Settings, SkillInfo } from './types.js';
 
 /** A user skill under the fixture's agent dir, as loadAllSkills reports it. */
@@ -60,7 +60,7 @@ const fixtures: Fixture[] = [];
 function fixture(): Fixture {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'visibility-store-'));
   const settingsPath = path.join(tmpDir, 'settings.json');
-  const stateFilePath = path.join(tmpDir, 'pi-token-burden.json');
+  const stateFilePath = path.join(tmpDir, 'pi-context.json');
   const created = {
     tmpDir,
     settingsPath,
@@ -83,7 +83,7 @@ function writeSkill(f: Fixture, name: string, frontmatterExtra = ''): string {
 }
 
 function invocation(f: Fixture): ReadonlyMap<string, boolean> {
-  return readTokenBurdenSettings(f.stateFilePath).settings.skillInvocation;
+  return readContextSettings(f.stateFilePath).settings.skillInvocation;
 }
 
 afterEach(() => {
@@ -166,7 +166,7 @@ describe('skill visibility store: Disabled', () => {
 
 describe('skill visibility store: Manual and Enabled', () => {
   // Requirement: setting Manual through the overlay leaves the SKILL.md bytes unchanged.
-  it('records Manual in pi-token-burden.json and leaves SKILL.md and settings.json alone', () => {
+  it('records Manual in pi-context.json and leaves SKILL.md and settings.json alone', () => {
     const f = fixture();
     const skillPath = writeSkill(f, 'my-skill');
     const before = fs.readFileSync(skillPath);
@@ -199,7 +199,7 @@ describe('skill visibility store: Manual and Enabled', () => {
     expect(fs.readFileSync(skillPath)).toStrictEqual(before);
   });
 
-  it('keeps unrelated entries and keys in pi-token-burden.json', () => {
+  it('keeps unrelated entries and keys in pi-context.json', () => {
     const f = fixture();
     fs.writeFileSync(
       f.stateFilePath,
@@ -245,7 +245,7 @@ describe('skill visibility store: Manual and Enabled', () => {
   });
 
   // F3a: a failed save never undoes a change another session made meanwhile; the
-  // whole save holds the pi-token-burden.json lock, so the other writer waits.
+  // whole save holds the pi-context.json lock, so the other writer waits.
   it('does not roll back a map change another process made during a failed save', async () => {
     const f = fixture();
     const skillPath = writeSkill(f, 'my-skill');
@@ -297,7 +297,7 @@ describe('skill visibility store: Manual and Enabled', () => {
           f.store.applyChanges(new Map([['my-skill', DisableMode.DISABLED]]), byName);
           otherSave = 'saved';
         } catch (error) {
-          expect(String(error)).toMatch(/Cannot lock .*pi-token-burden\.json/);
+          expect(String(error)).toMatch(/Cannot lock .*pi-context\.json/);
           otherSave = 'refused';
         }
       }
@@ -321,7 +321,7 @@ describe('skill visibility store: Manual and Enabled', () => {
     });
   });
 
-  it('fails without writing anything when pi-token-burden.json has an error', () => {
+  it('fails without writing anything when pi-context.json has an error', () => {
     const f = fixture();
     fs.writeFileSync(f.stateFilePath, '{ broken');
     const skillPath = writeSkill(f, 'my-skill');

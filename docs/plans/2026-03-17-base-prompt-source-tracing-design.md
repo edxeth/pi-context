@@ -2,11 +2,11 @@
 
 Date: 2026-03-17
 Status: Validated via iterative review
-Owner: `pi-token-burden`
+Owner: `pi-context`
 
 ## 1) Problem Statement
 
-`/token-burden` currently reports total token usage by high-level sections. The
+`/context` currently reports total token usage by high-level sections. The
 **Base prompt** bucket can include additions from extensions (notably tool
 `promptSnippet` and `promptGuidelines`) but does not show provenance.
 
@@ -27,14 +27,14 @@ Users need actionable answers to:
 ### Goals
 - Deterministically attribute Base prompt additions to extension sources when
   evidence exists.
-- Keep normal `/token-burden` performance unchanged (trace is on-demand).
+- Keep normal `/context` performance unchanged (trace is on-demand).
 - Provide drillable, line-level evidence for every attributed token.
 - Preserve additive accounting (all displayed buckets reconcile).
 
 ### Non-Goals (v1)
 - Tracing all possible extension side effects outside tool snippet/guideline
   additions.
-- Automatic background tracing on every `/token-burden` open.
+- Automatic background tracing on every `/context` open.
 - Modifying pi runtime behavior.
 
 ## 4) Recommended Approach
@@ -209,11 +209,11 @@ interface BasePromptTraceResult {
 - Invalid/missing extension path:
   - skip, record error
 
-No fatal trace errors should break `/token-burden` overlay.
+No fatal trace errors should break `/context` overlay.
 
 ## 12) Performance Expectations
 
-- Default `/token-burden`: unchanged (no trace work).
+- Default `/context`: unchanged (no trace work).
 - Trace action: one discovery/load/match pass; expected interactive but slower
   than normal render.
 - Cache makes repeated view opens fast within same overlay session.

@@ -10,16 +10,16 @@ describe('tmux harness', () => {
     removeIsolatedAgentDir(agentDir);
   });
 
-  it('should start pi and capture the token-burden overlay', () => {
+  it('should start pi and capture the /context overlay', () => {
     agentDir = createIsolatedAgentDir();
     harness = new TmuxHarness({ sessionName: 'e2e-harness-test', agentDir });
     harness.start();
     harness.waitForReady(15_000);
 
-    harness.sendKeys('/token-burden', 'Enter');
-    const lines = harness.waitFor('Token Burden', 10_000);
+    harness.sendKeys('/context', 'Enter');
+    const lines = harness.waitFor('─ Context ─', 10_000);
 
-    const titleLine = lines.find((l) => l.includes('Token Burden'));
+    const titleLine = lines.find((l) => l.includes('─ Context ─'));
     expect(titleLine).toBeDefined();
   });
 });

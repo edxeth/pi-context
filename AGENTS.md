@@ -1,6 +1,6 @@
-# pi-token-burden
+# pi-context
 
-A pi extension that measures model-facing prompt and tool-schema tokens and presents the breakdown in the `/token-burden` TUI.
+A pi extension that measures model-facing prompt and tool-schema tokens and presents the breakdown in the `/context` TUI.
 
 ## Verification
 

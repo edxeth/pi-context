@@ -1,7 +1,7 @@
 import type { SystemMessage } from '@earendil-works/pi-ai';
 // Pi's own prompt state comes from a real in-memory SessionManager holding the system
 // message Pi persisted; the request transcript is what a context_with_system handler
-// before pi-token-burden turned it into.
+// before pi-context turned it into.
 import { SessionManager } from '@earendil-works/pi-coding-agent';
 
 import { estimateTokens } from './parser.js';

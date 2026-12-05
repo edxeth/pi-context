@@ -1,7 +1,7 @@
 ---
 tags:
   - decisions
-  - pi-token-burden
+  - pi-context
   - typescript
   - tooling
 ---
@@ -10,7 +10,7 @@ tags:
 
 ## Decision
 
-Adopt Whamp's shared [TypeScript standard](https://github.com/Whamp/coding-standards/blob/main/typescript.md) and [file-organization standard](https://github.com/Whamp/coding-standards/blob/main/structure.md) for `pi-token-burden`.
+Adopt Whamp's shared [TypeScript standard](https://github.com/Whamp/coding-standards/blob/main/typescript.md) and [file-organization standard](https://github.com/Whamp/coding-standards/blob/main/structure.md) for `pi-context`.
 
 The project uses:
 

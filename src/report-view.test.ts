@@ -248,7 +248,7 @@ describe('showReport — rendering', () => {
 
 describe('showReport — editor targets', () => {
   function withRecordingEditor(run: (openedPathFile: string) => void): void {
-    const root = mkdtempSync(join(tmpdir(), 'pi-token-burden-editor-'));
+    const root = mkdtempSync(join(tmpdir(), 'pi-context-editor-'));
     const editorPath = join(root, 'editor.sh');
     const openedPathFile = join(root, 'opened-path');
     writeFileSync(editorPath, `#!/bin/sh\nprintf '%s' "$1" > "${openedPathFile}"\n`);

@@ -4,7 +4,7 @@
  *
  * Pi's own prompt is what Pi renders from its base prompt options, which no
  * `before_agent_start` handler edits, for the request's tool loadout. The request's prompt
- * is the transcript pi-token-burden's `context_with_system` handler saw, replayed by pi-ai,
+ * is the transcript pi-context's `context_with_system` handler saw, replayed by pi-ai,
  * or the forced prompt Pi projects onto the request after that handler. A model that keeps
  * system messages in place gets the transcript's first system message (the head) as it was
  * built and each later change as a patch: there the request's prompt is that head, Pi's own
@@ -282,7 +282,7 @@ export function piHeadSections(
 /**
  * Pi's sections whose first-prompt text cannot be told apart from what other extensions
  * changed in it: sections a patch names whose latest text, as patched, is not Pi's own
- * rendering (`piSections`, which holds pi-token-burden's own Manual/Enabled map). An
+ * rendering (`piSections`, which holds pi-context's own Manual/Enabled map). An
  * extension that edits such a section on every run edited it in the first prompt too, and
  * Pi's rendering for that prompt is not recorded.
  */
@@ -334,7 +334,7 @@ function systemPieces(
 /**
  * Whether an in-place request sends its head as an update, with a header per section:
  * pi-ai does so for a head that is not the transcript's leading message. A handler after
- * pi-token-burden's can still move the head first (pi-better-skills does, after its skill
+ * pi-context's can still move the head first (pi-better-skills does, after its skill
  * messages), and edit its sections; a payload shows which: an update starts with the
  * header of the head's first section.
  */

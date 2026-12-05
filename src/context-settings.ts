@@ -1,7 +1,7 @@
 /**
- * Token Burden Settings File.
+ * Context Settings File.
  *
- * pi-token-burden keeps its own state in `<agentDir>/pi-token-burden.json`,
+ * pi-context keeps its own state in `<agentDir>/pi-context.json`,
  * outside Pi's `settings.json` and outside every skill directory:
  *
  *   {
@@ -25,11 +25,11 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
-import type { SettingsProblem, SettingsReadResult, TokenBurdenSettings } from './types.js';
+import type { SettingsProblem, SettingsReadResult, ContextSettings } from './types.js';
 import { isRecord } from './utils.js';
 import { withFileLock } from './withFileLock.js';
 
-const SETTINGS_FILE_NAME = 'pi-token-burden.json';
+const SETTINGS_FILE_NAME = 'pi-context.json';
 const SKILLS_KEY = 'skills';
 const INVOCATION_KEY = 'disable-model-invocation';
 const TOOLS_KEY = 'tools';
@@ -41,10 +41,10 @@ interface DecodedFile extends SettingsReadResult {
   readonly ignoredToolEntries: readonly unknown[];
 }
 
-const EMPTY_SETTINGS: TokenBurdenSettings = { skillInvocation: new Map(), disabledTools: [] };
+const EMPTY_SETTINGS: ContextSettings = { skillInvocation: new Map(), disabledTools: [] };
 
 /** Path of the settings file inside Pi's agent directory. */
-export function tokenBurdenSettingsPath(agentDir: string): string {
+export function contextSettingsPath(agentDir: string): string {
   return path.join(agentDir, SETTINGS_FILE_NAME);
 }
 
@@ -170,7 +170,7 @@ function readDecoded(filePath: string): DecodedFile | undefined {
 }
 
 /** Decode settings file text. Pure: the path only labels problems. */
-export function parseTokenBurdenSettings(text: string, filePath: string): SettingsReadResult {
+export function parseContextSettings(text: string, filePath: string): SettingsReadResult {
   const { settings, problems } = decodeText(text, filePath);
   return { settings, problems };
 }
@@ -178,7 +178,7 @@ export function parseTokenBurdenSettings(text: string, filePath: string): Settin
 function render(
   raw: Record<string, unknown>,
   ignoredToolEntries: readonly unknown[],
-  settings: TokenBurdenSettings,
+  settings: ContextSettings,
 ): string {
   const rawSkills = raw[SKILLS_KEY];
   const content = {
@@ -193,12 +193,12 @@ function render(
 }
 
 /** Encode settings as the formatted JSON text of a fresh settings file. */
-export function serializeTokenBurdenSettings(settings: TokenBurdenSettings): string {
+export function serializeContextSettings(settings: ContextSettings): string {
   return render({}, [], settings);
 }
 
 /** Read the settings file; never throws. */
-export function readTokenBurdenSettings(filePath: string): SettingsReadResult {
+export function readContextSettings(filePath: string): SettingsReadResult {
   const decoded = readDecoded(filePath);
   if (!decoded) {
     return { settings: EMPTY_SETTINGS, problems: [] };
@@ -222,16 +222,12 @@ function resolveExisting(filePath: string): string {
  * Write `content` through a temporary file and a rename, so readers never see a
  * partial file. A symlink stays a symlink: the file it points to is replaced.
  */
-export function writeFileAtomically(
-  filePath: string,
-  content: string | Buffer,
-  mode?: number,
-): void {
+function writeFileAtomically(filePath: string, content: string): void {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const target = resolveExisting(filePath);
   const tempPath = `${target}.${String(process.pid)}.${String(Date.now())}.tmp`;
   try {
-    fs.writeFileSync(tempPath, content, mode === undefined ? undefined : { mode });
+    fs.writeFileSync(tempPath, content);
     fs.renameSync(tempPath, target);
   } catch (error) {
     fs.rmSync(tempPath, { force: true });
@@ -245,19 +241,19 @@ export function writeFileAtomically(
  * content. Throws, naming the file, when the lock cannot be taken, the current
  * file has an error (it is left as it is) or the write fails.
  */
-export function updateTokenBurdenSettings(
+export function updateContextSettings(
   filePath: string,
-  change: (current: TokenBurdenSettings) => TokenBurdenSettings,
+  change: (current: ContextSettings) => ContextSettings,
 ): void {
   withFileLock(filePath, () => {
-    updateTokenBurdenSettingsWhileLocked(filePath, change);
+    updateContextSettingsWhileLocked(filePath, change);
   });
 }
 
-/** `updateTokenBurdenSettings` for a caller that already holds the file's lock. */
-export function updateTokenBurdenSettingsWhileLocked(
+/** `updateContextSettings` for a caller that already holds the file's lock. */
+export function updateContextSettingsWhileLocked(
   filePath: string,
-  change: (current: TokenBurdenSettings) => TokenBurdenSettings,
+  change: (current: ContextSettings) => ContextSettings,
 ): void {
   const decoded = readDecoded(filePath) ?? {
     settings: EMPTY_SETTINGS,

@@ -3,14 +3,14 @@
 > **REQUIRED SUB-SKILL:** Use the executing-plans skill to implement this plan task-by-task.
 
 **Goal:** Create comprehensive end-to-end tests that launch pi in a tmux
-session, interact with the `/token-burden` TUI overlay via keystrokes, and
+session, interact with the `/context` TUI overlay via keystrokes, and
 assert on the captured screen output.
 
 **Architecture:** A test helper module (`src/e2e/tmux-harness.ts`) wraps tmux
 lifecycle (create session, send keys, capture pane, kill session). Each test
 file uses vitest with extended timeouts. Tests run against a real pi process
 with `--no-session --no-memory --provider zai --model glm-4.7` to avoid token
-costs — the `/token-burden` command never calls the LLM; it reads
+costs — the `/context` command never calls the LLM; it reads
 `ctx.getSystemPrompt()` synchronously.
 
 **Tech Stack:** vitest (existing), tmux 3.6a (system), pi CLI
@@ -22,7 +22,7 @@ costs — the `/token-burden` command never calls the LLM; it reads
 | Question | Answer |
 |----------|--------|
 | pi startup time with our extension | ~2s |
-| Does `/token-burden` call the LLM? | No — reads `ctx.getSystemPrompt()` + renders |
+| Does `/context` call the LLM? | No — reads `ctx.getSystemPrompt()` + renders |
 | tmux capture-pane reliability | Solid — returns visible text without ANSI codes by default |
 | ANSI codes in capture-pane? | Stripped by default; use `-e` flag to include them |
 | Ctrl+S in tmux | Works via `C-s` send-keys (flow control disabled in modern tmux) |
@@ -61,7 +61,7 @@ skills. This prevents tests from mutating the user's real settings.
 
 | Test | What it verifies |
 |------|-----------------|
-| Overlay renders on `/token-burden` | Title border, context window bar, stacked bar, section table visible |
+| Overlay renders on `/context` | Title border, context window bar, stacked bar, section table visible |
 | Section navigation | Up/down moves cursor indicator (`▸`), wraps at boundaries |
 | Drill-down into AGENTS.md | Enter on drillable section shows children, esc returns |
 | Skills drill-in enters toggle mode | Enter on Skills section shows skill list with `●`/`◐`/`○` icons |
@@ -244,15 +244,15 @@ describe("TmuxHarness", () => {
     harness?.stop();
   });
 
-  it("should start pi and capture the token-burden overlay", () => {
+  it("should start pi and capture the /context overlay", () => {
     harness = new TmuxHarness({ sessionName: "e2e-harness-test" });
     harness.start();
-    harness.waitFor("pi-token-burden", 15_000);
+    harness.waitFor("pi-context", 15_000);
 
-    harness.sendKeys("/token-burden", "Enter");
-    const lines = harness.waitFor("Token Burden", 10_000);
+    harness.sendKeys("/context", "Enter");
+    const lines = harness.waitFor("Context", 10_000);
 
-    const titleLine = lines.find((l) => l.includes("Token Burden"));
+    const titleLine = lines.find((l) => l.includes("Context"));
     expect(titleLine).toBeDefined();
   });
 });
@@ -355,9 +355,9 @@ describe("overlay rendering", () => {
   beforeEach(() => {
     harness = new TmuxHarness({ sessionName: "e2e-overlay" });
     harness.start();
-    harness.waitFor("pi-token-burden", 15_000);
-    harness.sendKeys("/token-burden", "Enter");
-    harness.waitFor("Token Burden", 10_000);
+    harness.waitFor("pi-context", 15_000);
+    harness.sendKeys("/context", "Enter");
+    harness.waitFor("Context", 10_000);
   });
 
   afterEach(() => {
@@ -368,7 +368,7 @@ describe("overlay rendering", () => {
     const lines = harness.capture();
     const text = lines.join("\n");
 
-    expect(text).toContain("Token Burden");
+    expect(text).toContain("Context");
     expect(text).toContain("tokens");
     // Stacked bar legend — at least Base and Skills should appear
     expect(text).toMatch(/Base.*%/);
@@ -427,11 +427,11 @@ describe("overlay rendering", () => {
 
   it("should close the overlay with esc from sections view", () => {
     harness.sendKeys("Escape");
-    // Overlay should close — "Token Burden" title should disappear
+    // Overlay should close — "Context" title should disappear
     // and we should see the pi prompt
     sleepMs(500);
     const lines = harness.capture();
-    const stillOpen = lines.some((l) => l.includes("Token Burden"));
+    const stillOpen = lines.some((l) => l.includes("Context"));
     expect(stillOpen).toBeFalsy();
   });
 });
@@ -524,8 +524,8 @@ describe("skill-toggle mode", () => {
     harness.waitFor("feat/skill-toggle", 15_000);
 
     // Open overlay and navigate to Skills
-    harness.sendKeys("/token-burden", "Enter");
-    harness.waitFor("Token Burden", 10_000);
+    harness.sendKeys("/context", "Enter");
+    harness.waitFor("Context", 10_000);
 
     // Find and select Skills section — navigate down until we find it
     for (let i = 0; i < 5; i++) {
@@ -692,7 +692,7 @@ real config. The skills are simple SKILL.md files with frontmatter.
 **Important:** The `waitFor("feat/skill-toggle")` in `beforeEach` waits for
 the pi startup to show the branch name in the status bar. If running on a
 different branch, change the pattern to something always present like
-`"pi-token-burden"`.
+`"pi-context"`.
 
 **Step 2: Run the tests**
 

@@ -1,8 +1,8 @@
-# pi-token-burden
+# pi-context
 
 ## What is this?
 
-`pi-token-burden` is a pi coding-agent extension that parses the assembled system prompt and shows where context-window tokens are being spent. The `/token-burden` slash command opens an interactive TUI overlay with a stacked bar visualization, drill-down tables, fuzzy search, skill management, and source-tracing views.
+`pi-context` is a pi coding-agent extension that parses the assembled system prompt and shows where context-window tokens are being spent. The `/context` slash command opens an interactive TUI overlay with a stacked bar visualization, drill-down tables, fuzzy search, skill management, and source-tracing views.
 
 ## Current state
 

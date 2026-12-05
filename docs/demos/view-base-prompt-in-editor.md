@@ -8,7 +8,7 @@ Pressing `e` in sections mode writes the section content to a unique temp file, 
 ## Unit tests (76 pass)
 
 ```bash
-cd /home/will/projects/pi-token-burden && pnpm run test 2>&1 | grep 'Tests ' | sed 's/^ *//' 
+cd /home/will/projects/pi-context && pnpm run test 2>&1 | grep 'Tests ' | sed 's/^ *//' 
 ```
 
 ```output
@@ -18,7 +18,7 @@ cd /home/will/projects/pi-token-burden && pnpm run test 2>&1 | grep 'Tests ' | s
 ## Key new tests
 
 ```bash
-cd /home/will/projects/pi-token-burden && npx vitest run --reporter=verbose src/report-view.test.ts src/parser.test.ts 2>&1 | grep -E '(isReadOnly|propagate content|populates content)' | sed 's/ [0-9]*ms//'
+cd /home/will/projects/pi-context && npx vitest run --reporter=verbose src/report-view.test.ts src/parser.test.ts 2>&1 | grep -E '(isReadOnly|propagate content|populates content)' | sed 's/ [0-9]*ms//'
 ```
 
 ```output

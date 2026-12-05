@@ -1,5 +1,5 @@
 // Regression tests for the review of the Request Snapshot (F1-F7) and the idle Tools figure.
-// Each test drives the extension through its real hooks and its /token-burden command,
+// Each test drives the extension through its real hooks and its /context command,
 // with Pi's real renderer (buildSystemPromptSections) for Pi's prompt and the run's
 // prompt, Pi's real SessionManager, and pi-ai's real Anthropic serializer for payloads.
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -156,7 +156,7 @@ async function mount(
   baseInput: BuildSystemPromptOptions = BASE_INPUT,
   model: Model<Api> = MODEL,
 ): Promise<Harness> {
-  const agentDir = mkdtempSync(join(tmpdir(), 'pi-token-burden-measure-'));
+  const agentDir = mkdtempSync(join(tmpdir(), 'pi-context-measure-'));
   const saved = process.env.PI_CODING_AGENT_DIR;
   const savedHome = process.env.HOME;
   process.env.PI_CODING_AGENT_DIR = agentDir;
@@ -198,7 +198,7 @@ async function mount(
     getContextUsage: () => null,
     hasUI: true,
     isIdle: () => true,
-    cwd: '/nonexistent-pi-token-burden-project',
+    cwd: '/nonexistent-pi-context-project',
     isProjectTrusted: () => true,
     model,
     sessionManager: session,
@@ -244,7 +244,7 @@ interface RequestSpec {
   hidden?: string[];
   /** The user's message content. */
   content?: unknown;
-  /** What context_with_system handlers before pi-token-burden return. */
+  /** What context_with_system handlers before pi-context return. */
   transform?: (messages: Message[]) => Message[];
   /** Text Pi's converter sends for the user's message. */
   converted?: unknown;
@@ -311,7 +311,7 @@ interface Overlay {
   render(width: number): string[];
 }
 
-/** Open /token-burden with the real overlay and return it. */
+/** Open /context with the real overlay and return it. */
 async function openOverlay(harness: Harness): Promise<Overlay> {
   const actual = await vi.importActual<{ showReport: ShowReport }>('./report-view.js');
   let overlay: Overlay | undefined;
@@ -660,7 +660,7 @@ describe('Request Snapshot closure regressions', () => {
     await request(harness);
     const { options } = await harness.open();
     expect(options.notes?.[0]).not.toMatch(/including extension changes/i);
-    expect(options.notes?.join(' ')).toMatch(/load after pi-token-burden/i);
+    expect(options.notes?.join(' ')).toMatch(/load after pi-context/i);
   });
 
   // F2: the baseline is the request's. Setting a skill to Manual after the request does
@@ -670,7 +670,7 @@ describe('Request Snapshot closure regressions', () => {
     await request(harness);
     const before = await harness.open();
     writeFileSync(
-      join(harness.agentDir, 'pi-token-burden.json'),
+      join(harness.agentDir, 'pi-context.json'),
       JSON.stringify({ skills: { 'disable-model-invocation': { alpha: true } } }),
     );
     const after = await harness.open();
@@ -680,7 +680,7 @@ describe('Request Snapshot closure regressions', () => {
   });
 
   // F2: Pi's base options are taken with the request (here the report was opened before,
-  // which gives pi-token-burden Pi's getter), not when the report opens.
+  // which gives pi-context Pi's getter), not when the report opens.
   it("keeps the request's Pi baseline when Pi's base options change afterwards", async () => {
     const harness = await mount();
     await harness.open();
@@ -790,7 +790,7 @@ describe('Request Snapshot closure regressions', () => {
     expect(tools?.label).not.toMatch(/inferred/i);
   });
 
-  // F5: a payload shape pi-token-burden cannot read gives no certainty about the tools.
+  // F5: a payload shape pi-context cannot read gives no certainty about the tools.
   it('marks the Tools row as inferred for a request it cannot read', async () => {
     const harness = await mount();
     await request(harness, {
@@ -1029,7 +1029,7 @@ describe('In-place prompt updates', () => {
       /** Serialize with this catalog model and its own compat (default: IN_PLACE_MODEL's). */
       model?: Model<Api>;
       /**
-       * A context_with_system handler after pi-token-burden moves Pi's first system message
+       * A context_with_system handler after pi-context moves Pi's first system message
        * first and strips its <docs> section, as pi-better-skills does.
        */
       headFirst?: boolean;
@@ -1111,7 +1111,7 @@ describe('In-place prompt updates', () => {
 
   function setManual(harness: Harness, names: string[]): void {
     writeFileSync(
-      join(harness.agentDir, 'pi-token-burden.json'),
+      join(harness.agentDir, 'pi-context.json'),
       JSON.stringify({
         skills: {
           'disable-model-invocation': Object.fromEntries(names.map((name) => [name, true])),
@@ -1167,7 +1167,7 @@ describe('In-place prompt updates', () => {
   }
 
   // pi-better-skills moves Pi's first system message before its skill messages in its own
-  // context_with_system handler, which can run after pi-token-burden's: the provider then
+  // context_with_system handler, which can run after pi-context's: the provider then
   // gets the head as the prompt, without section headers, and without <docs>, which the
   // report sees only in the payload.
   it('counts no section headers when a later handler sends the head as the prompt', async () => {
@@ -1377,7 +1377,7 @@ describe('In-place prompt updates', () => {
     expect(next.parsed.totalTokens).toBe(parsed.totalTokens);
   });
 
-  // Review F2: Pi plus pi-token-burden's own filter cannot say what another extension makes
+  // Review F2: Pi plus pi-context's own filter cannot say what another extension makes
   // of a changed catalog, so the estimate leaves the change out and says so.
   it('says a skill change is not predicted when another extension edits the catalog', async () => {
     const harness = await mountThree();
@@ -1425,9 +1425,9 @@ describe('In-place prompt updates', () => {
     expect(section(parsed, 'Extensions')?.note).toContain('<skills>');
   });
 
-  // Review F1: pi-token-burden's own Manual filter is known, so a patch it causes leaves Pi's
+  // Review F1: pi-context's own Manual filter is known, so a patch it causes leaves Pi's
   // row Pi's, with no disclosure.
-  it("keeps pi-token-burden's own filter in Pi's rows after a patch", async () => {
+  it("keeps pi-context's own filter in Pi's rows after a patch", async () => {
     const harness = await mountThree();
     const transcript: Message[] = [];
     await send(harness, transcript, 'one');

@@ -41,8 +41,8 @@ describe('skill-toggle mode', () => {
     harness.waitForReady(15_000);
 
     // Open overlay
-    harness.sendKeys('/token-burden', 'Enter');
-    harness.waitFor('Token Burden', 10_000);
+    harness.sendKeys('/context', 'Enter');
+    harness.waitFor('─ Context ─', 10_000);
 
     // Navigate to Skills and enter skill-toggle mode
     navigateToSkillToggle(harness);
@@ -93,7 +93,7 @@ describe('skill-toggle mode', () => {
   });
 
   // Issue requirement (F10): Manual saved through the real overlay (Enter, Ctrl+S)
-  // lands in pi-token-burden.json and leaves the skill's SKILL.md bytes unchanged.
+  // lands in pi-context.json and leaves the skill's SKILL.md bytes unchanged.
   it('should save changes with ctrl+s', () => {
     const cursorLine = harness.capture().find((line) => line.includes('▸')) ?? '';
     const skillName = cursorLine.match(/(fixture-skill-\d+)/)?.[1] ?? '';
@@ -112,7 +112,7 @@ describe('skill-toggle mode', () => {
     const afterSave = harness.capture().join('\n');
     expect(afterSave).not.toContain('pending change');
     expect(afterSave).toContain('Skills updated');
-    expect(JSON.parse(readFileSync(join(agentDir, 'pi-token-burden.json'), 'utf8'))).toMatchObject({
+    expect(JSON.parse(readFileSync(join(agentDir, 'pi-context.json'), 'utf8'))).toMatchObject({
       skills: { 'disable-model-invocation': { [skillName]: true } },
     });
     expect(readFileSync(skillPath)).toStrictEqual(before);
@@ -182,7 +182,7 @@ describe('skill-toggle mode', () => {
     sleepMs(1500);
 
     // Overlay should still be visible after editor exits
-    const afterLines = harness.waitFor('Token Burden', 10_000);
+    const afterLines = harness.waitFor('─ Context ─', 10_000);
     const afterText = afterLines.join('\n');
     expect(afterText).toContain('cycle state');
     expect(afterText).toContain('edit');

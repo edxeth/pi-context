@@ -295,7 +295,7 @@ describe('loadAllSkills()', () => {
     expect((await discover(l)).get('manual-skill')?.mode).toBe(DisableMode.MANUAL);
   });
 
-  // Requirement: /token-burden shows a settings-Manual skill as Manual; Disabled still wins.
+  // Requirement: /context shows a settings-Manual skill as Manual; Disabled still wins.
   it('should apply the disable-model-invocation map over frontmatter, below Disabled', async () => {
     const l = layout();
     const write = (name: string, extra = ''): string => {

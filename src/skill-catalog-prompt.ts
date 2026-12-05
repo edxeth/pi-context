@@ -34,7 +34,7 @@ export function renderSkillsCatalog(
     skills.map((skill) => ({
       ...skill,
       baseDir: path.dirname(skill.filePath),
-      sourceInfo: createSyntheticSourceInfo(skill.filePath, { source: 'pi-token-burden' }),
+      sourceInfo: createSyntheticSourceInfo(skill.filePath, { source: 'pi-context' }),
     })),
     tool,
   ).trim();

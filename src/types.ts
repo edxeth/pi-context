@@ -130,7 +130,7 @@ export interface PayloadTexts {
   readonly transcript?: true;
 }
 
-/** What pi-token-burden keeps of a provider payload: its measurement, never the object. */
+/** What pi-context keeps of a provider payload: its measurement, never the object. */
 export interface CapturedPayload {
   /** Text of the payload; undefined when its shape is unknown. */
   readonly texts: PayloadTexts | undefined;
@@ -176,14 +176,14 @@ export interface SnapshotModel {
 }
 
 /**
- * The last model request, as pi-token-burden's hooks saw it. Taken on every request and
+ * The last model request, as pi-context's hooks saw it. Taken on every request and
  * immutable: it holds copies, never an object a handler can change afterwards. The report
  * computes from it only when it opens.
  */
 export interface RequestSnapshot {
   readonly takenAt: number;
   /**
-   * The request transcript at pi-token-burden's `context_with_system` handler: system
+   * The request transcript at pi-context's `context_with_system` handler: system
    * messages copied whole, other messages by role only. Pi's own conversation is read
    * from the session at `leafId`.
    */
@@ -210,13 +210,13 @@ export interface RequestSnapshot {
   readonly model: SnapshotModel;
   /**
    * Pi's base prompt options for the request, copied: taken with the request when
-   * pi-token-burden can read them then, otherwise when the report first opens.
+   * pi-context can read them then, otherwise when the report first opens.
    */
   readonly baseOptions?: SystemPromptOptions;
-  /** pi-token-burden's Manual/Enabled map the run applied (Skill Invocation Override). */
+  /** pi-context's Manual/Enabled map the run applied (Skill Invocation Override). */
   readonly skillInvocation: ReadonlyMap<string, boolean>;
   /**
-   * The provider payload at pi-token-burden's last `before_provider_request` call for the
+   * The provider payload at pi-context's last `before_provider_request` call for the
    * request (a retry calls it again), measured when it was sent.
    */
   readonly payload?: CapturedPayload;
@@ -237,7 +237,7 @@ export interface RequestReportInput {
    * prompt) the head as Pi built it, otherwise Pi's current prompt.
    */
   readonly piSections: Readonly<Record<string, string>>;
-  /** The request transcript at pi-token-burden's `context_with_system` handler. */
+  /** The request transcript at pi-context's `context_with_system` handler. */
   readonly requestMessages: readonly (SystemMessage | { readonly role: string })[];
   readonly forcedPrompt: string | undefined;
   /** Tools whose declarations the request left out. */
@@ -379,17 +379,17 @@ export type SkillSaveOutcome =
   | { ok: false; saved: false; errorMessage: string };
 
 // ---------------------------------------------------------------------------
-// Extension settings file (pi-token-burden.json)
+// Extension settings file (pi-context.json)
 // ---------------------------------------------------------------------------
 
-/** One problem found while reading pi-token-burden.json. */
+/** One problem found while reading pi-context.json. */
 export interface SettingsProblem {
   readonly level: 'error' | 'warning';
   readonly message: string;
 }
 
-/** Decoded content of pi-token-burden.json. */
-export interface TokenBurdenSettings {
+/** Decoded content of pi-context.json. */
+export interface ContextSettings {
   /** Skill name to `disable-model-invocation` value; an absent name leaves it to SKILL.md. */
   readonly skillInvocation: ReadonlyMap<string, boolean>;
   /** Tools switched off in the Tools view, without the leading `-`. */
@@ -398,28 +398,8 @@ export interface TokenBurdenSettings {
 
 /** Settings plus the problems found; settings are empty when any problem is an error. */
 export interface SettingsReadResult {
-  readonly settings: TokenBurdenSettings;
+  readonly settings: ContextSettings;
   readonly problems: readonly SettingsProblem[];
-}
-
-/** What one legacy-settings migration did; `migrated` is false when no old key was moved. */
-export interface MigrationReport {
-  readonly migrated: boolean;
-  /** SKILL.md files the old line was removed from. */
-  readonly cleanedFiles: readonly string[];
-  /** SKILL.md files left alone because their committed HEAD ships the line. */
-  readonly authorShippedFiles: readonly string[];
-  readonly problems: readonly SettingsProblem[];
-}
-
-/** Inputs of one legacy-settings migration run. */
-export interface MigrationInput {
-  /** Pi's settings.json. */
-  readonly settingsPath: string;
-  /** The extension's pi-token-burden.json. */
-  readonly stateFilePath: string;
-  /** SKILL.md path of each discovered skill, by name; called only when old Manual names exist. */
-  readonly discoverSkillFiles: () => Promise<ReadonlyMap<string, string>>;
 }
 
 /** Where to look for skills; mirrors the inputs of Pi's own skill discovery. */

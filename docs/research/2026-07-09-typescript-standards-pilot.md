@@ -1,10 +1,10 @@
-# TypeScript standards pilot — pi-token-burden
+# TypeScript standards pilot — pi-context
 
 Date: 2026-07-09
 
 ## Result
 
-`pi-token-burden` now applies the shared TypeScript and file-organization standards through TypeScript 7, type-aware oxlint/tsgolint, oxfmt, and the packaged Factory plugin.
+`pi-context` now applies the shared TypeScript and file-organization standards through TypeScript 7, type-aware oxlint/tsgolint, oxfmt, and the packaged Factory plugin.
 
 Final proof:
 
@@ -16,7 +16,7 @@ Final proof:
   - duplicate detection: 0 clones
   - unit tests: 166 passed
 - `pnpm run test:e2e`: 34 passed
-- manual `pi -e ./src/index.ts`: `/token-burden` opened and rendered the live overlay
+- manual `pi -e ./src/index.ts`: `/context` opened and rendered the live overlay
 - lint contract: native `consistent-type-assertions` and Factory `no-exported-string-union-types` both fire; `as const` remains allowed
 
 ## Test-first evidence

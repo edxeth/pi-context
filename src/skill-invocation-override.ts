@@ -4,7 +4,7 @@
  * Applies the `skills["disable-model-invocation"]` map of the settings file to
  * the skills Pi renders for the model, at runtime and without touching any
  * SKILL.md. The `before_agent_start` hook mutates the run's skill list; the
- * /token-burden report applies the same override to copies and to the idle
+ * /context report applies the same override to copies and to the idle
  * prompt text so its numbers match what the next run sends.
  *
  * pi-subagents passes a helper agent's own skill annotations in

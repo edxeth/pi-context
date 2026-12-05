@@ -18,7 +18,7 @@ export interface TraceLineEvidence {
   bucket: 'extension' | 'shared' | 'built-in' | 'unattributed';
 }
 
-/** Aggregated token burden for one source bucket. */
+/** Aggregated tokens for one source bucket. */
 export interface TraceBucket {
   /** Extension path, "built-in", "shared", or "unattributed". */
   id: string;

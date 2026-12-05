@@ -385,7 +385,7 @@ export class SkillManagementSession {
 
   /** Pi's own skill list for the measured prompt, in Pi's order; undefined when not reported. */
   private readonly catalogSkills?: readonly PromptSkill[];
-  /** Pi's loaded skills as their SKILL.md files say, before pi-token-burden's map. */
+  /** Pi's loaded skills as their SKILL.md files say, before pi-context's map. */
   private readonly piSkills?: readonly PromptSkill[];
   /** Each skill's mode when the session started: a skill moved out of Disabled is not loaded yet. */
   private readonly openedModes: ReadonlyMap<string, DisableMode>;

@@ -1,16 +1,16 @@
 /**
  * Tool Activation Store.
  *
- * Persists tools the user switched off in the /token-burden Tools view to
- * `<agentDir>/pi-token-burden.json` under `tools`, in Pi's `defaultTools` /
+ * Persists tools the user switched off in the /context Tools view to
+ * `<agentDir>/pi-context.json` under `tools`, in Pi's `defaultTools` /
  * `--tools` `-name` form (`"tools": ["-bash"]`). The list is a denylist: tools
  * not listed stay at their launch default. The extension subtracts it from the
  * active set at session start; an explicit `--tools` launch wins, and names that
  * no longer resolve to registered tools are ignored.
  */
 
-import { updateTokenBurdenSettings } from './token-burden-settings.js';
-import type { TokenBurdenSettings } from './types.js';
+import { updateContextSettings } from './context-settings.js';
+import type { ContextSettings } from './types.js';
 
 /** Persist tool activation state across sessions. */
 export class ToolActivationStore {
@@ -31,7 +31,7 @@ export class ToolActivationStore {
   }
 
   private write(change: (tools: readonly string[]) => readonly string[]): void {
-    updateTokenBurdenSettings(this.stateFilePath, (current): TokenBurdenSettings => ({
+    updateContextSettings(this.stateFilePath, (current): ContextSettings => ({
       ...current,
       disabledTools: change(current.disabledTools),
     }));

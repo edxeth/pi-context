@@ -345,7 +345,7 @@ it("should open editor and recover overlay on 'e' press", () => {
   sleepMs(1500);
 
   // Overlay should still be visible after editor exits
-  const afterLines = harness.waitFor("Token Burden", 10_000);
+  const afterLines = harness.waitFor("Context", 10_000);
   const afterText = afterLines.join("\n");
   expect(afterText).toContain("cycle state");
   expect(afterText).toContain("edit");
@@ -393,7 +393,7 @@ Run: `pnpm run test:e2e`
 Expected: All e2e tests pass (existing overlay + skill-toggle + 2 new tests)
 
 If the `open editor and recover overlay` test fails with a timeout waiting
-for `Token Burden`, debug by:
+for `Context`, debug by:
 1. Checking `harness.capture()` output after `sendKeys("e")`
 2. Increasing `sleepMs` after `sendKeys("e")` to 2000ms
 3. Verifying `true` is available: `which true`
@@ -455,7 +455,7 @@ Run: `pi -e ./src/index.ts`
 
 **Step 2: Full walkthrough**
 
-1. Type `/token-burden` — overlay appears
+1. Type `/context` — overlay appears
 2. Navigate to Skills section with ↑↓ keys
 3. Press Enter — should enter skill-toggle mode
 4. Verify footer shows: `↑↓ navigate  enter cycle state  e edit  / search  ctrl+s save  esc back`
@@ -475,7 +475,7 @@ Run: `pi -e ./src/index.ts`
 VISUAL="" EDITOR="nonexistent-editor-binary" pi -e ./src/index.ts
 ```
 
-1. Open `/token-burden`, navigate to skill-toggle, press `e`
+1. Open `/context`, navigate to skill-toggle, press `e`
 2. Verify the overlay recovers (the `finally` block calls `tui.start()`)
 3. The `spawnSync` failure is silent — overlay should remain functional
 

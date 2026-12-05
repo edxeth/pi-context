@@ -1,13 +1,13 @@
-# Combined Token Burden Taxonomy — Decision Map
+# Combined Token Budget Taxonomy — Decision Map
 
 Date: 2026-07-08
 Updated: 2026-07-09 after Wayfinder resolutions
 Status: Locked by user decision
-Owner: `pi-token-burden`
+Owner: `pi-context`
 
 ## Problem
 
-The existing `/token-burden` section names make it hard to understand what is actually consuming initial context-window tokens.
+The existing `/context` section names make it hard to understand what is actually consuming initial context-window tokens.
 
 In particular:
 
@@ -90,7 +90,7 @@ Expected future implementation direction:
 
 ## Wayfinder resolution pointers
 
-The final accounting and interaction details live in GitHub issues [#13](https://github.com/Whamp/pi-token-burden/issues/13), [#14](https://github.com/Whamp/pi-token-burden/issues/14), [#16](https://github.com/Whamp/pi-token-burden/issues/16), [#18](https://github.com/Whamp/pi-token-burden/issues/18), [#19](https://github.com/Whamp/pi-token-burden/issues/19), and [#20](https://github.com/Whamp/pi-token-burden/issues/20), all summarized by [Wayfinder map #9](https://github.com/Whamp/pi-token-burden/issues/9).
+The final accounting and interaction details live in GitHub issues [#13](https://github.com/Whamp/pi-context/issues/13), [#14](https://github.com/Whamp/pi-context/issues/14), [#16](https://github.com/Whamp/pi-context/issues/16), [#18](https://github.com/Whamp/pi-context/issues/18), [#19](https://github.com/Whamp/pi-context/issues/19), and [#20](https://github.com/Whamp/pi-context/issues/20), all summarized by [Wayfinder map #9](https://github.com/Whamp/pi-context/issues/9).
 
 ## Non-goals
 

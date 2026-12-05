@@ -67,19 +67,19 @@ describe.skipIf(!currentPiAvailable)('overlay — current pi', () => {
     writeFileSync(join(agentDir, 'settings.json'), JSON.stringify(settings, null, 2));
   }
 
-  function writeTokenBurdenSettings(settings: Record<string, unknown>): void {
-    writeFileSync(join(agentDir, 'pi-token-burden.json'), JSON.stringify(settings, null, 2));
+  function writeContextSettings(settings: Record<string, unknown>): void {
+    writeFileSync(join(agentDir, 'pi-context.json'), JSON.stringify(settings, null, 2));
   }
 
   function startHarness(): void {
     harness.start();
     harness.waitForReady(120_000, /glm-5-turbo/);
-    harness.sendKeys('/token-burden', 'Enter');
-    harness.waitFor('Token Burden', 10_000);
+    harness.sendKeys('/context', 'Enter');
+    harness.waitFor('─ Context ─', 10_000);
   }
 
   it('renders the overlay and honors the persisted tool denylist', () => {
-    writeTokenBurdenSettings({ tools: ['-read'] });
+    writeContextSettings({ tools: ['-read'] });
     startHarness();
 
     for (let i = 0; i < 8; i++) {
@@ -116,7 +116,7 @@ describe.skipIf(!currentPiAvailable)('overlay — current pi', () => {
   // catalog in the pi people launch, and no SKILL.md is written.
   it('counts a settings-Manual skill as Manual without writing its SKILL.md', () => {
     const manualPath = join(agentDir, 'skills', 'fixture-manual-skill', 'SKILL.md');
-    writeTokenBurdenSettings({
+    writeContextSettings({
       skills: { 'disable-model-invocation': { 'fixture-manual-skill': true } },
     });
     startHarness();
@@ -124,26 +124,5 @@ describe.skipIf(!currentPiAvailable)('overlay — current pi', () => {
     const sections = harness.capture().join('\n');
     expect(sections).toMatch(/Agent skills \[4 total, 3 model-visible\]/);
     expect(readFileSync(manualPath, 'utf8')).toBe(MANUAL_SKILL_AUTHORED);
-  });
-
-  // Requirement: the one-time migration moves the old key and removes the line 0.6.5 wrote.
-  it('migrates tokenBurdenManualSkills and removes the old frontmatter line at startup', () => {
-    const manualPath = join(agentDir, 'skills', 'fixture-manual-skill', 'SKILL.md');
-    writeFileSync(
-      manualPath,
-      MANUAL_SKILL_AUTHORED.replace('\n---\n\n', '\ndisable-model-invocation: true\n---\n\n'),
-    );
-    writeSettings({ theme: 'dark', tokenBurdenManualSkills: ['fixture-manual-skill'] });
-    startHarness();
-
-    expect(readFileSync(manualPath, 'utf8')).toBe(MANUAL_SKILL_AUTHORED);
-    // Pi may add its own keys (for example lastChangelogVersion); ours must be gone.
-    const settings: unknown = JSON.parse(readFileSync(join(agentDir, 'settings.json'), 'utf8'));
-    expect(settings).toMatchObject({ theme: 'dark' });
-    expect(settings).not.toHaveProperty('tokenBurdenManualSkills');
-    expect(JSON.parse(readFileSync(join(agentDir, 'pi-token-burden.json'), 'utf8'))).toMatchObject({
-      skills: { 'disable-model-invocation': { 'fixture-manual-skill': true } },
-    });
-    expect(harness.capture().join('\n')).toMatch(/Agent skills \[4 total, 3 model-visible\]/);
   });
 });

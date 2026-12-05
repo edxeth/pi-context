@@ -1,6 +1,6 @@
-# Sandcastle Pi/Docker runtime contract for pi-token-burden
+# Sandcastle Pi/Docker runtime contract for pi-context
 
-Issue: [Research Sandcastle Pi/Docker runtime contract for pi-token-burden](https://github.com/Whamp/pi-token-burden/issues/22)
+Issue: [Research Sandcastle Pi/Docker runtime contract for pi-context](https://github.com/Whamp/pi-context/issues/22)
 
 ## Decision summary
 
@@ -224,7 +224,7 @@ const sandbox = await createSandbox({
   baseBranch: "main",
   branch: "sandcastle/issue-<number>",
   sandbox: docker({
-    imageName: "pi-token-burden-sandcastle:local",
+    imageName: "pi-context-sandcastle:local",
     mounts: [
       {
         hostPath: resolve(".sandcastle", "cache", "pnpm-store"),
@@ -270,7 +270,7 @@ Runtime limitations the orchestration must respect:
 
 ### Branch and PR policy dependencies
 
-This ticket does not choose branch names or PR creation rules; those belong to [Design Sandcastle AFK loop orchestration](https://github.com/Whamp/pi-token-burden/issues/24). Runtime constraints that issue must honor:
+This ticket does not choose branch names or PR creation rules; those belong to [Design Sandcastle AFK loop orchestration](https://github.com/Whamp/pi-context/issues/24). Runtime constraints that issue must honor:
 
 - use a deterministic per-ticket branch, e.g. `sandcastle/issue-<number>`;
 - token must support issue writes, branch push, and PR write;

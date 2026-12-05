@@ -1,4 +1,4 @@
-// Pi's own prompt sections, rendered by pi-token-burden for the report's baseline.
+// Pi's own prompt sections, rendered by pi-context for the report's baseline.
 // Oracle: Pi's real buildSystemPromptSections (Pi's internal dist path, as
 // parser-tagged.test.ts imports it).
 import type { Skill } from '@earendil-works/pi-coding-agent';

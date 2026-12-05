@@ -21,7 +21,7 @@ export function createIsolatedAgentDir(): string {
     fs.mkdirSync(skillDir);
     fs.writeFileSync(
       path.join(skillDir, 'SKILL.md'),
-      `---\nname: ${skillName}\ndescription: Fixture skill ${i} for e2e token-burden tests.\n---\n\n# ${skillName}\n\nUse this fixture for deterministic e2e skill rendering.\n`,
+      `---\nname: ${skillName}\ndescription: Fixture skill ${i} for pi-context e2e tests.\n---\n\n# ${skillName}\n\nUse this fixture for deterministic e2e skill rendering.\n`,
     );
   }
 

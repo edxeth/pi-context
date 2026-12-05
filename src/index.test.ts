@@ -66,7 +66,7 @@ interface ReportViewModule {
 
 function requireHandler(handler: CommandHandler | null): CommandHandler {
   if (handler === null) {
-    throw new Error('token-burden handler not registered');
+    throw new Error('context command handler not registered');
   }
 
   return handler;
@@ -95,7 +95,7 @@ async function mountExtensionWithPersistedTools(
 ): Promise<SessionStartExtensionMount> {
   return mountExtensionInAgentDir(
     {
-      'pi-token-burden.json': {
+      'pi-context.json': {
         tools: disabledTools.map((name) => `-${name}`),
       },
     },
@@ -112,7 +112,7 @@ async function mountExtensionInAgentDir(
     activeTools: [],
   },
 ): Promise<SessionStartExtensionMount> {
-  const root = mkdtempSync(join(tmpdir(), 'pi-token-burden-session-start-'));
+  const root = mkdtempSync(join(tmpdir(), 'pi-context-session-start-'));
   for (const [name, content] of Object.entries(files)) {
     writeFileSync(join(root, name), JSON.stringify(content));
   }
@@ -168,7 +168,7 @@ async function mountExtensionInAgentDir(
 }
 
 /** A working directory without project skills, for command contexts. */
-const NO_PROJECT_DIR = '/nonexistent-pi-token-burden-project';
+const NO_PROJECT_DIR = '/nonexistent-pi-context-project';
 
 // Source Trace must never load extensions or resolve packages; these spies record any attempt.
 // The overlay's skill list does use Pi's package manager (resolve only, never install), so
@@ -222,7 +222,7 @@ let isolatedAgentDir: string | undefined;
 let agentDirBeforeTest: string | undefined;
 beforeEach(() => {
   agentDirBeforeTest = process.env.PI_CODING_AGENT_DIR;
-  isolatedAgentDir = mkdtempSync(join(tmpdir(), 'pi-token-burden-agent-'));
+  isolatedAgentDir = mkdtempSync(join(tmpdir(), 'pi-context-agent-'));
   process.env.PI_CODING_AGENT_DIR = isolatedAgentDir;
 });
 afterEach(() => {
@@ -297,8 +297,8 @@ describe('extension', () => {
   });
 
   it('persists overlay tool toggles through the report callback', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'pi-token-burden-toggle-persist-'));
-    const stateFilePath = join(root, 'pi-token-burden.json');
+    const root = mkdtempSync(join(tmpdir(), 'pi-context-toggle-persist-'));
+    const stateFilePath = join(root, 'pi-context.json');
     const savedAgentDir = process.env.PI_CODING_AGENT_DIR;
     process.env.PI_CODING_AGENT_DIR = root;
 
@@ -371,8 +371,8 @@ describe('extension', () => {
   });
 
   it('passes the persisted disabled-tool denylist to the report view', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'pi-token-burden-denylist-'));
-    writeFileSync(join(root, 'pi-token-burden.json'), JSON.stringify({ tools: ['-bash'] }));
+    const root = mkdtempSync(join(tmpdir(), 'pi-context-denylist-'));
+    writeFileSync(join(root, 'pi-context.json'), JSON.stringify({ tools: ['-bash'] }));
     const savedAgentDir = process.env.PI_CODING_AGENT_DIR;
     process.env.PI_CODING_AGENT_DIR = root;
 
@@ -773,7 +773,7 @@ describe('extension', () => {
   });
 
   it('attaches matching SYSTEM.md and APPEND_SYSTEM.md edit paths', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'pi-token-burden-prompts-'));
+    const root = mkdtempSync(join(tmpdir(), 'pi-context-prompts-'));
     const agentDir = join(root, 'agent');
     const cwd = join(root, 'project');
     mkdirSync(agentDir, { recursive: true });
@@ -850,7 +850,7 @@ describe('extension', () => {
 
   // Review finding Astra F6: the replaced text is not the file content, so e must not open the file.
   it('attaches no SYSTEM.md edit path to a prompt another extension replaced', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'pi-token-burden-prompts-'));
+    const root = mkdtempSync(join(tmpdir(), 'pi-context-prompts-'));
     const agentDir = join(root, 'agent');
     const cwd = join(root, 'project');
     mkdirSync(agentDir, { recursive: true });
@@ -928,7 +928,7 @@ describe('extension', () => {
   // Closure finding F9: the edit path follows the parser's provenance. A
   // replaced prompt that merely starts with SYSTEM.md's text opens no file.
   it('attaches no SYSTEM.md edit path to a replaced prompt that shares its prefix', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'pi-token-burden-prompts-'));
+    const root = mkdtempSync(join(tmpdir(), 'pi-context-prompts-'));
     const agentDir = join(root, 'agent');
     const cwd = join(root, 'project');
     mkdirSync(agentDir, { recursive: true });
@@ -1076,7 +1076,9 @@ describe('extension', () => {
   // and its SKILL.md bytes are unchanged after session start.
   it('hides a Manual-list skill at run start and never writes its SKILL.md', async () => {
     const { handlerFor, root } = await mountExtensionInAgentDir({
-      'settings.json': { tokenBurdenManualSkills: ['my-skill'] },
+      'pi-context.json': {
+        skills: { 'disable-model-invocation': { 'my-skill': true } },
+      },
     });
     const skillPath = skillFixture(root, 'my-skill');
     const before = readFileSync(skillPath);
@@ -1112,7 +1114,7 @@ describe('extension', () => {
     ]);
 
     writeFileSync(
-      join(root, 'pi-token-burden.json'),
+      join(root, 'pi-context.json'),
       JSON.stringify({
         skills: { 'disable-model-invocation': { shipped: false } },
       }),
@@ -1127,7 +1129,7 @@ describe('extension', () => {
   // Requirement: a pi-subagents helper annotation wins for the names it annotates.
   it('skips skills a pi-subagents helper annotates', async () => {
     const { handlerFor, root } = await mountExtensionInAgentDir({
-      'pi-token-burden.json': {
+      'pi-context.json': {
         skills: {
           'disable-model-invocation': { annotated: true, plain: true },
         },
@@ -1156,7 +1158,7 @@ describe('extension', () => {
 
   it('rewrites the catalog of a prompt an earlier handler replaced', async () => {
     const { handlerFor, root } = await mountExtensionInAgentDir({
-      'pi-token-burden.json': {
+      'pi-context.json': {
         skills: { 'disable-model-invocation': { 'my-skill': true } },
       },
     });
@@ -1178,7 +1180,7 @@ describe('extension', () => {
   // Requirement: settings-file problems show once, not on every turn, and apply nothing.
   it('reports a broken settings file once and applies nothing from it', async () => {
     const { handlerFor, notify, root } = await mountExtensionInAgentDir({});
-    writeFileSync(join(root, 'pi-token-burden.json'), '{ "skills": ');
+    writeFileSync(join(root, 'pi-context.json'), '{ "skills": ');
     const first = beforeAgentStartEvent([promptSkill(root, 'a')]);
 
     await handlerFor('before_agent_start')(first);
@@ -1189,7 +1191,7 @@ describe('extension', () => {
     expect(first.systemPromptOptions.skills).toStrictEqual([promptSkill(root, 'a')]);
   });
 
-  /** Open /token-burden on the mounted agent dir and return the report options and notify spy. */
+  /** Open /context on the mounted agent dir and return the report options and notify spy. */
   async function openReport(root: string, skills: unknown[] = []) {
     PARSE_SYSTEM_PROMPT_MOCK.mockReturnValue({
       sections: [],
@@ -1251,7 +1253,7 @@ describe('extension', () => {
       }),
     ).toBeTruthy();
 
-    expect(JSON.parse(readFileSync(join(root, 'pi-token-burden.json'), 'utf8'))).toMatchObject({
+    expect(JSON.parse(readFileSync(join(root, 'pi-context.json'), 'utf8'))).toMatchObject({
       skills: { 'disable-model-invocation': { 'my-skill': true } },
     });
     expect(readFileSync(skillPath)).toStrictEqual(before);
@@ -1282,7 +1284,7 @@ describe('extension', () => {
   // F8: in a pi-subagents helper the report shows the helper's own annotation.
   it('reports a helper-annotated skill with the annotation value', async () => {
     const { root } = await mountExtensionInAgentDir({
-      'pi-token-burden.json': {
+      'pi-context.json': {
         skills: { 'disable-model-invocation': { a: false } },
       },
     });
@@ -1309,7 +1311,7 @@ describe('extension', () => {
   // F5: a replaced prompt whose catalog is not Pi's rendering is not edited; warn once.
   it('warns once when another extension replaced the prompt with an unmatched catalog', async () => {
     const { handlerFor, notify, root } = await mountExtensionInAgentDir({
-      'pi-token-burden.json': {
+      'pi-context.json': {
         skills: { 'disable-model-invocation': { 'my-skill': true } },
       },
     });
@@ -1334,7 +1336,7 @@ describe('extension', () => {
   // F5 (owner decision): a forced prompt never gets a catalog inserted.
   it('leaves a forced prompt alone when Pi rendered no catalog to replace', async () => {
     const { handlerFor, notify, root } = await mountExtensionInAgentDir({
-      'pi-token-burden.json': {
+      'pi-context.json': {
         skills: { 'disable-model-invocation': { shipped: false } },
       },
     });
@@ -1351,7 +1353,7 @@ describe('extension', () => {
   // F5: the flags already say Manual, but the forced prompt lists the skill; warn once.
   it('warns once when a forced prompt lists a Manual skill whose flag already matches', async () => {
     const { handlerFor, notify, root } = await mountExtensionInAgentDir({
-      'pi-token-burden.json': {
+      'pi-context.json': {
         skills: { 'disable-model-invocation': { 'my-skill': true } },
       },
     });
@@ -1373,11 +1375,9 @@ describe('extension', () => {
   });
 
   // F9: one session start shows each distinct problem once.
-  it('shows a broken settings file once when the migration also hits it', async () => {
-    const { handlerFor, notify, root } = await mountExtensionInAgentDir({
-      'settings.json': { tokenBurdenManualSkills: ['a'] },
-    });
-    writeFileSync(join(root, 'pi-token-burden.json'), '{ broken');
+  it('shows a broken settings file once at session start', async () => {
+    const { handlerFor, notify, root } = await mountExtensionInAgentDir({});
+    writeFileSync(join(root, 'pi-context.json'), '{ broken');
 
     await handlerFor('session_start')();
 
@@ -1389,7 +1389,7 @@ describe('extension', () => {
   // Issue requirement 4: the report counts a settings-Manual skill as Manual while idle.
   it('measures the idle prompt and discovered skills with the Manual map applied', async () => {
     const { root } = await mountExtensionInAgentDir({
-      'pi-token-burden.json': {
+      'pi-context.json': {
         skills: { 'disable-model-invocation': { 'my-skill': true } },
       },
     });
@@ -1511,7 +1511,7 @@ describe('source trace', () => {
     promptOptions: unknown,
     options: { idle?: boolean; beforeTrace?: () => void } = {},
   ): Promise<BasePromptTraceResult> {
-    const root = mkdtempSync(join(tmpdir(), 'pi-token-burden-trace-'));
+    const root = mkdtempSync(join(tmpdir(), 'pi-context-trace-'));
     const savedAgentDir = process.env.PI_CODING_AGENT_DIR;
     process.env.PI_CODING_AGENT_DIR = root;
     try {

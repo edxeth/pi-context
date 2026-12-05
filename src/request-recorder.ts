@@ -1,21 +1,21 @@
 /**
  * Keep a Request Snapshot of the last model request. Pi records no final request, so
- * pi-token-burden takes it from its own hooks as late as they run:
+ * pi-context takes it from its own hooks as late as they run:
  *   - `before_agent_start`: a reference to the run's prompt options. Every
  *     `before_agent_start` handler edits this one object, so by the first request it holds
- *     the forced prompt of every handler, also those that run after pi-token-burden's.
- *     The Manual/Enabled map pi-token-burden applies to the run is copied here.
+ *     the forced prompt of every handler, also those that run after pi-context's.
+ *     The Manual/Enabled map pi-context applies to the run is copied here.
  *   - `context_with_system`: the request transcript, after the `context` handlers and the
- *     `context_with_system` handlers that load before pi-token-burden, and Pi's base prompt
+ *     `context_with_system` handlers that load before pi-context, and Pi's base prompt
  *     options when they can be read. Pi projects a forced prompt and hides `prepareLoadout`
  *     declarations after this point; both are applied from the run's options.
  *   - `before_provider_request`: the provider payload, after the payload handlers that load
- *     before pi-token-burden. Anthropic and Bedrock call it again when they retry a rejected
+ *     before pi-context. Anthropic and Bedrock call it again when they retry a rejected
  *     strict-tool request, so each call until the request's response replaces the last:
  *     the payload sent last wins. Compaction and other requests after the response never
  *     mix in.
  *   - `message_end` of the request's assistant message: the provider's reported input.
- * Handlers that load after pi-token-burden run later on each hook. Their transcript
+ * Handlers that load after pi-context run later on each hook. Their transcript
  * changes reach the payload; their payload changes do not reach the snapshot, and Pi
  * exposes neither the final payload nor which extensions register these handlers, so the
  * report says so.
@@ -104,7 +104,7 @@ function capturePayload(payload: unknown): CapturedPayload {
   };
 }
 
-/** Records the last model request from pi-token-burden's hooks. */
+/** Records the last model request from pi-context's hooks. */
 export class RequestRecorder {
   private runOptions: BuildSystemPromptOptions | undefined;
   private runSkillInvocation: ReadonlyMap<string, boolean> = new Map();
@@ -123,7 +123,7 @@ export class RequestRecorder {
 
   /**
    * `before_agent_start`: keep the run's prompt options object, which later handlers edit
-   * too, and a copy of the Manual/Enabled map pi-token-burden applies to the run.
+   * too, and a copy of the Manual/Enabled map pi-context applies to the run.
    */
   recordRun(
     options: BuildSystemPromptOptions,
@@ -202,7 +202,7 @@ export class RequestRecorder {
   }
 
   /**
-   * The report opens on a snapshot taken without Pi's base options (pi-token-burden could
+   * The report opens on a snapshot taken without Pi's base options (pi-context could
    * not read them at the request): freeze the current ones into it, once.
    */
   attachBaseOptions(baseOptions: SystemPromptOptions): void {

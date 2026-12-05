@@ -1,6 +1,6 @@
-# pi-token-burden Context
+# pi-context
 
-This context names the project-specific concepts used when discussing token-budget analysis and skill management in `pi-token-burden`.
+This context names the project-specific concepts used when discussing token-budget analysis and skill management in `pi-context`.
 
 ## Language
 
@@ -29,11 +29,11 @@ The effective tool/function schema payload assembled from active pi core tools, 
 _Avoid_: tool prompt, tool text, tools in prompt
 
 **Request Snapshot**:
-The last model request as pi-token-burden's hooks saw it, kept as immutable copies: the run's forced prompt and pi-token-burden's Manual/Enabled map (`before_agent_start`), the request's system messages and Pi's base prompt options (`context_with_system`; the base options are read with the request once `/token-burden` has run in the session, otherwise frozen when the report first opens), the measured provider payload (`before_provider_request`, the last call before the response when a request is retried) and the provider-reported input (`message_end`). Pi's own conversation is read from the session at the request's leaf. The report measures it when it opens ("as of the last request"); later tool or skill changes show only as a next-request estimate. Handlers that load after pi-token-burden can change the provider request after it, unseen.
+The last model request as pi-context's hooks saw it, kept as immutable copies: the run's forced prompt and pi-context's Manual/Enabled map (`before_agent_start`), the request's system messages and Pi's base prompt options (`context_with_system`; the base options are read with the request once `/context` has run in the session, otherwise frozen when the report first opens), the measured provider payload (`before_provider_request`, the last call before the response when a request is retried) and the provider-reported input (`message_end`). Pi's own conversation is read from the session at the request's leaf. The report measures it when it opens ("as of the last request"); later tool or skill changes show only as a next-request estimate. Handlers that load after pi-context can change the provider request after it, unseen.
 _Avoid_: live prompt, sent prompt cache
 
 **Extensions Row**:
-The Budget Section, labelled `Extensions [+added −removed]`, that holds every change other extensions made to Pi's prompt and conversation for the measured request that pi-token-burden could see, net (it can be negative), counted in the total. Its rows name what changed (added, removed or replaced section by tag, forced prompt, provider-request text, text added to the last request's conversation), never an extension, because Pi records no owner for prompt changes. The user's text, Pi's own text and messages saved in the session are not extension changes. Tools, tool history and Pi's tool notices stay in Combined Tool Definitions.
+The Budget Section, labelled `Extensions [+added −removed]`, that holds every change other extensions made to Pi's prompt and conversation for the measured request that pi-context could see, net (it can be negative), counted in the total. Its rows name what changed (added, removed or replaced section by tag, forced prompt, provider-request text, text added to the last request's conversation), never an extension, because Pi records no owner for prompt changes. The user's text, Pi's own text and messages saved in the session are not extension changes. Tools, tool history and Pi's tool notices stay in Combined Tool Definitions.
 _Avoid_: Extension section, extension prompt additions
 
 **Skill Management Session**:
@@ -45,15 +45,15 @@ The user-visible state of a skill: Enabled, Manual, or Disabled. Manual has the 
 _Avoid_: disable mode, toggle value
 
 **Skill Visibility Store**:
-The durable persistence module for Skill Visibility State: `-path` entries for Disabled in the settings Pi applies to each skill's scope (user settings, the trusted project's `.pi/settings.json`, or the package entry's `skills` filter), and the `skills["disable-model-invocation"]` map in `pi-token-burden.json` for Manual (`true`) and for Enabled over an author-shipped flag (`false`). It never writes a SKILL.md.
+The durable persistence module for Skill Visibility State: `-path` entries for Disabled in the settings Pi applies to each skill's scope (user settings, the trusted project's `.pi/settings.json`, or the package entry's `skills` filter), and the `skills["disable-model-invocation"]` map in `pi-context.json` for Manual (`true`) and for Enabled over an author-shipped flag (`false`). It never writes a SKILL.md.
 _Avoid_: skill persistence, toggle storage
 
 **Skill Invocation Override**:
-The runtime application of the `skills["disable-model-invocation"]` map in `pi-token-burden.json` to the run's skill list (`before_agent_start`) and to the measured idle prompt. A pi-subagents helper annotation (`PI_SUBAGENT_SKILL_VISIBILITY`) wins for the names it annotates. Applies only in sessions that load the extension.
+The runtime application of the `skills["disable-model-invocation"]` map in `pi-context.json` to the run's skill list (`before_agent_start`) and to the measured idle prompt. A pi-subagents helper annotation (`PI_SUBAGENT_SKILL_VISIBILITY`) wins for the names it annotates. Applies only in sessions that load the extension.
 _Avoid_: manual cache, frontmatter heal, hidden skills
 
-**Token Burden Settings File**:
-`<agentDir>/pi-token-burden.json`, the extension's own state: `skills["disable-model-invocation"]` and `tools` (`-name` entries). Replaces the settings.json keys `tokenBurdenManualSkills` and `tokenBurdenDisabledTools`, which a one-time migration moves.
+**Context Settings File**:
+`<agentDir>/pi-context.json`, the extension's own state: `skills["disable-model-invocation"]` and `tools` (`-name` entries).
 _Avoid_: extension keys in settings.json
 
 **Source Trace**:
@@ -73,7 +73,7 @@ _Avoid_: trace UI state, attribution helper
 - A **Request Snapshot** yields Pi's own prompt rows, the **Extensions Row**, and the declared tools; rows and the **Extensions Row** sum to the request's total.
 - A **Skill Management Session** changes **Skill Visibility State** values before persistence.
 - A **Skill Visibility Store** persists **Skill Visibility State** values after a **Skill Management Session** save.
-- The **Skill Invocation Override** applies the Manual part of the **Token Burden Settings File** at runtime.
+- The **Skill Invocation Override** applies the Manual part of the **Context Settings File** at runtime.
 - **Skill Visibility State** affects the Skill Catalog **Budget Section** token count.
 - A **Source Trace** explains the selected Tool Prompt Text **Budget Section** spans.
 - A **Source Trace Report** presents **Source Trace** buckets and evidence to the overlay.

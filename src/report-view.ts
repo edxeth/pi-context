@@ -192,7 +192,7 @@ function makeCenterRow(innerW: number): (content: string) => string {
 // ---------------------------------------------------------------------------
 
 function renderTitleBorder(innerW: number): string {
-  const titleText = ' Token Burden ';
+  const titleText = ' Context ';
   const borderLen = innerW - visibleWidth(titleText);
   const leftBorder = Math.floor(borderLen / 2);
   const rightBorder = borderLen - leftBorder;
@@ -357,7 +357,7 @@ interface ShowReportOptions {
   promptTools?: PromptToolSelection;
   /** Pi's own skill list for the measured prompt, in Pi's order: predictions re-render it. */
   catalogSkills?: readonly PromptSkill[];
-  /** The skills of `catalogSkills` as their SKILL.md files say, before pi-token-burden's map. */
+  /** The skills of `catalogSkills` as their SKILL.md files say, before pi-context's map. */
   piSkills?: readonly PromptSkill[];
   /**
    * Set after a request: the rows and total are that request, as measured, and stay so.
@@ -367,7 +367,7 @@ interface ShowReportOptions {
   measuredRequest?: MeasuredRequest;
   /**
    * Set after a request: Pi's own skill catalog for the saved settings (Pi's skills with
-   * pi-token-burden's Manual/Enabled map). Skill modes are read from it, not from the
+   * pi-context's Manual/Enabled map). Skill modes are read from it, not from the
    * catalog the model has, which other extensions may have changed.
    */
   savedSkillCatalog?: SavedSkillCatalog;
@@ -1047,7 +1047,7 @@ class BudgetOverlay {
     }
 
     const slug = sanitizeLabel(item.label);
-    const tempPath = join(tmpdir(), `pi-token-burden-${slug}-${randomUUID().slice(0, 8)}.md`);
+    const tempPath = join(tmpdir(), `pi-context-${slug}-${randomUUID().slice(0, 8)}.md`);
 
     const header = '<!-- Read-only view. Edits here have no effect. -->\n\n';
 
@@ -1080,7 +1080,7 @@ class BudgetOverlay {
   private openJsonContentInEditor(label: string, content: string): void {
     const tempPath = join(
       tmpdir(),
-      `pi-token-burden-${sanitizeLabel(label)}-${randomUUID().slice(0, 8)}.json`,
+      `pi-context-${sanitizeLabel(label)}-${randomUUID().slice(0, 8)}.json`,
     );
     writeFileSync(tempPath, content, 'utf8');
     this.launchEditor(tempPath);

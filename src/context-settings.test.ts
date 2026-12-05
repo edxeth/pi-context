@@ -5,18 +5,18 @@ import * as path from 'node:path';
 import fc from 'fast-check';
 
 import {
-  parseTokenBurdenSettings,
-  readTokenBurdenSettings,
-  serializeTokenBurdenSettings,
-  tokenBurdenSettingsPath,
-  updateTokenBurdenSettings,
-} from './token-burden-settings.js';
-import type { TokenBurdenSettings } from './types.js';
+  parseContextSettings,
+  readContextSettings,
+  serializeContextSettings,
+  contextSettingsPath,
+  updateContextSettings,
+} from './context-settings.js';
+import type { ContextSettings } from './types.js';
 
-const FILE = '/agent/pi-token-burden.json';
+const FILE = '/agent/pi-context.json';
 
 function withTempDir(run: (dir: string) => void): void {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-burden-settings-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'context-settings-'));
   try {
     run(dir);
   } finally {
@@ -25,16 +25,16 @@ function withTempDir(run: (dir: string) => void): void {
 }
 
 function levels(text: string): string[] {
-  return parseTokenBurdenSettings(text, FILE).problems.map((problem) => problem.level);
+  return parseContextSettings(text, FILE).problems.map((problem) => problem.level);
 }
 
-describe('token burden settings file', () => {
-  it('lives in the agent directory as pi-token-burden.json', () => {
-    expect(tokenBurdenSettingsPath('/agent')).toBe(FILE);
+describe('context settings file', () => {
+  it('lives in the agent directory as pi-context.json', () => {
+    expect(contextSettingsPath('/agent')).toBe(FILE);
   });
 
   it('decodes the documented shape', () => {
-    const { settings, problems } = parseTokenBurdenSettings(
+    const { settings, problems } = parseContextSettings(
       JSON.stringify({
         skills: { 'disable-model-invocation': { 'pen-design': true, 'evidence-of-work': false } },
         tools: ['-mcpScript'],
@@ -52,7 +52,7 @@ describe('token burden settings file', () => {
 
   it('treats a missing file as no settings and no problem', () => {
     withTempDir((dir) => {
-      const result = readTokenBurdenSettings(path.join(dir, 'pi-token-burden.json'));
+      const result = readContextSettings(path.join(dir, 'pi-context.json'));
       expect(result.problems).toStrictEqual([]);
       expect(result.settings.skillInvocation.size).toBe(0);
       expect(result.settings.disabledTools).toStrictEqual([]);
@@ -62,9 +62,9 @@ describe('token burden settings file', () => {
   // Requirement: invalid JSON is an error and nothing from the file applies.
   it('reports invalid JSON as an error and applies nothing', () => {
     withTempDir((dir) => {
-      const file = path.join(dir, 'pi-token-burden.json');
+      const file = path.join(dir, 'pi-context.json');
       fs.writeFileSync(file, '{ "tools": ["-bash"], ');
-      const result = readTokenBurdenSettings(file);
+      const result = readContextSettings(file);
       expect(result.problems.map((problem) => problem.level)).toStrictEqual(['error']);
       expect(result.problems[0]?.message).toContain(file);
       expect(result.settings.disabledTools).toStrictEqual([]);
@@ -79,7 +79,7 @@ describe('token burden settings file', () => {
       { skills: { 'disable-model-invocation': { a: 'true' } }, tools: ['-bash'] },
       { tools: '-bash' },
     ]) {
-      const { settings, problems } = parseTokenBurdenSettings(JSON.stringify(data), FILE);
+      const { settings, problems } = parseContextSettings(JSON.stringify(data), FILE);
       expect(problems.map((problem) => problem.level)).toContain('error');
       expect(settings.skillInvocation.size).toBe(0);
       expect(settings.disabledTools).toStrictEqual([]);
@@ -93,7 +93,7 @@ describe('token burden settings file', () => {
       skills: { 'disable-model-invocations': {}, 'disable-model-invocation': { a: true } },
     });
     expect(levels(text)).toStrictEqual(['warning', 'warning']);
-    const { problems, settings } = parseTokenBurdenSettings(text, FILE);
+    const { problems, settings } = parseContextSettings(text, FILE);
     expect(problems.map((problem) => problem.message).join('\n')).toMatch(
       /unknown key "skill"[\s\S]*unknown key "skills.disable-model-invocations"/,
     );
@@ -102,7 +102,7 @@ describe('token burden settings file', () => {
 
   // Requirement: only "-name" tool entries are valid; others are a warning and ignored.
   it('ignores tools entries that are not -name with a warning', () => {
-    const { settings, problems } = parseTokenBurdenSettings(
+    const { settings, problems } = parseContextSettings(
       JSON.stringify({ tools: ['bash', '-read', 7, '-', '-read'] }),
       FILE,
     );
@@ -116,13 +116,13 @@ describe('token burden settings file', () => {
 
   it('keeps unknown keys and ignored tools entries when it writes', () => {
     withTempDir((dir) => {
-      const file = path.join(dir, 'pi-token-burden.json');
+      const file = path.join(dir, 'pi-context.json');
       fs.writeFileSync(
         file,
         JSON.stringify({ note: 'mine', skills: { other: 1 }, tools: ['bash', '-read'] }),
       );
 
-      updateTokenBurdenSettings(file, (current) => ({
+      updateContextSettings(file, (current) => ({
         skillInvocation: new Map([['pen-design', true]]),
         disabledTools: [...current.disabledTools, 'edit'],
       }));
@@ -137,19 +137,19 @@ describe('token burden settings file', () => {
 
   it('creates the file and its directory on the first write', () => {
     withTempDir((dir) => {
-      const file = path.join(dir, 'nested', 'pi-token-burden.json');
-      updateTokenBurdenSettings(file, (current) => ({ ...current, disabledTools: ['bash'] }));
-      expect(readTokenBurdenSettings(file).settings.disabledTools).toStrictEqual(['bash']);
+      const file = path.join(dir, 'nested', 'pi-context.json');
+      updateContextSettings(file, (current) => ({ ...current, disabledTools: ['bash'] }));
+      expect(readContextSettings(file).settings.disabledTools).toStrictEqual(['bash']);
     });
   });
 
   // A file the user is editing must not be replaced while it has an error.
   it('refuses to write over a file that has an error and leaves its bytes', () => {
     withTempDir((dir) => {
-      const file = path.join(dir, 'pi-token-burden.json');
+      const file = path.join(dir, 'pi-context.json');
       fs.writeFileSync(file, '{ broken');
       expect(() => {
-        updateTokenBurdenSettings(file, (current) => current);
+        updateContextSettings(file, (current) => current);
       }).toThrow(/has an error/);
       expect(fs.readFileSync(file, 'utf8')).toBe('{ broken');
     });
@@ -158,18 +158,18 @@ describe('token burden settings file', () => {
   // F3: concurrent sessions serialize on the lock; a held lock fails the update.
   it('does not write while the settings file lock is held', () => {
     withTempDir((dir) => {
-      const file = path.join(dir, 'pi-token-burden.json');
+      const file = path.join(dir, 'pi-context.json');
       fs.writeFileSync(file, '{"tools":["-read"]}');
       fs.mkdirSync(`${file}.lock`);
       expect(() => {
-        updateTokenBurdenSettings(file, (current) => ({ ...current, disabledTools: ['bash'] }));
+        updateContextSettings(file, (current) => ({ ...current, disabledTools: ['bash'] }));
       }).toThrow(/Cannot lock/);
       expect(fs.readFileSync(file, 'utf8')).toBe('{"tools":["-read"]}');
     });
   });
 
   it('round-trips valid settings through serialize and parse', () => {
-    const settingsArbitrary: fc.Arbitrary<TokenBurdenSettings> = fc.record({
+    const settingsArbitrary: fc.Arbitrary<ContextSettings> = fc.record({
       skillInvocation: fc
         .uniqueArray(fc.tuple(fc.string(), fc.boolean()), { selector: ([name]) => name })
         .map((entries) => new Map(entries)),
@@ -178,7 +178,7 @@ describe('token burden settings file', () => {
 
     fc.assert(
       fc.property(settingsArbitrary, (settings) => {
-        const parsed = parseTokenBurdenSettings(serializeTokenBurdenSettings(settings), FILE);
+        const parsed = parseContextSettings(serializeContextSettings(settings), FILE);
         expect(parsed.problems).toStrictEqual([]);
         // Map equality ignores order: JSON objects put integer-like keys first.
         expect(parsed.settings.skillInvocation).toStrictEqual(settings.skillInvocation);

@@ -30,7 +30,7 @@ describe('RequestRecorder', () => {
   });
 
   // Pi shares one options object among all before_agent_start handlers: edits by
-  // handlers that run after pi-token-burden's are still in the snapshot. Pi's converter
+  // handlers that run after pi-context's are still in the snapshot. Pi's converter
   // replaces images when blockImages is set, which decides Pi's own conversation.
   it('takes a forced prompt that later handlers set on the run options, and blockImages', () => {
     const recorder = new RequestRecorder();

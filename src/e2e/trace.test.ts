@@ -34,8 +34,8 @@ describe('trace mode', () => {
     harness.waitForReady(15_000);
 
     // Open overlay
-    harness.sendKeys('/token-burden', 'Enter');
-    harness.waitFor('Token Burden', 10_000);
+    harness.sendKeys('/context', 'Enter');
+    harness.waitFor('─ Context ─', 10_000);
   });
 
   afterEach(() => {
@@ -175,8 +175,8 @@ describe('trace mode with a disabled extension', () => {
     harness = new TmuxHarness({ sessionName: 'e2e-trace-disabled', agentDir });
     harness.start();
     harness.waitForReady(15_000);
-    harness.sendKeys('/token-burden', 'Enter');
-    harness.waitFor('Token Burden', 10_000);
+    harness.sendKeys('/context', 'Enter');
+    harness.waitFor('─ Context ─', 10_000);
   });
 
   afterEach(() => {

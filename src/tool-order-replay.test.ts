@@ -104,7 +104,7 @@ async function mountSession(inPlace: boolean): Promise<{
   open: () => Promise<Overlay>;
   bodies: readonly unknown[];
 }> {
-  const agentDir = mkdtempSync(join(tmpdir(), 'pi-token-burden-order-'));
+  const agentDir = mkdtempSync(join(tmpdir(), 'pi-context-order-'));
   const cwd = join(agentDir, 'project');
   mkdirSync(cwd);
   const saved = { dir: process.env.PI_CODING_AGENT_DIR, home: process.env.HOME };
@@ -189,7 +189,7 @@ async function mountSession(inPlace: boolean): Promise<{
     bodies: stub.bodies,
     open: async () => {
       overlay = undefined;
-      await session.prompt('/token-burden');
+      await session.prompt('/context');
       if (!overlay) {
         throw new Error('no overlay');
       }

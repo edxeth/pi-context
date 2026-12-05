@@ -1,7 +1,7 @@
 ---
 tags:
   - decisions
-  - pi-token-burden
+  - pi-context
 ---
 
 # Key Decisions
@@ -42,7 +42,7 @@ Attach Source Trace to Tool Prompt Text, not to Combined System Prompt or Pi Cor
 
 Include tool/function schemas from `pi.getAllTools()` in the budget. These schemas are sent through the LLM tool-calling API and can be a substantial hidden context cost even when absent from literal system-prompt text.
 
-## Combined token burden taxonomy
+## Combined token budget taxonomy
 
 Use **Combined System Prompt** and **Combined Tool Definitions** as the top-level budget surfaces. "Combined" means the effective runtime surface is assembled from pi core plus user/project/extension contributions.
 
@@ -55,7 +55,7 @@ Inactive Available Tools is a collapsed, non-counted counterfactual grouped by t
 
 Do not keep **Base prompt** or **Preamble** as user-facing taxonomy. Those are implementation-shaped concepts; the user-facing model should show where the burden is carried and who/what contributed it.
 
-See [[docs/plans/2026-07-08-combined-token-burden-taxonomy|Combined Token Burden Taxonomy — Decision Map]].
+See [[docs/plans/2026-07-08-combined-token-budget-taxonomy|Combined Token Budget Taxonomy — Decision Map]].
 
 ## Documentation system
 

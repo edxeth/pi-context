@@ -7,7 +7,7 @@
  *      skill's scope: the user settings.json, the trusted project's
  *      .pi/settings.json, or the package entry's `skills` filter. Pi applies
  *      them at /reload or the next start;
- *   2. pi-token-burden.json — `skills["disable-model-invocation"]`: `true` for
+ *   2. pi-context.json — `skills["disable-model-invocation"]`: `true` for
  *      Manual, `false` for Enabled when the skill's SKILL.md ships `true`. The
  *      extension applies this map at runtime (see skill-invocation-override.ts),
  *      from the next message on, in every session that loads the extension.
@@ -19,15 +19,15 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { updateContextSettingsWhileLocked } from './context-settings.js';
 import { DisableMode, SettingsScope } from './enums.js';
 import { parseFrontmatter } from './skills.js';
-import { updateTokenBurdenSettingsWhileLocked } from './token-burden-settings.js';
 import type {
   Settings,
   SkillExclusionTarget,
   SkillInfo,
   SkillLocation,
-  TokenBurdenSettings,
+  ContextSettings,
 } from './types.js';
 import { isRecord } from './utils.js';
 import { withFileLock } from './withFileLock.js';
@@ -518,7 +518,7 @@ function changesExclusion(skill: SkillInfo, newMode: DisableMode): boolean {
   return (newMode === DisableMode.DISABLED) !== (skill.mode === DisableMode.DISABLED);
 }
 
-/** Persist Skill Visibility State changes to Pi's settings files and pi-token-burden.json. */
+/** Persist Skill Visibility State changes to Pi's settings files and pi-context.json. */
 export class SkillVisibilityStore {
   private readonly settingsPath: string;
   private readonly stateFilePath: string;
@@ -544,11 +544,10 @@ export class SkillVisibilityStore {
 
   /**
    * Apply the changes as one transaction: the locks are held for the whole save,
-   * always in the order pi-token-burden.json, settings.json, then the project's
-   * .pi/settings.json when a change needs it (the migration uses the same order
-   * for the first two). Fresh reads, the computation, the writes and any rollback
-   * happen inside them, so a concurrent save can neither interleave nor be undone
-   * by this one's rollback. Never writes a SKILL.md.
+   * always in the order pi-context.json, settings.json, then the project's
+   * .pi/settings.json when a change needs it. Fresh reads, the computation, the
+   * writes and any rollback happen inside them, so a concurrent save can neither
+   * interleave nor be undone by this one's rollback. Never writes a SKILL.md.
    *
    * `skillsByName` comes from `loadAllSkills`; each skill's `mode` is its saved mode.
    */
@@ -642,7 +641,7 @@ export class SkillVisibilityStore {
     let removedProjectFile = false;
     try {
       attempted.push(snapshotFile(this.stateFilePath));
-      updateTokenBurdenSettingsWhileLocked(this.stateFilePath, (current): TokenBurdenSettings => ({
+      updateContextSettingsWhileLocked(this.stateFilePath, (current): ContextSettings => ({
         ...current,
         skillInvocation: nextSkillInvocation(current.skillInvocation, changes, skillsByName),
       }));

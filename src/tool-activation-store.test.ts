@@ -2,16 +2,16 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
-import { readTokenBurdenSettings } from './token-burden-settings.js';
+import { readContextSettings } from './context-settings.js';
 import { ToolActivationStore } from './tool-activation-store.js';
 
 function loadDisabledTools(stateFilePath: string): readonly string[] {
-  return readTokenBurdenSettings(stateFilePath).settings.disabledTools;
+  return readContextSettings(stateFilePath).settings.disabledTools;
 }
 
 function createStateFile(initial: Record<string, unknown>): string {
-  const root = mkdtempSync(join(tmpdir(), 'pi-token-burden-tools-'));
-  const stateFilePath = join(root, 'pi-token-burden.json');
+  const root = mkdtempSync(join(tmpdir(), 'pi-context-tools-'));
+  const stateFilePath = join(root, 'pi-context.json');
   writeFileSync(stateFilePath, JSON.stringify(initial, null, 2));
   return stateFilePath;
 }
@@ -22,9 +22,9 @@ function cleanup(stateFilePath: string): void {
 
 describe('loadDisabledTools', () => {
   it('returns an empty list when the settings file does not exist', () => {
-    const root = mkdtempSync(join(tmpdir(), 'pi-token-burden-tools-'));
+    const root = mkdtempSync(join(tmpdir(), 'pi-context-tools-'));
 
-    expect(loadDisabledTools(join(root, 'pi-token-burden.json'))).toEqual([]);
+    expect(loadDisabledTools(join(root, 'pi-context.json'))).toEqual([]);
 
     rmSync(root, { recursive: true, force: true });
   });
@@ -47,8 +47,8 @@ describe('loadDisabledTools', () => {
 
 describe('ToolActivationStore', () => {
   it('persists a disabled tool and creates the settings file when missing', () => {
-    const root = mkdtempSync(join(tmpdir(), 'pi-token-burden-tools-'));
-    const stateFilePath = join(root, 'nested', 'pi-token-burden.json');
+    const root = mkdtempSync(join(tmpdir(), 'pi-context-tools-'));
+    const stateFilePath = join(root, 'nested', 'pi-context.json');
     const store = new ToolActivationStore(stateFilePath);
 
     store.disable('bash');

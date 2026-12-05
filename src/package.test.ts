@@ -20,7 +20,7 @@ function findNonAbsoluteImageReferences(imageReferences: string[]): string[] {
 
 describe('production Git hook installation', () => {
   it('succeeds without Husky installed', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'token-burden-hooks-'));
+    const directory = await mkdtemp(join(tmpdir(), 'pi-context-hooks-'));
     const scriptPath = join(directory, 'install-git-hooks.mjs');
     try {
       await copyFile('scripts/install-git-hooks.mjs', scriptPath);

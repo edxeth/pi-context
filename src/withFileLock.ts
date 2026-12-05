@@ -35,10 +35,7 @@ function acquire(lockPath: string): string {
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     try {
       fs.mkdirSync(lockPath);
-      const tokenPath = path.join(
-        lockPath,
-        `pi-token-burden-${String(process.pid)}-${randomUUID()}`,
-      );
+      const tokenPath = path.join(lockPath, `pi-context-${String(process.pid)}-${randomUUID()}`);
       fs.writeFileSync(tokenPath, '');
       return tokenPath;
     } catch (error) {

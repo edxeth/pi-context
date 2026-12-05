@@ -80,7 +80,7 @@ function sandbox(options: SandboxOptions = {}): Sandbox {
     project,
     globalSettingsPath: path.join(agentDir, 'settings.json'),
     projectSettingsPath: path.join(project, '.pi', 'settings.json'),
-    stateFilePath: path.join(agentDir, 'pi-token-burden.json'),
+    stateFilePath: path.join(agentDir, 'pi-context.json'),
   };
 }
 
