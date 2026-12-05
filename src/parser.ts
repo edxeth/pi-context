@@ -575,6 +575,26 @@ export function promptFileOfSection(label: string): 'SYSTEM.md' | 'APPEND_SYSTEM
   return label === APPEND_LABEL ? 'APPEND_SYSTEM.md' : undefined;
 }
 
+/** Label start of the row that holds each of Pi's tagged sections. */
+const PI_SECTION_ROWS: Readonly<Record<string, string>> = {
+  preamble: 'System prompt',
+  tools: 'System prompt',
+  rules: 'System prompt',
+  docs: 'System prompt',
+  addendum: 'Extra system prompt',
+  project_context: 'Context files',
+  skills: 'Agent skills',
+  cwd: 'Metadata',
+};
+
+/** The row of `parsed` that holds Pi's section `name`; undefined for other names. */
+export function rowOfPiSection(parsed: ParsedPrompt, name: string): PromptSection | undefined {
+  const start = PI_SECTION_ROWS[name];
+  return start === undefined
+    ? undefined
+    : parsed.sections.find((section) => section.label.startsWith(start));
+}
+
 /**
  * Label of the System prompt row. It names SYSTEM.md only when the base
  * section was verified to be exactly the custom prompt, and Pi's built-in

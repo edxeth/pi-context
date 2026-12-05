@@ -1,4 +1,4 @@
-import type { SystemMessage } from '@earendil-works/pi-ai';
+import type { SystemMessage, Tool } from '@earendil-works/pi-ai';
 import type { Skill } from '@earendil-works/pi-coding-agent';
 
 import type { DisableMode, ToolEnvelope } from './enums.js';
@@ -144,6 +144,10 @@ export interface PayloadTools {
   readonly names: ReadonlySet<string>;
   /** Each value that carries tool declarations or tool changes, as sent. */
   readonly pieces: readonly unknown[];
+  /** Role of the message list's first system or developer message: the role of Pi's tool notices. */
+  readonly systemRole?: string;
+  /** The cache marker on the conversation's last block (Anthropic `cache_control`), if any. */
+  readonly cacheControl?: unknown;
 }
 
 /** Provider-reported input of one request, from the assistant message's usage. */
@@ -224,6 +228,11 @@ export interface RequestReportInput {
   readonly payloadTools?: PayloadTools;
   /** Pi's own conversation texts, as Pi's converter sends them, before any handler. */
   readonly piConversation: readonly string[];
+  /**
+   * Pi's sections of an in-place head whose text other extensions' changes cannot be
+   * separated from (`unseparableSections`).
+   */
+  readonly unseparableSections?: readonly string[];
 }
 
 /** The parts of the Token Budget Pipeline a Request Snapshot yields. */
@@ -234,11 +243,8 @@ export interface RequestReport {
   readonly extensions: PromptSection;
   /** The patches an in-place request sends after its head, one child each, as sent. */
   readonly promptUpdates?: PromptSection;
-  /**
-   * Set when the request keeps its head in place: the sections the model has after every
-   * patch, which Pi diffs the next request's prompt against.
-   */
-  readonly currentSections?: Readonly<Record<string, string>>;
+  /** Pi's sections whose first-prompt text holds other extensions' changes, inseparably. */
+  readonly unseparableSections?: readonly string[];
   /** Tool declarations the request carries, as declared. */
   readonly declaredTools: readonly DeclaredTool[];
   /** Everything the payload sends to declare tools, tool history included. */
@@ -249,13 +255,10 @@ export interface RequestReport {
   readonly piConversationSent: readonly string[];
 }
 
-/** The skill catalog a request that keeps its head in place leaves the model with. */
-export interface KeptHeadCatalog {
-  /** The catalog's skills, as the parser reads them. */
+/** Pi's own skill catalog for the saved settings, as the parser reads it. */
+export interface SavedSkillCatalog {
   readonly skills: SkillEntry[];
   readonly catalogPresent: boolean;
-  /** The replayed skills section with the "\n\n" the row owns, or "" when none. */
-  readonly catalog: string;
 }
 
 /** One tool declaration as the model receives it. */
@@ -397,4 +400,37 @@ export type PromptSkill = Pick<
 export interface PromptToolSelection {
   readonly selectedTools?: readonly string[];
   readonly hiddenTools?: readonly string[];
+}
+
+/** The measured request, as the next request starts from it. */
+export interface MeasuredRequestState {
+  /** The request transcript (`RequestSnapshot.messages`). */
+  readonly messages: RequestSnapshot['messages'];
+  readonly forcedPrompt: string | undefined;
+  /** Whether the model keeps later system messages in place. */
+  readonly inPlace: boolean;
+  /** Pi's own sections for the request, rendered for its loadout: not the head's. */
+  readonly piSections: Readonly<Record<string, string>>;
+  /** The payload's tool declarations; undefined when its shape is unknown. */
+  readonly payloadTools: PayloadTools | undefined;
+  /** Whether the payload is Pi's transcript itself (`pi-messages`). */
+  readonly transcriptPayload: boolean;
+  /** Tools whose declarations the request left out (`prepareLoadout`). */
+  readonly hiddenTools: readonly string[];
+}
+
+/** What the user's changes make of the next request on Pi's side. */
+export interface NextRequestChange {
+  /** Pi's own sections for the next request; undefined when Pi's options are unknown. */
+  readonly piSections: Readonly<Record<string, string>> | undefined;
+  /** The tools the next request declares, in Pi's order, hidden ones included. */
+  readonly declaredTools: readonly Tool[];
+}
+
+/** The next request against the measured one. */
+export interface NextRequestPrediction {
+  /** Token change of the measured total, without the parts in `notPredicted`. */
+  readonly delta: number;
+  /** Parts of the change that cannot be predicted, as short phrases. */
+  readonly notPredicted: readonly string[];
 }

@@ -18,6 +18,7 @@ import {
   headIndex,
   piHeadSections,
   requestToolState,
+  unseparableSections,
 } from './request-report.js';
 import { withSkillInvocation } from './skill-invocation-override.js';
 import type { RequestReport, RequestSnapshot, SystemPromptOptions } from './types.js';
@@ -32,6 +33,10 @@ interface SnapshotReport {
   readonly conversationTokens: number;
   /** Pi's prompt options for the request: the base options with the request's loadout. */
   readonly options: SystemPromptOptions | undefined;
+  /** Pi's own sections for the request's loadout: the current rendering, not the head's. */
+  readonly piSections: Readonly<Record<string, string>>;
+  /** Tools whose declarations the request left out. */
+  readonly hiddenTools: readonly string[];
   /** True when the request's declared tools are inferred: its payload could not be read. */
   readonly toolsInferred: boolean;
 }
@@ -121,10 +126,12 @@ export function reportSnapshot(snapshot: RequestSnapshot, entries: SessionEntry[
     (message, index): message is SystemMessage =>
       requestHead !== -1 && index > requestHead && message.role === 'system',
   );
+  const patches = [...saved.slice(1), ...sent];
   const report = buildRequestReport({
-    piSections: keepsHead
-      ? piHeadSections(piSections, savedHead, [...saved.slice(1), ...sent])
-      : piSections,
+    piSections: keepsHead ? piHeadSections(piSections, savedHead, patches) : piSections,
+    ...(keepsHead && savedHead
+      ? { unseparableSections: unseparableSections(piSections, patches) }
+      : {}),
     requestMessages: snapshot.messages,
     forcedPrompt: snapshot.forcedPrompt,
     hiddenTools: tools.hidden,
@@ -144,6 +151,8 @@ export function reportSnapshot(snapshot: RequestSnapshot, entries: SessionEntry[
       assistantTokens,
     ),
     options,
+    piSections,
+    hiddenTools: tools.hidden,
     toolsInferred: tools.inferred,
   };
 }

@@ -26,11 +26,12 @@ import {
 import { SourceTraceReportCache } from './source-trace-report-cache.js';
 import type { SourceTraceReport } from './source-trace-report.js';
 import type {
-  KeptHeadCatalog,
+  NextRequestPrediction,
   ParsedPrompt,
   PromptSection,
   PromptSkill,
   PromptToolSelection,
+  SavedSkillCatalog,
   SkillInfo,
   SkillToggleResult,
   TableItem,
@@ -353,26 +354,21 @@ interface ShowReportOptions {
   catalogSkills?: readonly PromptSkill[];
   /**
    * Set after a request: the rows and total are that request, as measured, and stay so.
-   * Tool and skill changes show as an estimate of the next request instead. The tool
-   * figures are envelope estimates of the measured request's declared tools and of Pi's
-   * live tools when the report opens; their difference is the tools' part of the estimate.
+   * Tool and skill changes show as an estimate of the next request instead: `predictNext`
+   * gets Pi's skill list with the pending visibility states and reads Pi's live tools.
    */
-  measuredRequest?: {
-    readonly toolsEstimateTokens: number;
-    readonly liveToolsEstimateTokens: number;
-  };
+  measuredRequest?: MeasuredRequest;
   /**
-   * Set when the measured request keeps its head in place: the skill catalog the model has
-   * after every patch. Skill modes are read from it, and a skill change estimates the
-   * patch the next request adds instead of a new catalog in the head.
+   * Set after a request: Pi's own skill catalog for the saved settings (Pi's skills with
+   * pi-token-burden's Manual/Enabled map). Skill modes are read from it, not from the
+   * catalog the model has, which other extensions may have changed.
    */
-  keptHead?: KeptHeadCatalog;
+  savedSkillCatalog?: SavedSkillCatalog;
 }
 
-/** Tool figures of a measured request: see `ShowReportOptions.measuredRequest`. */
+/** See `ShowReportOptions.measuredRequest`. */
 interface MeasuredRequest {
-  readonly toolsEstimateTokens: number;
-  liveToolsEstimateTokens: number;
+  readonly predictNext: (skills: readonly PromptSkill[]) => NextRequestPrediction;
 }
 
 class BudgetOverlay {
@@ -417,8 +413,6 @@ class BudgetOverlay {
   private skillsSaved = false;
   /** Tools whose declarations prepareLoadout hides: never listed, they stay selected. */
   private readonly hiddenPromptTools: readonly string[];
-  /** The measured request keeps its head in place: see `ShowReportOptions.keptHead`. */
-  private readonly keptHead?: KeptHeadCatalog;
 
   private cachedWidth?: number;
   private cachedLines?: string[];
@@ -431,8 +425,8 @@ class BudgetOverlay {
   ) {
     const reconciledSkills = reconcileSkillsWithPrompt(
       options.discoveredSkills ?? [],
-      options.keptHead?.skills ?? parsed.skills,
-      options.keptHead?.catalogPresent ?? parsed.skillsCatalogPresent ?? true,
+      options.savedSkillCatalog?.skills ?? parsed.skills,
+      options.savedSkillCatalog?.catalogPresent ?? parsed.skillsCatalogPresent ?? true,
     );
     const parsedWithSkillManagement = ensureSkillsSectionForManagement(
       parsed,
@@ -444,10 +438,7 @@ class BudgetOverlay {
     this.parsed = parsedWithSkillManagement;
     this.predicted = parsedWithSkillManagement;
     this.hiddenPromptTools = options.promptTools?.hiddenTools ?? [];
-    if (options.measuredRequest) {
-      this.measuredRequest = { ...options.measuredRequest };
-      this.keptHead = options.keptHead;
-    }
+    this.measuredRequest = options.measuredRequest;
     this.originalParsed = {
       ...parsedWithSkillManagement,
       sections: parsedWithSkillManagement.sections.map((s) => ({ ...s })),
@@ -759,7 +750,6 @@ class BudgetOverlay {
     ]);
     if (this.measuredRequest) {
       // The measured request stays; the toggle goes into the next-request estimate.
-      this.measuredRequest.liveToolsEstimateTokens = nextSection.tokens;
       this.recalculateTokens();
       return;
     }
@@ -919,10 +909,7 @@ class BudgetOverlay {
       },
       this.skillSession,
     );
-    // A request that keeps its head sends it again unchanged; a new catalog is a patch.
-    this.adjustedTotalTokens = this.keptHead
-      ? this.parsed.totalTokens + this.skillSession.pendingPatchTokens(this.keptHead.catalog)
-      : this.predicted.totalTokens;
+    this.adjustedTotalTokens = this.predicted.totalTokens;
     if (!this.measuredRequest) {
       this.parsed = this.predicted;
       this.tableItems = buildTableItems(this.parsed);
@@ -932,25 +919,24 @@ class BudgetOverlay {
 
   /**
    * The next request's estimated total after a measured request, or undefined while no
-   * tool or skill change was made: the measured total, plus what the skill changes and the
-   * live tools change in the estimates.
+   * tool or skill change was made: the measured total plus what the next request Pi sends
+   * changes, without the parts that cannot be predicted, which it names.
    */
-  private nextRequestEstimate(): { total: number; delta: number } | undefined {
+  private nextRequestEstimate():
+    | { total: number; delta: number; notPredicted: readonly string[] }
+    | undefined {
     const measured = this.measuredRequest;
     if (!measured) {
       return undefined;
     }
-    const delta =
-      this.adjustedTotalTokens -
-      this.parsed.totalTokens +
-      measured.liveToolsEstimateTokens -
-      measured.toolsEstimateTokens;
+    const { delta, notPredicted } = measured.predictNext(this.skillSession.pendingPromptSkills());
     const changed =
       delta !== 0 ||
+      notPredicted.length > 0 ||
       this.toggledTools.size > 0 ||
       this.skillSession.pendingCount > 0 ||
       this.skillsSaved;
-    return changed ? { total: this.parsed.totalTokens + delta, delta } : undefined;
+    return changed ? { total: this.parsed.totalTokens + delta, delta, notPredicted } : undefined;
   }
 
   private saveSkillChanges(): void {
@@ -1574,7 +1560,11 @@ class BudgetOverlay {
     }
     if (estimate) {
       const sign = estimate.delta >= 0 ? '+' : '−';
-      const text = `Next request (estimate): ${fmt(estimate.total)} tokens (${sign}${fmt(Math.abs(estimate.delta))}) after your tool and skill changes. The rows below stay as the last request was measured.`;
+      const unknown =
+        estimate.notPredicted.length > 0
+          ? ` Not predicted: ${estimate.notPredicted.join('; ')}.`
+          : '';
+      const text = `Next request (estimate): ${fmt(estimate.total)} tokens (${sign}${fmt(Math.abs(estimate.delta))}) after your tool and skill changes. The rows below stay as the last request was measured.${unknown}`;
       for (const line of wrapTextWithAnsi(text, innerW - 1)) {
         lines.push(row(sgr('33', line)));
       }

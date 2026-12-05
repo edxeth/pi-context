@@ -6,7 +6,12 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { getCurrentSystemMessage, renderSystemMessageUpdate } from '@earendil-works/pi-ai';
+import {
+  getCurrentSystemMessage,
+  getCurrentTools,
+  getToolStateChanges,
+  renderSystemMessageUpdate,
+} from '@earendil-works/pi-ai';
 import type { Api, Model, SystemMessage, Tool } from '@earendil-works/pi-ai';
 import { getModel, stream } from '@earendil-works/pi-ai/compat';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
@@ -818,7 +823,9 @@ describe('Request Snapshot closure regressions', () => {
       view.split('\n').find((line) => line.includes('Tools ['));
     expect(totalLine(after)).toBe(totalLine(before));
     expect(toolsLine(after)).toBe(toolsLine(before));
-    expect(after).toMatch(/Next request \(estimate\): [\d,]+ tokens \(−\d+\)/);
+    // In place, turning a tool off adds a patch and a tool_removal block: the sign follows
+    // the API ('In-place prompt updates' pins the numbers).
+    expect(after).toMatch(/Next request \(estimate\): [\d,]+ tokens \([+−]\d+\)/);
   });
 
   // F9: a saved skill change does not alter the measured request either.
@@ -897,7 +904,10 @@ describe('Request Snapshot closure regressions', () => {
     overlay.handleInput('\r'); // turn off bash, the only listed tool; read stays hidden
     overlay.handleInput('\u001B');
     expect(harness.live).toStrictEqual(['read']);
-    const delta = /Next request \(estimate\): [\d,]+ tokens \(−([\d,]+)\)/.exec(
+    // The request() fixture serializes with the in-place Anthropic compat, which adds a
+    // tool_removal block: the change can have either sign. Dropping the catalog would cost
+    // more than its tokens.
+    const delta = /Next request \(estimate\): [\d,]+ tokens \([+−]([\d,]+)\)/.exec(
       screen(overlay),
     )?.[1];
     expect(Number(delta?.replaceAll(',', ''))).toBeLessThan(skills?.tokens ?? 0);
@@ -995,9 +1005,12 @@ describe('In-place prompt updates', () => {
     {
       edit,
       headFirst = false,
+      model,
     }: {
       /** Edits handlers make to the run's prompt options in before_agent_start. */
       edit?: (options: BuildSystemPromptOptions) => void;
+      /** Serialize with this catalog model and its own compat (default: IN_PLACE_MODEL's). */
+      model?: Model<Api>;
       /**
        * A context_with_system handler after pi-token-burden moves Pi's first system message
        * first and strips its <docs> section, as pi-better-skills does.
@@ -1018,13 +1031,26 @@ describe('In-place prompt updates', () => {
       buildSystemPromptSections(options),
     );
     const first = !transcript.some((entry) => entry.role === 'system');
-    const update: SystemMessage | undefined = sections && {
-      role: 'system',
-      content: '',
-      sections,
-      ...(first ? { toolsAdded: TOOLS.filter((tool) => harness.live.includes(tool.name)) } : {}),
-      timestamp: transcript.length + 1,
+    // Pi's agent loop declares the loadout's tool changes on the run's system message
+    // (declareToolChanges): additions, removals and redefinitions against the transcript.
+    const tools = getToolStateChanges(
+      getCurrentTools(fromAny(transcript)),
+      harness.live.flatMap((name) => TOOLS.filter((tool) => tool.name === name)),
+    );
+    const toolFields = {
+      ...(tools.toolsAdded.length > 0 ? { toolsAdded: tools.toolsAdded } : {}),
+      ...(tools.toolsRemoved.length > 0 ? { toolsRemoved: tools.toolsRemoved } : {}),
     };
+    const update: SystemMessage | undefined =
+      sections || Object.keys(toolFields).length > 0
+        ? {
+            role: 'system',
+            content: '',
+            ...(sections ? { sections } : {}),
+            ...toolFields,
+            timestamp: transcript.length + 1,
+          }
+        : undefined;
     const message = user([text(prompt)], transcript.length + 2);
     const added = first ? [update, message] : [message, update];
     for (const entry of added) {
@@ -1059,7 +1085,9 @@ describe('In-place prompt updates', () => {
       }
       return [entry.role === 'custom' ? user([text(entry.content)], entry.timestamp) : entry];
     });
-    const payload: AnthropicPayload = fromAny(await capturePayload(converted, true));
+    const payload: AnthropicPayload = fromAny(
+      model ? await capturePayload(converted, false, model) : await capturePayload(converted, true),
+    );
     await harness.hook('before_provider_request')({ type: 'before_provider_request', payload });
     return { payload, update };
   }
@@ -1223,5 +1251,192 @@ describe('In-place prompt updates', () => {
       section(next.parsed, 'Prompt updates')?.children?.map((child) => child.label),
     ).toStrictEqual(['Updated <skills>: 1 skill removed', 'Removed <skills>']);
     expect(Number(estimate?.replaceAll(',', ''))).toBe(next.parsed.totalTokens);
+  });
+
+  /** Up from the first row wraps to the last one, the Tools row; Enter opens the Tools view. */
+  const TOOLS_VIEW = ['\u001B[A', '\r'];
+
+  /** The overlay's next-request estimate, or the measured total when it shows none. */
+  function estimateOf(overlay: Overlay, measured: number): number {
+    overlay.handleInput('\u001B');
+    const value = /Next request \(estimate\): ([\d,]+) tokens/.exec(screen(overlay))?.[1];
+    return value === undefined ? measured : Number(value.replaceAll(',', ''));
+  }
+
+  async function overlayAfter(harness: Harness, keys: readonly string[]): Promise<Overlay> {
+    const overlay = await openOverlay(harness);
+    for (const key of keys) {
+      overlay.handleInput(key);
+    }
+    return overlay;
+  }
+
+  // Verifier D (live, Chat Completions on zai and 9router, OpenAI Responses on gpt-6-luna):
+  // after a tool toggle the estimate is the next request as Pi and pi-ai send it. Chat
+  // Completions replays the whole prompt, so the tool's line leaves <tools> (and its rule
+  // <rules>) and the tools list gets shorter; OpenAI Responses and Anthropic keep their
+  // declarations and add a <tools>/<rules> patch and a removal notice or tool_removal block.
+  it.each([
+    ['Chat Completions, prompt replayed', getModel('zai', 'glm-5.3-flash')],
+    ['OpenAI Responses, in place', getModel('openai', 'gpt-6-luna')],
+    ['Anthropic, in place', MODEL],
+  ])('estimates turning a tool off and on again as the next request (%s)', async (_api, model) => {
+    const harness = await mount({}, BASE_INPUT, model);
+    const transcript: Saved[] = [];
+    await send(harness, transcript, 'one', { model });
+    const first = await harness.open();
+    const off = await overlayAfter(harness, [...TOOLS_VIEW, '\u001B[B', '\r']); // bash off
+    expect(harness.live).toStrictEqual(['read']);
+    const offEstimate = estimateOf(off, first.parsed.totalTokens);
+    await send(harness, transcript, 'two', { model });
+    const second = await harness.open();
+    expect(second.parsed.totalTokens).not.toBe(first.parsed.totalTokens);
+    expect(offEstimate).toBe(second.parsed.totalTokens);
+
+    // Expand Inactive, then bash on.
+    const on = await overlayAfter(harness, [...TOOLS_VIEW, '\u001B[B', '\r', '\u001B[B', '\r']);
+    expect(harness.live).toStrictEqual(['read', 'bash']);
+    const onEstimate = estimateOf(on, second.parsed.totalTokens);
+    await send(harness, transcript, 'three', { model });
+    const third = await harness.open();
+    expect(onEstimate).toBe(third.parsed.totalTokens);
+  });
+
+  /** Skills alpha, beta and gamma on disk and in Pi's base options. */
+  async function mountThree(model: Model<Api> = IN_PLACE_MODEL): Promise<Harness> {
+    const harness = await mount({}, BASE_INPUT, model);
+    const skills = ['alpha', 'beta', 'gamma'].map((name) => {
+      const skillDir = join(harness.agentDir, 'skills', name);
+      mkdirSync(skillDir, { recursive: true });
+      const filePath = join(skillDir, 'SKILL.md');
+      writeFileSync(
+        filePath,
+        `---\nname: ${name}\ndescription: Use ${name} for ${name} work.\n---\n# ${name}\n`,
+      );
+      return {
+        ...ALPHA_SKILL,
+        name,
+        description: `Use ${name} for ${name} work.`,
+        filePath,
+        baseDir: skillDir,
+        sourceInfo: { ...ALPHA_SKILL.sourceInfo, path: filePath },
+      };
+    });
+    harness.setBase({ ...BASE_INPUT, skills });
+    return harness;
+  }
+
+  /** Another extension rewrites every skill description in before_agent_start. */
+  const rewriteDescriptions = (options: BuildSystemPromptOptions): void => {
+    options.skills = options.skills?.map((entry) => ({
+      ...entry,
+      description: `${entry.description} (tagged by ext)`,
+    }));
+  };
+
+  /** Keys from the first row to the skill view. */
+  function toSkillView(parsed: ParsedPrompt): string[] {
+    const row = parsed.sections.findIndex((entry) => entry.label.startsWith('Agent skills'));
+    expect(row).toBeGreaterThan(-1);
+    return [...Array.from({ length: row }, () => '\u001B[B'), '\r'];
+  }
+
+  // Review F2 (reviewer's REPRO F2): a skill cycled back to its saved state changes nothing
+  // Pi sends next, also when another extension edits the catalog on every run.
+  it.each([
+    ['in place', IN_PLACE_MODEL],
+    ['prompt replayed', COLLAPSED_MODEL],
+  ])('estimates +0 for a skill cycled back to its saved state (%s)', async (_api, model) => {
+    const harness = await mountThree(model);
+    const transcript: Message[] = [];
+    await send(harness, transcript, 'one', { edit: rewriteDescriptions, model });
+    const { parsed } = await harness.open();
+    // alpha: Enabled -> Manual -> Disabled -> Enabled, no pending change.
+    const overlay = await overlayAfter(harness, [...toSkillView(parsed), '\r', '\r', '\r']);
+    const estimate = estimateOf(overlay, parsed.totalTokens);
+    await send(harness, transcript, 'two', { edit: rewriteDescriptions, model });
+    const next = await harness.open();
+    expect(estimate).toBe(parsed.totalTokens);
+    expect(next.parsed.totalTokens).toBe(parsed.totalTokens);
+  });
+
+  // Review F2: Pi plus pi-token-burden's own filter cannot say what another extension makes
+  // of a changed catalog, so the estimate leaves the change out and says so.
+  it('says a skill change is not predicted when another extension edits the catalog', async () => {
+    const harness = await mountThree();
+    const transcript: Message[] = [];
+    await send(harness, transcript, 'one', { edit: rewriteDescriptions });
+    const { parsed } = await harness.open();
+    const overlay = await overlayAfter(harness, [...toSkillView(parsed), '\r']); // alpha Manual
+    overlay.handleInput('\u001B');
+    expect(screen(overlay).replaceAll(/[│\s]+/g, ' ')).toMatch(
+      /Not predicted: <skills> \(another extension changes it\)/,
+    );
+  });
+
+  // Review F2b (reviewer's REPRO F2b): modes come from the saved settings, not from the
+  // catalog the model has: a skill another extension hides is still Enabled.
+  it('shows the saved mode of a skill another extension hides', async () => {
+    const harness = await mountThree();
+    const transcript: Message[] = [];
+    await send(harness, transcript, 'one', {
+      edit: (options) => {
+        options.skills = options.skills?.filter((entry) => entry.name !== 'gamma');
+      },
+    });
+    const { parsed } = await harness.open();
+    const overlay = await overlayAfter(harness, toSkillView(parsed));
+    expect(screen(overlay)).toMatch(/● {2}gamma/);
+  });
+
+  // Review F1 (reviewer's REPRO F1, asserting the disclosure): once Pi patches a section that
+  // another extension edits on every run, the first prompt's text of that section cannot be
+  // split into Pi's text and the extension's; Pi's row says so instead of claiming it.
+  it("says that Pi's row is the first prompt as sent when another extension edits a patched section", async () => {
+    const harness = await mountThree();
+    const transcript: Message[] = [];
+    await send(harness, transcript, 'one', { edit: rewriteDescriptions });
+    const before = await harness.open();
+    expect(changeLabels(before.parsed)[0]).toMatch(/^Replaced <skills>/);
+    expect(section(before.parsed, 'Agent skills')?.note ?? '').not.toMatch(/separated/);
+    setManual(harness, ['alpha']);
+    await send(harness, transcript, 'two', { edit: rewriteDescriptions });
+    const { parsed } = await harness.open();
+    expect(section(parsed, 'Agent skills')?.note).toContain(
+      "First prompt as sent; changes by other extensions can't be separated here.",
+    );
+    expect(section(parsed, 'Extensions')?.note).toContain('<skills>');
+  });
+
+  // Review F1: pi-token-burden's own Manual filter is known, so a patch it causes leaves Pi's
+  // row Pi's, with no disclosure.
+  it("keeps pi-token-burden's own filter in Pi's rows after a patch", async () => {
+    const harness = await mountThree();
+    const transcript: Message[] = [];
+    await send(harness, transcript, 'one');
+    setManual(harness, ['alpha']);
+    await send(harness, transcript, 'two');
+    const { parsed } = await harness.open();
+    expect(section(parsed, 'Agent skills')?.note ?? '').not.toMatch(/separated/);
+    expect(changeLabels(parsed)).toStrictEqual([]);
+  });
+
+  // Review F3: each patch is described against the sections the model had just before it,
+  // not against the first prompt.
+  it('describes each of two patches against the state just before it', async () => {
+    const harness = await mountThree();
+    const transcript: Message[] = [];
+    await send(harness, transcript, 'one');
+    setManual(harness, ['alpha']);
+    await send(harness, transcript, 'two');
+    setManual(harness, []);
+    const { payload } = await send(harness, transcript, 'three');
+    const { parsed } = await harness.open();
+    expect(section(parsed, 'Prompt updates')?.children?.map((child) => child.label)).toStrictEqual([
+      'Updated <skills>: 1 skill removed',
+      'Updated <skills>: 1 skill added',
+    ]);
+    const tools = parsed.sections.find((entry) => entry.tools);
+    expect(parsed.totalTokens - (tools?.tokens ?? 0)).toBe(sentSystemTokens(payload));
   });
 });

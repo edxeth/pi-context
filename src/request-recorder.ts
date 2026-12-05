@@ -98,7 +98,7 @@ function capturePayload(payload: unknown): CapturedPayload {
   const tools = readPayloadTools(payload);
   return {
     texts: readPayloadTexts(payload),
-    tools: tools && { names: new Set(tools.names), pieces: structuredClone(tools.pieces) },
+    tools: tools && { ...structuredClone(tools), names: new Set(tools.names) },
   };
 }
 

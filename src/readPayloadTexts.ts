@@ -182,7 +182,7 @@ export function readPayloadTexts(payload: unknown): PayloadTexts | undefined {
 }
 
 /** The name of one tool declaration in any built-in API's shape; undefined for framing. */
-function declaredName(item: unknown): string | undefined {
+export function declaredName(item: unknown): string | undefined {
   if (!isRecord(item)) {
     return undefined;
   }
@@ -265,5 +265,22 @@ export function readPayloadTools(payload: unknown): PayloadTools | undefined {
     (value) => value !== undefined,
   );
   pieces.push(...messages.flatMap((entry) => conversationToolPieces(entry)));
-  return { names: new Set(pieces.flatMap((piece) => declaredNames(piece))), pieces };
+  const systemRole = messages.find(
+    (entry): entry is Record<string, unknown> & { role: string } =>
+      isRecord(entry) &&
+      entry.type === undefined &&
+      typeof entry.role === 'string' &&
+      SYSTEM_ROLES.has(entry.role),
+  )?.role;
+  // Anthropic marks the last block of the conversation as a cache breakpoint; a tool block
+  // there carries the marker in this request only.
+  const cacheControl = messages
+    .flatMap((entry) => (isRecord(entry) && isList(entry.content) ? entry.content : []))
+    .findLast((block) => isRecord(block) && block.cache_control !== undefined);
+  return {
+    names: new Set(pieces.flatMap((piece) => declaredNames(piece))),
+    pieces,
+    ...(systemRole === undefined ? {} : { systemRole }),
+    ...(isRecord(cacheControl) ? { cacheControl: cacheControl.cache_control } : {}),
+  };
 }

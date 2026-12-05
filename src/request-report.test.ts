@@ -229,7 +229,6 @@ describe('buildRequestReport', () => {
     expect(inPlace.promptUpdates?.children?.map((entry) => entry.label)).toStrictEqual([
       'Removed <docs>; Added <note>',
     ]);
-    expect(inPlace.currentSections).toStrictEqual(currentSections(messages));
     expect(render(currentSections(messages))).toBe(current);
     expect(collapsed.promptUpdates).toBeUndefined();
   });
@@ -596,9 +595,6 @@ describe('in-place request property', () => {
           expect(total).toBe(
             estimateTokens(sentHeadText) +
               patchTexts.reduce((sum, text) => sum + estimateTokens(text), 0),
-          );
-          expect(report.currentSections).toStrictEqual(
-            currentSections([sentHead, ...messages.slice(1)]),
           );
         },
       ),

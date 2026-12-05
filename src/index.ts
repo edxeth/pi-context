@@ -9,14 +9,16 @@ import { attributeBasePrompt, extractBaseLines, extractContributions } from './b
 import type { BasePromptTraceResult, ToolPromptSnapshot } from './base-trace/index.js';
 import { DisableMode } from './enums.js';
 import { migrateLegacySettings } from './legacy-settings-migration.js';
+import { nextRequestPredictor } from './next-request.js';
 import {
   buildToolDefinitionsSection,
   estimateTokens,
   parseSystemPrompt,
   promptFileOfSection,
+  rowOfPiSection,
   toolEnvelopeForModel,
 } from './parser.js';
-import { matchesPiRendering } from './pi-prompt-sections.js';
+import { matchesPiRendering, renderPiSections } from './pi-prompt-sections.js';
 import { showReport } from './report-view.js';
 import { reportSnapshot } from './reportSnapshot.js';
 import { RequestRecorder } from './request-recorder.js';
@@ -36,10 +38,10 @@ import { isString, isStringArray, isSystemPromptOptions } from './system-prompt-
 import { readTokenBurdenSettings, tokenBurdenSettingsPath } from './token-burden-settings.js';
 import { ToolActivationStore } from './tool-activation-store.js';
 import type {
-  KeptHeadCatalog,
   MigrationReport,
   PromptSection,
   RequestSnapshot,
+  SavedSkillCatalog,
   SettingsProblem,
   SkillInfo,
   SystemPromptOptions,
@@ -276,6 +278,9 @@ function attachPromptEditPaths(
   }
 }
 
+const UNSEPARABLE_ROW_NOTE =
+  "First prompt as sent; changes by other extensions can't be separated here.";
+
 const BEFORE_FIRST_REQUEST_NOTE =
   "Pi's prompt only: changes other extensions make show here after the next message.";
 
@@ -438,24 +443,38 @@ const EXTENSION: ExtensionFactory = (pi) => {
           : basePromptOptions;
       const parsed = parseSystemPrompt(prompt, promptOptions);
       attachPromptEditPaths(parsed, promptOptions, agentDir);
-      // A request that kept its head: skill modes and skill estimates follow the catalog
-      // the model has after every patch, not the head's.
-      const currentSections = measured?.report.currentSections;
-      const current =
-        currentSections &&
+      // After a request, Pi's rows of a re-sent section that other extensions also change
+      // hold the first prompt as sent: say so where the row is.
+      for (const name of measured?.report.unseparableSections ?? []) {
+        const row = rowOfPiSection(parsed, name);
+        if (row && !row.note?.includes(UNSEPARABLE_ROW_NOTE)) {
+          row.note = row.note ? `${row.note} ${UNSEPARABLE_ROW_NOTE}` : UNSEPARABLE_ROW_NOTE;
+        }
+      }
+      // After a request, skill modes and the next-request estimate start from Pi's own skills
+      // with the saved Manual/Enabled map, not from the catalog the model has, which other
+      // extensions may have changed.
+      const savedOptions =
+        measured?.options && snapshot?.baseOptions?.skills
+          ? {
+              ...measured.options,
+              skills: withSkillInvocation(snapshot.baseOptions.skills, skillInvocation),
+            }
+          : undefined;
+      const savedParsed =
+        savedOptions &&
         parseSystemPrompt(
           getSystemMessageText({
             role: 'system',
             content: '',
-            sections: { ...currentSections },
+            sections: renderPiSections(savedOptions),
             timestamp: 0,
           }),
-          promptOptions,
+          savedOptions,
         );
-      const keptHead: KeptHeadCatalog | undefined = current && {
-        skills: current.skills,
-        catalogPresent: current.skillsCatalogPresent ?? true,
-        catalog: currentSections.skills ? `\n\n${currentSections.skills}` : '',
+      const savedSkillCatalog: SavedSkillCatalog | undefined = savedParsed && {
+        skills: savedParsed.skills,
+        catalogPresent: savedParsed.skillsCatalogPresent ?? true,
       };
       addExtensionsRow(parsed, measured?.report.extensions, measured?.report.extensionTotals);
       const promptUpdates = measured?.report.promptUpdates;
@@ -672,17 +691,19 @@ const EXTENSION: ExtensionFactory = (pi) => {
         onRunTrace,
         onToolToggle,
         // After a request the rows are that request: toggles show a next-request estimate.
-        ...(measured
+        ...(snapshot && measured
           ? {
               measuredRequest: {
-                toolsEstimateTokens: measuredToolsEstimate?.tokens ?? 0,
-                liveToolsEstimateTokens: liveToolsEstimate(pi.getActiveTools())?.tokens ?? 0,
+                predictNext: nextRequestPredictor(snapshot, measured, () => ({
+                  live: pi.getActiveTools(),
+                  registered: allTools,
+                })),
               },
             }
           : {}),
-        ...(keptHead ? { keptHead } : {}),
+        ...(savedSkillCatalog ? { savedSkillCatalog } : {}),
         persistedDisabledTools: tokenBurdenSettings.settings.disabledTools,
-        catalogSkills: promptOptions?.skills,
+        catalogSkills: savedOptions?.skills ?? promptOptions?.skills,
         promptTools: basePromptOptions && {
           selectedTools: basePromptOptions.selectedTools,
           hiddenTools: basePromptOptions.hiddenTools,

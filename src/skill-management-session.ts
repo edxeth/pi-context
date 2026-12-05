@@ -1,5 +1,3 @@
-import { renderSystemMessageUpdate } from '@earendil-works/pi-ai';
-
 import { DisableMode } from './enums.js';
 import { estimateTokens } from './parser.js';
 import { renderSkillsSection, skillFileReadTool } from './skill-catalog-prompt.js';
@@ -88,13 +86,22 @@ function renderSkillsRowText(
   tools: PromptToolSelection,
   catalogSkills: readonly PromptSkill[] | undefined,
 ): string {
+  const section = renderSkillsSection(promptSkillsFor(skills, catalogSkills), tools);
+  return section ? `\n\n${section}` : '';
+}
+
+/** The skill list Pi renders its catalog from, with the visibility states `skills` give. */
+function promptSkillsFor(
+  skills: readonly SkillInfo[],
+  catalogSkills: readonly PromptSkill[] | undefined,
+): PromptSkill[] {
   const enabled = skills
     .filter((skill) => skill.mode === DisableMode.ENABLED)
     .map((skill) => ({ ...skill, disableModelInvocation: false }));
   // Pi renders its own skill list, in its order and with skills discovery here
   // may not list (such as Pi's built-in ones); the session's modes apply by name.
   // A skill Pi has not loaded (Disabled until /reload) is assumed to come last.
-  const prompt = catalogSkills
+  return catalogSkills
     ? [
         ...catalogSkills.map((skill) => {
           const mode = skills.find((entry) => entry.name === skill.name)?.mode;
@@ -105,8 +112,6 @@ function renderSkillsRowText(
         ...enabled.filter((skill) => !catalogSkills.some((entry) => entry.name === skill.name)),
       ]
     : enabled;
-  const section = renderSkillsSection(prompt, tools);
-  return section ? `\n\n${section}` : '';
 }
 
 function skillsRowLabel(total: number, visible: number, note = ''): string {
@@ -491,24 +496,9 @@ export class SkillManagementSession {
     return fuzzyFilter(rows, query);
   }
 
-  /**
-   * Tokens of the patch Pi adds to a request that keeps its head in place, when the model
-   * has `current` (the replayed skills section, with the "\n\n" the row owns, or "") and
-   * the pending states render another catalog: Pi sends the new section, or its removal.
-   */
-  pendingPatchTokens(current: string): number {
-    const after = this.pendingCatalog();
-    if (after === current) {
-      return 0;
-    }
-    return estimateTokens(
-      renderSystemMessageUpdate({
-        role: 'system',
-        content: '',
-        sections: { skills: after ? after.slice(2) : null },
-        timestamp: 0,
-      }),
-    );
+  /** Pi's skill list for the next request: its own list with the pending visibility states. */
+  pendingPromptSkills(): PromptSkill[] {
+    return promptSkillsFor(this.effectiveSkills(), this.catalogSkills);
   }
 
   /** Token change of Pi's skills row from the saved state to the pending one. */

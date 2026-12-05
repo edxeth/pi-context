@@ -279,6 +279,36 @@ export function piHeadSections(
   return Object.fromEntries(sections);
 }
 
+/**
+ * Pi's sections whose first-prompt text cannot be told apart from what other extensions
+ * changed in it: sections a patch names whose latest text, as patched, is not Pi's own
+ * rendering (`piSections`, which holds pi-token-burden's own Manual/Enabled map). An
+ * extension that edits such a section on every run edited it in the first prompt too, and
+ * Pi's rendering for that prompt is not recorded.
+ */
+export function unseparableSections(
+  piSections: Readonly<Record<string, string>>,
+  patches: readonly SystemMessage[],
+): string[] {
+  const latest = new Map<string, string | null>();
+  for (const patch of patches) {
+    for (const [name, text] of Object.entries(patch.sections ?? {})) {
+      latest.set(name, text);
+    }
+  }
+  return [...latest].flatMap(([name, text]) =>
+    (name in piSections || PI_SECTION_NAMES.has(name)) && (text ?? undefined) !== piSections[name]
+      ? [name]
+      : [],
+  );
+}
+
+/** The Extensions note's line for sections whose extension changes cannot be separated. */
+function unseparableNote(names: readonly string[]): string {
+  const tags = names.map((name) => partName(name)).join(', ');
+  return `Other extensions change ${tags} on every run, and Pi re-sent it: their changes to it in the first prompt cannot be separated from Pi's text, so Pi's rows show it as sent.`;
+}
+
 /** The system texts the request sends: one replayed prompt, or the head plus each update. */
 function systemPieces(
   input: RequestReportInput,
@@ -940,7 +970,7 @@ export function addExtensionsRow(
   const movedTotals = totalsOf(moved);
   parsed.sections = [
     ...kept,
-    extensionsSection([...moved, ...(changes?.children ?? [])], ATTRIBUTION_NOTE, {
+    extensionsSection([...moved, ...(changes?.children ?? [])], changes?.note ?? ATTRIBUTION_NOTE, {
       added: movedTotals.added + changeTotals.added,
       removed: movedTotals.removed + changeTotals.removed,
     }),
@@ -1034,13 +1064,18 @@ export function buildRequestReport(input: RequestReportInput): RequestReport {
       parameters: tool.parameters,
     }));
 
+  const unseparable = inPlace ? (input.unseparableSections ?? []) : [];
+  const extensionsNote =
+    unseparable.length > 0
+      ? `${ATTRIBUTION_NOTE} ${unseparableNote(unseparable)}`
+      : ATTRIBUTION_NOTE;
   return {
     piPrompt,
-    extensions: extensionsSection(mergeReplacements(steps), ATTRIBUTION_NOTE, totalsOf(steps)),
+    extensions: extensionsSection(mergeReplacements(steps), extensionsNote, totalsOf(steps)),
+    ...(unseparable.length > 0 ? { unseparableSections: unseparable } : {}),
     extensionTotals: totalsOf(steps),
     piConversationSent,
     ...(promptUpdates ? { promptUpdates } : {}),
-    ...(inPlace ? { currentSections: sectionsOf(currentState) } : {}),
     declaredTools,
     ...(input.payloadTools ? { toolWire: toolWire(input.payloadTools) } : {}),
   };
