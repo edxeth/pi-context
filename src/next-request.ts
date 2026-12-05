@@ -37,7 +37,8 @@ import type { SystemMessage, Tool } from '@earendil-works/pi-ai';
 
 import { estimateTokens } from './parser.js';
 import { renderPiSections } from './pi-prompt-sections.js';
-import { declaredName } from './readPayloadTexts.js';
+import { declaredName } from './read-payload-texts.js';
+import { sectionsOf } from './request-report.js';
 import type {
   LiveTools,
   MeasuredRequestState,
@@ -85,14 +86,6 @@ function diffSections(
     }
   }
   return Object.keys(patch).length > 0 ? patch : undefined;
-}
-
-function sectionsOf(message: SystemMessage | undefined): Record<string, string> {
-  return Object.fromEntries(
-    Object.entries(message?.sections ?? {}).flatMap(([name, text]): [string, string][] =>
-      text ? [[name, text]] : [],
-    ),
-  );
 }
 
 /**

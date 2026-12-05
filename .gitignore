@@ -1,17 +1,7 @@
 node_modules/
-dist/
+coverage/
 .env
 .env.*
-!.env.example
 *.log
 .DS_Store
-coverage/
-
-.codegraph/
-.napkin/search-cache.json
-.pi-subagents/
-.obsidian/
-.trash/
-
-# Private data from the retired Sandcastle runner.
-/.sandcastle/
+.fallow/

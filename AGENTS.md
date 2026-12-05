@@ -15,10 +15,9 @@ When blocked, use **1-3-1**: state one problem, three options, and one recommend
 
 ## Context pointers
 
-- **Architecture and decisions:** use `napkin search "<topic>"` and `napkin read "<note>"`. Read `guides/Napkin Workflow.md` before writing durable project knowledge. Napkin records why; git records diffs.
-- **Domain language:** read `docs/agents/domain.md` before codebase exploration, architectural work, or introducing terminology. Use the vocabulary in `GLOSSARY.md`.
-- **Issues and pull requests:** read `docs/agents/issue-tracker.md` before GitHub operations. For triage, also read `docs/agents/triage-labels.md` before applying labels.
-- **Commands:** treat `package.json` scripts as the command source of truth. `pnpm run test:e2e` requires tmux; `pnpm run check` is the pre-commit gate.
+- **Domain language:** use the vocabulary in `GLOSSARY.md` when you name things or introduce terminology.
+- **Commands:** `pnpm run test:e2e` requires tmux and is not part of `pnpm run check`; run it after a change to the overlay.
+- **File names:** kebab-case under `src/`, with each test beside its source as `<name>.test.ts`.
 
 ## Change boundaries
 
@@ -30,4 +29,4 @@ Get the user's approval before:
 
 Keep TypeScript free of `any`; model values with precise types and TypeBox schemas at runtime boundaries. Keep credentials outside the repository. Generate `CHANGELOG.md` through the package scripts.
 
-When instructions conflict, requirements change, architecture shifts, or project documentation is inaccurate, surface the mismatch and propose the relevant rules, domain, or napkin update. Wait for confirmation before making that documentation change.
+When instructions conflict, requirements change, architecture shifts, or project documentation is inaccurate, surface the mismatch and propose the relevant rules or glossary update. Wait for confirmation before making that documentation change.

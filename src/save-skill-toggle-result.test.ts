@@ -1,5 +1,5 @@
 import { DisableMode } from './enums.js';
-import { saveSkillToggleResult } from './saveSkillToggleResult.js';
+import { saveSkillToggleResult } from './save-skill-toggle-result.js';
 import type { SkillToggleResult } from './types.js';
 
 function toggleResult(changes: Map<string, DisableMode>): SkillToggleResult {

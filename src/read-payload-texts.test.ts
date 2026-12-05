@@ -3,7 +3,7 @@ import type { Api, Context, Model } from '@earendil-works/pi-ai';
 // onPayload captures each payload and stops the request before it is sent.
 import { getModel, stream } from '@earendil-works/pi-ai/compat';
 
-import { readPayloadTexts, readPayloadTools } from './readPayloadTexts.js';
+import { readPayloadTexts, readPayloadTools } from './read-payload-texts.js';
 import { isRecord } from './utils.js';
 
 const PROMPT = 'You are pi.\n\n<cwd>\n/repo\n</cwd>';

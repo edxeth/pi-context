@@ -14,7 +14,7 @@ import {
 import type { TUI } from '@earendil-works/pi-tui';
 
 import type { BasePromptTraceResult, TraceBucket } from './base-trace/index.js';
-import { buildTableItems } from './buildTableItems.js';
+import { buildTableItems } from './build-table-items.js';
 import { DisableMode } from './enums.js';
 import {
   applySkillManagementToParsed,
@@ -165,6 +165,15 @@ function sanitizeLabel(label: string): string {
 // Row rendering helpers
 // ---------------------------------------------------------------------------
 
+/** The line buffer and the row builders that one render pass shares between views. */
+interface Frame {
+  lines: string[];
+  innerW: number;
+  row: (content: string) => string;
+  emptyRow: () => string;
+  centerRow: (content: string) => string;
+}
+
 function makeRow(innerW: number): (content: string) => string {
   return (content: string): string =>
     `${dim('│')}${truncateToWidth(` ${content}`, innerW, '…', true)}${dim('│')}`;
@@ -266,30 +275,44 @@ function renderStackedBar(
   }
 }
 
-function renderTableRow(item: TableItem, isSelected: boolean, innerW: number): string {
-  const prefix = isSelected ? sgr('36', '▸') : dim('·');
+/** The marker in front of a list row: an arrow on the selected row, a dot elsewhere. */
+function selectionMarker(isSelected: boolean): string {
+  return isSelected ? sgr('36', '▸') : dim('·');
+}
 
-  const tokenStr = `${fmt(item.tokens)} tokens`;
-  const pctStr = `${item.pct.toFixed(1)}%`;
-  const suffix = `${tokenStr}   ${pctStr}`;
-
-  // Calculate available space for name
+/**
+ * A list row's content: the lead, the name cut to the space left, and the dimmed suffix at the
+ * right edge. `leadWidth` and `reserve` are the columns kept for the lead and the margins.
+ */
+function alignRow(
+  lead: string,
+  leadWidth: number,
+  name: string,
+  suffix: string,
+  innerW: number,
+  reserve: number,
+): string {
   const suffixWidth = visibleWidth(suffix);
-  const prefixWidth = 2; // "▸ " or "· "
-  const gapMin = 2;
-  const nameMaxWidth = innerW - prefixWidth - suffixWidth - gapMin - 3;
+  const truncatedName = truncateToWidth(name, innerW - leadWidth - suffixWidth - reserve, '…');
+  const gap = Math.max(1, innerW - leadWidth - visibleWidth(truncatedName) - suffixWidth - 3);
+  return `${lead}${truncatedName}${' '.repeat(gap)}${dim(suffix)}`;
+}
 
-  const truncatedName = truncateToWidth(
-    isSelected ? bold(sgr('36', item.label)) : item.label,
-    nameMaxWidth,
-    '…',
-  );
-  const nameWidth = visibleWidth(truncatedName);
-  const gap = Math.max(1, innerW - prefixWidth - nameWidth - suffixWidth - 3);
-
-  const content = `${prefix} ${truncatedName}${' '.repeat(gap)}${dim(suffix)}`;
-
+/** A bordered list row with a selection marker, a label and a right-aligned suffix. */
+function renderSelectableRow(
+  label: string,
+  suffix: string,
+  isSelected: boolean,
+  innerW: number,
+): string {
+  const name = isSelected ? bold(sgr('36', label)) : label;
+  const content = alignRow(`${selectionMarker(isSelected)} `, 2, name, suffix, innerW, 5);
   return `${dim('│')}${truncateToWidth(` ${content}`, innerW, '…', true)}${dim('│')}`;
+}
+
+function renderTableRow(item: TableItem, isSelected: boolean, innerW: number): string {
+  const suffix = `${fmt(item.tokens)} tokens   ${item.pct.toFixed(1)}%`;
+  return renderSelectableRow(item.label, suffix, isSelected, innerW);
 }
 
 // ---------------------------------------------------------------------------
@@ -507,22 +530,14 @@ class BudgetOverlay {
       if (this.state.mode === 'drilldown') {
         this.state.mode = 'sections';
         this.state.drilldownSection = null;
-        this.state.selectedIndex = 0;
-        this.state.scrollOffset = 0;
-        this.invalidate();
+        this.resetSelection();
         return;
       }
       this.done(null);
       return;
     }
 
-    if (matchesKey(data, 'up')) {
-      this.moveSelection(-1);
-      return;
-    }
-
-    if (matchesKey(data, 'down')) {
-      this.moveSelection(1);
+    if (this.moveSelectionOnArrow(data)) {
       return;
     }
 
@@ -562,28 +577,18 @@ class BudgetOverlay {
     if (matchesKey(data, 'escape')) {
       this.state.searchActive = false;
       this.state.searchQuery = '';
-      this.state.selectedIndex = 0;
-      this.state.scrollOffset = 0;
-      this.invalidate();
+      this.resetSelection();
       return;
     }
 
-    if (matchesKey(data, 'up')) {
-      this.moveSelection(-1);
-      return;
-    }
-
-    if (matchesKey(data, 'down')) {
-      this.moveSelection(1);
+    if (this.moveSelectionOnArrow(data)) {
       return;
     }
 
     if (matchesKey(data, 'backspace')) {
       if (this.state.searchQuery.length > 0) {
         this.state.searchQuery = this.state.searchQuery.slice(0, -1);
-        this.state.selectedIndex = 0;
-        this.state.scrollOffset = 0;
-        this.invalidate();
+        this.resetSelection();
       }
       return;
     }
@@ -591,10 +596,27 @@ class BudgetOverlay {
     // Printable character
     if (data.length === 1 && (data.codePointAt(0) ?? 0) >= 32) {
       this.state.searchQuery += data;
-      this.state.selectedIndex = 0;
-      this.state.scrollOffset = 0;
-      this.invalidate();
+      this.resetSelection();
     }
+  }
+
+  private resetSelection(): void {
+    this.state.selectedIndex = 0;
+    this.state.scrollOffset = 0;
+    this.invalidate();
+  }
+
+  /** Move the selection on an up or down arrow; false for any other key. */
+  private moveSelectionOnArrow(data: string): boolean {
+    if (matchesKey(data, 'up')) {
+      this.moveSelection(-1);
+      return true;
+    }
+    if (matchesKey(data, 'down')) {
+      this.moveSelection(1);
+      return true;
+    }
+    return false;
   }
 
   private moveSelection(delta: number): void {
@@ -693,19 +715,11 @@ class BudgetOverlay {
       this.state.mode = 'sections';
       this.state.toolsSection = null;
       this.state.toolsInactiveExpanded = false;
-      this.state.selectedIndex = 0;
-      this.state.scrollOffset = 0;
-      this.invalidate();
+      this.resetSelection();
       return;
     }
 
-    if (matchesKey(data, 'up')) {
-      this.moveSelection(-1);
-      return;
-    }
-
-    if (matchesKey(data, 'down')) {
-      this.moveSelection(1);
+    if (this.moveSelectionOnArrow(data)) {
       return;
     }
 
@@ -864,19 +878,11 @@ class BudgetOverlay {
         return;
       }
       this.state.mode = 'sections';
-      this.state.selectedIndex = 0;
-      this.state.scrollOffset = 0;
-      this.invalidate();
+      this.resetSelection();
       return;
     }
 
-    if (matchesKey(data, 'up')) {
-      this.moveSelection(-1);
-      return;
-    }
-
-    if (matchesKey(data, 'down')) {
-      this.moveSelection(1);
+    if (this.moveSelectionOnArrow(data)) {
       return;
     }
 
@@ -1099,25 +1105,15 @@ class BudgetOverlay {
       if (this.state.mode === 'trace-drilldown') {
         this.state.mode = 'trace';
         this.state.traceDrilldownBucket = null;
-        this.state.selectedIndex = 0;
-        this.state.scrollOffset = 0;
-        this.invalidate();
+        this.resetSelection();
         return;
       }
       this.state.mode = 'sections';
-      this.state.selectedIndex = 0;
-      this.state.scrollOffset = 0;
-      this.invalidate();
+      this.resetSelection();
       return;
     }
 
-    if (matchesKey(data, 'up')) {
-      this.moveSelection(-1);
-      return;
-    }
-
-    if (matchesKey(data, 'down')) {
-      this.moveSelection(1);
+    if (this.moveSelectionOnArrow(data)) {
       return;
     }
 
@@ -1150,9 +1146,7 @@ class BudgetOverlay {
 
     this.state.mode = 'trace-drilldown';
     this.state.traceDrilldownBucket = bucket;
-    this.state.selectedIndex = 0;
-    this.state.scrollOffset = 0;
-    this.invalidate();
+    this.resetSelection();
   }
 
   private openTraceBucketInEditor(): void {
@@ -1199,13 +1193,8 @@ class BudgetOverlay {
     this.tui.requestRender(true);
   }
 
-  private renderTrace(
-    lines: string[],
-    innerW: number,
-    row: (content: string) => string,
-    emptyRow: () => string,
-    centerRow: (content: string) => string,
-  ): void {
+  private renderTrace(frame: Frame): void {
+    const { lines, innerW, row, emptyRow, centerRow } = frame;
     lines.push(emptyRow());
 
     if (this.state.traceLoading) {
@@ -1222,7 +1211,7 @@ class BudgetOverlay {
     }
 
     if (this.state.mode === 'trace-drilldown' && this.state.traceDrilldownBucket) {
-      this.renderTraceDrilldown(lines, innerW, row, emptyRow, centerRow);
+      this.renderTraceDrilldown(frame);
       return;
     }
 
@@ -1253,49 +1242,19 @@ class BudgetOverlay {
       const bucket = getRequiredItem(buckets, i);
       const isSelected = i === this.state.selectedIndex;
 
-      const prefix = isSelected ? sgr('36', '▸') : dim('·');
       const tokenStr = `${fmt(bucket.tokens)} tokens`;
       const pctStr = `${bucket.pctOfBase.toFixed(1)}%`;
       const countStr = `${bucket.lineCount} line${bucket.lineCount === 1 ? '' : 's'}`;
       const suffix = `${countStr}  ${tokenStr}  ${pctStr}`;
-
-      const suffixWidth = visibleWidth(suffix);
-      const prefixWidth = 2;
-      const gapMin = 2;
-      const nameMaxWidth = innerW - prefixWidth - suffixWidth - gapMin - 3;
-
-      const label = report.bucketLabel(bucket);
-      const truncatedName = truncateToWidth(
-        isSelected ? bold(sgr('36', label)) : label,
-        nameMaxWidth,
-        '…',
-      );
-      const nameWidth = visibleWidth(truncatedName);
-      const gap = Math.max(1, innerW - prefixWidth - nameWidth - suffixWidth - 3);
-
-      const content = `${prefix} ${truncatedName}${' '.repeat(gap)}${dim(suffix)}`;
-      lines.push(`${dim('│')}${truncateToWidth(` ${content}`, innerW, '…', true)}${dim('│')}`);
+      lines.push(renderSelectableRow(report.bucketLabel(bucket), suffix, isSelected, innerW));
     }
 
     lines.push(emptyRow());
 
-    // Scroll indicator
-    if (buckets.length > MAX_VISIBLE_ROWS) {
-      const progress = Math.round(((this.state.selectedIndex + 1) / buckets.length) * 10);
-      const dots = rainbowDots(progress, 10);
-      const countStr = `${this.state.selectedIndex + 1}/${buckets.length}`;
-      lines.push(row(`${dots}  ${dim(countStr)}`));
-      lines.push(emptyRow());
-    }
+    this.renderScrollIndicator(lines, row, emptyRow, buckets.length);
   }
 
-  private renderTraceDrilldown(
-    lines: string[],
-    innerW: number,
-    row: (content: string) => string,
-    emptyRow: () => string,
-    centerRow: (content: string) => string,
-  ): void {
+  private renderTraceDrilldown({ lines, innerW, row, emptyRow, centerRow }: Frame): void {
     const bucket = this.state.traceDrilldownBucket;
     if (!bucket) {
       return;
@@ -1321,39 +1280,16 @@ class BudgetOverlay {
       const e = getRequiredItem(evidence, i);
       const isSelected = i === this.state.selectedIndex;
 
-      const prefix = isSelected ? sgr('36', '▸') : dim('·');
       const tokenStr = `${fmt(e.tokens)} tok`;
       const kindLabel = e.kind === 'tool-line' ? 'tool' : 'guide';
       const suffix = `${kindLabel}  ${tokenStr}`;
-
-      const suffixWidth = visibleWidth(suffix);
-      const prefixWidth = 2;
-      const gapMin = 2;
-      const nameMaxWidth = innerW - prefixWidth - suffixWidth - gapMin - 3;
-
       const lineText = e.line.startsWith('- ') ? e.line.slice(2) : e.line;
-      const truncatedLine = truncateToWidth(
-        isSelected ? bold(sgr('36', lineText)) : lineText,
-        nameMaxWidth,
-        '…',
-      );
-      const lineWidth = visibleWidth(truncatedLine);
-      const gap = Math.max(1, innerW - prefixWidth - lineWidth - suffixWidth - 3);
-
-      const content = `${prefix} ${truncatedLine}${' '.repeat(gap)}${dim(suffix)}`;
-      lines.push(`${dim('│')}${truncateToWidth(` ${content}`, innerW, '…', true)}${dim('│')}`);
+      lines.push(renderSelectableRow(lineText, suffix, isSelected, innerW));
     }
 
     lines.push(emptyRow());
 
-    // Scroll indicator
-    if (evidence.length > MAX_VISIBLE_ROWS) {
-      const progress = Math.round(((this.state.selectedIndex + 1) / evidence.length) * 10);
-      const dots = rainbowDots(progress, 10);
-      const countStr = `${this.state.selectedIndex + 1}/${evidence.length}`;
-      lines.push(row(`${dots}  ${dim(countStr)}`));
-      lines.push(emptyRow());
-    }
+    this.renderScrollIndicator(lines, row, emptyRow, evidence.length);
 
     // Show contributors for shared bucket
     if (bucket.id === 'shared') {
@@ -1368,13 +1304,7 @@ class BudgetOverlay {
     }
   }
 
-  private renderSkillToggle(
-    lines: string[],
-    innerW: number,
-    row: (content: string) => string,
-    emptyRow: () => string,
-    centerRow: (content: string) => string,
-  ): void {
+  private renderSkillToggle({ lines, innerW, row, emptyRow, centerRow }: Frame): void {
     lines.push(emptyRow());
 
     const { pendingCount } = this.skillSession;
@@ -1393,15 +1323,7 @@ class BudgetOverlay {
     const breadcrumb = `${bold('Skills')}  ${dim('← esc to go back')}`;
     lines.push(row(breadcrumb));
 
-    // Search bar
-    if (this.state.searchActive) {
-      lines.push(emptyRow());
-      const cursor = sgr('36', '│');
-      const query = this.state.searchQuery
-        ? `${this.state.searchQuery}${cursor}`
-        : `${cursor}${dim(italic('type to filter...'))}`;
-      lines.push(row(`${dim('◎')}  ${query}`));
-    }
+    this.renderSearchBar(lines, row, emptyRow);
 
     lines.push(emptyRow());
 
@@ -1421,7 +1343,7 @@ class BudgetOverlay {
       const isSelected = i === this.state.selectedIndex;
       const { hasChanged, mode, skill } = skillRow;
 
-      const prefix = isSelected ? sgr('36', '▸') : dim('·');
+      const prefix = selectionMarker(isSelected);
 
       let statusIcon: string;
       if (mode === DisableMode.ENABLED) {
@@ -1444,16 +1366,8 @@ class BudgetOverlay {
       const nameStr = `${isSelected ? bold(sgr('36', skill.name)) : skill.name}${reload}`;
 
       const tokenStr = `${fmt(skillRow.tokens)} tok`;
-      const suffixWidth = visibleWidth(tokenStr);
-      const prefixWidth = 8;
-      const nameMaxWidth = innerW - prefixWidth - suffixWidth - 4;
-
-      const truncatedName = truncateToWidth(nameStr, nameMaxWidth, '…');
-      const nameWidth = visibleWidth(truncatedName);
-      const gap = Math.max(1, innerW - prefixWidth - nameWidth - suffixWidth - 3);
-
-      const content = `${prefix} ${statusIcon}${changedMarker}${dupMarker}${truncatedName}${' '.repeat(gap)}${dim(tokenStr)}`;
-      lines.push(row(content));
+      const lead = `${prefix} ${statusIcon}${changedMarker}${dupMarker}`;
+      lines.push(row(alignRow(lead, 8, nameStr, tokenStr, innerW, 4)));
     }
 
     lines.push(emptyRow());
@@ -1467,14 +1381,7 @@ class BudgetOverlay {
       ),
     );
 
-    // Scroll indicator
-    if (skillRows.length > MAX_VISIBLE_ROWS) {
-      const progress = Math.round(((this.state.selectedIndex + 1) / skillRows.length) * 10);
-      const dots = rainbowDots(progress, 10);
-      const countStr = `${this.state.selectedIndex + 1}/${skillRows.length}`;
-      lines.push(row(`${dots}  ${dim(countStr)}`));
-      lines.push(emptyRow());
-    }
+    this.renderScrollIndicator(lines, row, emptyRow, skillRows.length);
 
     // Discard confirmation
     if (this.state.confirmingDiscard) {
@@ -1487,13 +1394,7 @@ class BudgetOverlay {
     }
   }
 
-  private renderToolsView(
-    lines: string[],
-    innerW: number,
-    row: (content: string) => string,
-    emptyRow: () => string,
-    centerRow: (content: string) => string,
-  ): void {
+  private renderToolsView({ lines, innerW, row, emptyRow, centerRow }: Frame): void {
     lines.push(emptyRow());
 
     const breadcrumb = `${bold('Tools')}  ${dim('← esc to go back')}`;
@@ -1529,13 +1430,13 @@ class BudgetOverlay {
       const tool = getRequiredItem(rows, i);
       const isSelected = i === this.state.selectedIndex;
       if (tool.kind === 'inactive-header') {
-        const prefix = isSelected ? sgr('36', '▸') : dim('·');
+        const prefix = selectionMarker(isSelected);
         const label = isSelected ? bold(sgr('36', tool.label)) : dim(tool.label);
         lines.push(row(`${prefix} ${label}`));
         continue;
       }
 
-      const prefix = isSelected ? sgr('36', '▸') : dim('·');
+      const prefix = selectionMarker(isSelected);
       const reasserted = tool.kind === 'active-tool' && tool.reasserted ? ` ${sgr('33', '↻')}` : '';
       const pending = tool.pending ? ` ${dim(`(${tool.pending} from next message)`)}` : '';
       const marker = reasserted + pending;
@@ -1545,26 +1446,12 @@ class BudgetOverlay {
           ? `+${fmt(tool.tokens ?? 0)} tok if enabled`
           : `${fmt(tool.tokens ?? 0)} tok`;
 
-      const suffixWidth = visibleWidth(tokenStr);
-      const prefixWidth = 2;
-      const nameMaxWidth = innerW - prefixWidth - suffixWidth - 4;
-      const truncatedName = truncateToWidth(nameStr, nameMaxWidth, '…');
-      const nameWidth = visibleWidth(truncatedName);
-      const gap = Math.max(1, innerW - prefixWidth - nameWidth - suffixWidth - 3);
-
-      const content = `${prefix} ${truncatedName}${' '.repeat(gap)}${dim(tokenStr)}`;
-      lines.push(row(content));
+      lines.push(row(alignRow(`${prefix} `, 2, nameStr, tokenStr, innerW, 4)));
     }
 
     lines.push(emptyRow());
 
-    if (rows.length > MAX_VISIBLE_ROWS) {
-      const progress = Math.round(((this.state.selectedIndex + 1) / rows.length) * 10);
-      const dots = rainbowDots(progress, 10);
-      const countStr = `${this.state.selectedIndex + 1}/${rows.length}`;
-      lines.push(row(`${dots}  ${dim(countStr)}`));
-      lines.push(emptyRow());
-    }
+    this.renderScrollIndicator(lines, row, emptyRow, rows.length);
   }
 
   // -----------------------------------------------------------------------
@@ -1584,6 +1471,7 @@ class BudgetOverlay {
     const centerRow = makeCenterRow(innerW);
 
     const lines: string[] = [renderTitleBorder(innerW), emptyRow()];
+    const frame: Frame = { lines, innerW, row, emptyRow, centerRow };
 
     // Zone 0: what the report measured, and the next request's estimate after changes
     const estimate = this.nextRequestEstimate();
@@ -1628,13 +1516,13 @@ class BudgetOverlay {
 
     // Zone 3: Interactive table, skill toggle, or trace
     if (this.state.mode === 'skill-toggle') {
-      this.renderSkillToggle(lines, innerW, row, emptyRow, centerRow);
+      this.renderSkillToggle(frame);
     } else if (this.state.mode === 'tools') {
-      this.renderToolsView(lines, innerW, row, emptyRow, centerRow);
+      this.renderToolsView(frame);
     } else if (this.state.mode === 'trace' || this.state.mode === 'trace-drilldown') {
-      this.renderTrace(lines, innerW, row, emptyRow, centerRow);
+      this.renderTrace(frame);
     } else {
-      this.renderInteractiveTable(lines, innerW, row, emptyRow, centerRow);
+      this.renderInteractiveTable(frame);
     }
 
     // Footer
@@ -1681,13 +1569,7 @@ class BudgetOverlay {
     return lines;
   }
 
-  private renderInteractiveTable(
-    lines: string[],
-    innerW: number,
-    row: (content: string) => string,
-    emptyRow: () => string,
-    centerRow: (content: string) => string,
-  ): void {
+  private renderInteractiveTable({ lines, innerW, row, emptyRow, centerRow }: Frame): void {
     if (this.state.mode === 'drilldown' && this.state.drilldownSection) {
       lines.push(emptyRow());
       const breadcrumb = `${bold(this.state.drilldownSection.label)}  ${dim('←  esc to go back')}`;
@@ -1700,15 +1582,7 @@ class BudgetOverlay {
       }
     }
 
-    // Search bar
-    if (this.state.searchActive) {
-      lines.push(emptyRow());
-      const cursor = sgr('36', '│');
-      const query = this.state.searchQuery
-        ? `${this.state.searchQuery}${cursor}`
-        : `${cursor}${dim(italic('type to filter...'))}`;
-      lines.push(row(`${dim('◎')}  ${query}`));
-    }
+    this.renderSearchBar(lines, row, emptyRow);
 
     lines.push(emptyRow());
 
@@ -1729,15 +1603,41 @@ class BudgetOverlay {
 
       lines.push(emptyRow());
 
-      // Scroll indicator
-      if (items.length > MAX_VISIBLE_ROWS) {
-        const progress = Math.round(((this.state.selectedIndex + 1) / items.length) * 10);
-        const dots = rainbowDots(progress, 10);
-        const countStr = `${this.state.selectedIndex + 1}/${items.length}`;
-        lines.push(row(`${dots}  ${dim(countStr)}`));
-        lines.push(emptyRow());
-      }
+      this.renderScrollIndicator(lines, row, emptyRow, items.length);
     }
+  }
+
+  private renderSearchBar(
+    lines: string[],
+    row: (content: string) => string,
+    emptyRow: () => string,
+  ): void {
+    if (!this.state.searchActive) {
+      return;
+    }
+    lines.push(emptyRow());
+    const cursor = sgr('36', '│');
+    const query = this.state.searchQuery
+      ? `${this.state.searchQuery}${cursor}`
+      : `${cursor}${dim(italic('type to filter...'))}`;
+    lines.push(row(`${dim('◎')}  ${query}`));
+  }
+
+  /** Position dots and "n/total" under a list longer than the visible window. */
+  private renderScrollIndicator(
+    lines: string[],
+    row: (content: string) => string,
+    emptyRow: () => string,
+    total: number,
+  ): void {
+    if (total <= MAX_VISIBLE_ROWS) {
+      return;
+    }
+    const position = this.state.selectedIndex + 1;
+    const dots = rainbowDots(Math.round((position / total) * 10), 10);
+    const countStr = `${position}/${total}`;
+    lines.push(row(`${dots}  ${dim(countStr)}`));
+    lines.push(emptyRow());
   }
 
   invalidate(): void {

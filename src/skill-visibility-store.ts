@@ -30,7 +30,7 @@ import type {
   ContextSettings,
 } from './types.js';
 import { isRecord } from './utils.js';
-import { withFileLock } from './withFileLock.js';
+import { withFileLock } from './with-file-lock.js';
 
 // ---------------------------------------------------------------------------
 // Settings file I/O

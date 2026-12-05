@@ -1,4 +1,4 @@
-import { buildTableItems } from './buildTableItems.js';
+import { buildTableItems } from './build-table-items.js';
 import type { ParsedPrompt } from './types.js';
 
 function summarizeItems(

@@ -1,4 +1,4 @@
-import { extractBaseLines } from './extractBaseLines.js';
+import { extractBaseLines } from './extract-base-lines.js';
 
 describe('extractBaseLines()', () => {
   it('extracts tool lines from Available tools section', () => {

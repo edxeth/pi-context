@@ -20,7 +20,7 @@ import {
 import { nextRequestPredictor, predictNextRequest, sentToolEntries } from './next-request.js';
 import { estimateTokens } from './parser.js';
 import { renderPiSections } from './pi-prompt-sections.js';
-import { readPayloadTexts, readPayloadTools } from './readPayloadTexts.js';
+import { readPayloadTexts, readPayloadTools } from './read-payload-texts.js';
 import type { RequestSnapshot, SystemPromptOptions } from './types.js';
 
 const skill = (name: string, hidden: boolean) => ({

@@ -5,8 +5,8 @@ import type { SystemMessage } from '@earendil-works/pi-ai';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
 
 import { estimateTokens } from './parser.js';
-import { readPayloadTexts, readPayloadTools } from './readPayloadTexts.js';
-import { reportSnapshot } from './reportSnapshot.js';
+import { readPayloadTexts, readPayloadTools } from './read-payload-texts.js';
+import { reportSnapshot } from './report-snapshot.js';
 import type { RequestSnapshot } from './types.js';
 
 const PI_STATE: SystemMessage = {

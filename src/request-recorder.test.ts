@@ -1,7 +1,7 @@
 import type { BuildSystemPromptOptions } from '@earendil-works/pi-coding-agent';
 import fc from 'fast-check';
 
-import { readPayloadTexts } from './readPayloadTexts.js';
+import { readPayloadTexts } from './read-payload-texts.js';
 import { RequestRecorder } from './request-recorder.js';
 
 const MESSAGES = [{ role: 'user' as const, content: 'hi', timestamp: 1 }];

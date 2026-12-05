@@ -19,11 +19,11 @@ import {
   toolEnvelopeForModel,
 } from './parser.js';
 import { matchesPiRendering, renderPiSections } from './pi-prompt-sections.js';
+import { reportSnapshot } from './report-snapshot.js';
 import { showReport } from './report-view.js';
-import { reportSnapshot } from './reportSnapshot.js';
 import { RequestRecorder } from './request-recorder.js';
 import { addExtensionsRow } from './request-report.js';
-import { saveSkillToggleResult } from './saveSkillToggleResult.js';
+import { saveSkillToggleResult } from './save-skill-toggle-result.js';
 import {
   applySkillInvocation,
   applySkillInvocationToForcedPrompt,

@@ -32,7 +32,7 @@ import type {
 } from '@earendil-works/pi-coding-agent';
 
 import { sentToolEntries } from './next-request.js';
-import { readPayloadTexts, readPayloadTools } from './readPayloadTexts.js';
+import { readPayloadTexts, readPayloadTools } from './read-payload-texts.js';
 import type {
   CapturedPayload,
   ReportedInput,

@@ -1,4 +1,4 @@
-import { extractContributions } from './extractContributions.js';
+import { extractContributions } from './extract-contributions.js';
 import type { ToolPromptSnapshot } from './types.js';
 
 function tool(name: string, path: string, source = 'local') {

@@ -27,7 +27,7 @@ import * as path from 'node:path';
 
 import type { SettingsProblem, SettingsReadResult, ContextSettings } from './types.js';
 import { isRecord } from './utils.js';
-import { withFileLock } from './withFileLock.js';
+import { withFileLock } from './with-file-lock.js';
 
 const SETTINGS_FILE_NAME = 'pi-context.json';
 const SKILLS_KEY = 'skills';

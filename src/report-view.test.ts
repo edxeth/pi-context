@@ -9,12 +9,6 @@ import { DisableMode, SettingsScope } from './enums.js';
 import { getEditor, isReadOnlySection, showReport } from './report-view.js';
 import type { ParsedPrompt, PromptSection, SkillInfo } from './types.js';
 
-describe('report-view', () => {
-  it('exports showReport function', () => {
-    expectTypeOf(showReport).toBeFunction();
-  });
-});
-
 interface OverlayComponent {
   render(width: number): string[];
   invalidate(): void;

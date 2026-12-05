@@ -67,7 +67,7 @@ function partsOf(message: SystemMessage | undefined): PromptPart[] {
 }
 
 /** A system message's sections without removals. */
-function sectionsOf(message: SystemMessage | undefined): Record<string, string> {
+export function sectionsOf(message: SystemMessage | undefined): Record<string, string> {
   return Object.fromEntries(
     Object.entries(message?.sections ?? {}).flatMap(([name, text]): [string, string][] =>
       text ? [[name, text]] : [],

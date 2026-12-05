@@ -26,7 +26,7 @@ import {
   normalizeBuildSystemPromptOptions,
 } from '../node_modules/@earendil-works/pi-coding-agent/dist/core/system-prompt.js';
 import { estimateTokens } from './parser.js';
-import { readPayloadTexts, readPayloadTools } from './readPayloadTexts.js';
+import { readPayloadTexts, readPayloadTools } from './read-payload-texts.js';
 import { buildRequestReport } from './request-report.js';
 import type { ParsedPrompt, PromptSection } from './types.js';
 

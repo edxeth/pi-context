@@ -144,10 +144,16 @@ not character-based approximations.
 git clone https://github.com/edxeth/pi-context.git
 cd pi-context
 pnpm install
-pnpm run test     # 166 unit tests
-pnpm run test:e2e # 34 e2e tests (requires tmux)
-pnpm run check    # lint, typecheck, format, dead code, duplicates, tests
+pnpm run test     # unit tests
+pnpm run test:e2e # end-to-end tests (requires tmux)
+pnpm run check    # lint, typecheck, format, dead code, duplicates, unit tests
+pnpm run fix      # apply lint fixes and format
 ```
+
+Linting is [oxlint](https://oxc.rs/docs/guide/usage/linter), formatting is
+[oxfmt](https://oxc.rs/docs/guide/usage/formatter), and dead-code and duplicate
+detection is [fallow](https://fallow.tools). `pnpm run health` prints fallow's
+complexity report; it is not part of `check`.
 
 Test locally: `pi -e ./src/index.ts`, then type `/context`.
 
@@ -158,8 +164,6 @@ the overlay against it — tool and skill denylists must be honored by the pi yo
 actually launch. Those tests skip automatically when the binary is absent.
 
 Development pins the Pi SDK and TUI to 1.8.0 to match the supported host APIs.
-See [dependency audit exceptions](docs/security-audit-exceptions.md) for the
-remaining development-tooling advisory and its review conditions.
 
 ### Settings file
 
