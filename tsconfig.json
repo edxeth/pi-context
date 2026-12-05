@@ -26,7 +26,6 @@
     "src",
     "scripts/**/*.ts",
     "scripts/install-git-hooks.mjs",
-    "changelog.config.ts",
     "vitest.config.ts",
     "vitest.config.e2e.ts"
   ],

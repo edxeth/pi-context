@@ -1,6 +1,6 @@
 {
   "name": "pi-context",
-  "version": "0.6.5",
+  "version": "0.7.0",
   "description": "Pi extension that shows a token-budget breakdown of the assembled system prompt",
   "keywords": [
     "pi-extension",

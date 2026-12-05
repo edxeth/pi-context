@@ -1,9 +1,9 @@
 # Changelog
 
 
-## v0.6.5...36709a8
+## v0.7.0
 
-[compare changes](https://github.com/edxeth/pi-context/compare/v0.6.5...36709a8)
+[compare changes](https://github.com/edxeth/pi-context/compare/v0.6.5...v0.7.0)
 
 ### 🚀 Enhancements
 
@@ -76,6 +76,8 @@
 
 ### 📖 Documentation
 
+- Point links at edxeth/pi-context and keep history truthful ([b48b1bc](https://github.com/edxeth/pi-context/commit/b48b1bc))
+- Update banner for pi-context rename ([1409b3c](https://github.com/edxeth/pi-context/commit/1409b3c))
 - Add agent skills configuration ([8b8bc4e](https://github.com/edxeth/pi-context/commit/8b8bc4e))
 - Record TypeScript standards pilot evidence ([7a84901](https://github.com/edxeth/pi-context/commit/7a84901))
 - Remove per-test confirmation gate ([c9346c9](https://github.com/edxeth/pi-context/commit/c9346c9))
