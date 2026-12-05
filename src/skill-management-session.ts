@@ -1,3 +1,5 @@
+import { renderSystemMessageUpdate } from '@earendil-works/pi-ai';
+
 import { DisableMode } from './enums.js';
 import { estimateTokens } from './parser.js';
 import { renderSkillsSection, skillFileReadTool } from './skill-catalog-prompt.js';
@@ -487,6 +489,26 @@ export class SkillManagementSession {
     }));
 
     return fuzzyFilter(rows, query);
+  }
+
+  /**
+   * Tokens of the patch Pi adds to a request that keeps its head in place, when the model
+   * has `current` (the replayed skills section, with the "\n\n" the row owns, or "") and
+   * the pending states render another catalog: Pi sends the new section, or its removal.
+   */
+  pendingPatchTokens(current: string): number {
+    const after = this.pendingCatalog();
+    if (after === current) {
+      return 0;
+    }
+    return estimateTokens(
+      renderSystemMessageUpdate({
+        role: 'system',
+        content: '',
+        sections: { skills: after ? after.slice(2) : null },
+        timestamp: 0,
+      }),
+    );
   }
 
   /** Token change of Pi's skills row from the saved state to the pending one. */

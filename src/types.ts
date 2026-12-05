@@ -206,7 +206,11 @@ export interface RequestSnapshot {
 
 /** What one Request Snapshot holds, resolved for the report. */
 export interface RequestReportInput {
-  /** Pi's own prompt sections for the request, before any extension changed them. */
+  /**
+   * Pi's own prompt sections for the request's head, before any extension changed them:
+   * for a request that keeps its head in place (`inPlaceSystemMessages`, no forced
+   * prompt) the head as Pi built it, otherwise Pi's current prompt.
+   */
   readonly piSections: Readonly<Record<string, string>>;
   /** The request transcript at pi-token-burden's `context_with_system` handler. */
   readonly requestMessages: readonly (SystemMessage | { readonly role: string })[];
@@ -228,8 +232,13 @@ export interface RequestReport {
   readonly piPrompt: string;
   /** The Extensions Budget Section: every change extensions made, net. */
   readonly extensions: PromptSection;
-  /** Earlier prompt versions the request keeps in the conversation, for in-place APIs. */
+  /** The patches an in-place request sends after its head, one child each, as sent. */
   readonly promptUpdates?: PromptSection;
+  /**
+   * Set when the request keeps its head in place: the sections the model has after every
+   * patch, which Pi diffs the next request's prompt against.
+   */
+  readonly currentSections?: Readonly<Record<string, string>>;
   /** Tool declarations the request carries, as declared. */
   readonly declaredTools: readonly DeclaredTool[];
   /** Everything the payload sends to declare tools, tool history included. */
@@ -238,6 +247,15 @@ export interface RequestReport {
   readonly extensionTotals: { readonly added: number; readonly removed: number };
   /** Pi's own conversation texts the request carries (all of them when the payload is unread). */
   readonly piConversationSent: readonly string[];
+}
+
+/** The skill catalog a request that keeps its head in place leaves the model with. */
+export interface KeptHeadCatalog {
+  /** The catalog's skills, as the parser reads them. */
+  readonly skills: SkillEntry[];
+  readonly catalogPresent: boolean;
+  /** The replayed skills section with the "\n\n" the row owns, or "" when none. */
+  readonly catalog: string;
 }
 
 /** One tool declaration as the model receives it. */

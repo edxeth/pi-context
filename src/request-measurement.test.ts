@@ -6,6 +6,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { getCurrentSystemMessage, renderSystemMessageUpdate } from '@earendil-works/pi-ai';
 import type { Api, Model, SystemMessage, Tool } from '@earendil-works/pi-ai';
 import { getModel, stream } from '@earendil-works/pi-ai/compat';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
@@ -16,6 +17,7 @@ import { fromAny, fromPartial } from '@total-typescript/shoehorn';
 import {
   buildSystemPrompt,
   buildSystemPromptSections,
+  diffSystemPromptSections,
   normalizeBuildSystemPromptOptions,
 } from '../node_modules/@earendil-works/pi-coding-agent/dist/core/system-prompt.js';
 import { estimateTokens } from './parser.js';
@@ -65,6 +67,11 @@ const BASE_INPUT: BuildSystemPromptOptions = {
 };
 
 const MODEL = getModel('anthropic', 'claude-opus-5-5');
+/** MODEL keeps system messages in place; this copy collapses them into one prompt. */
+const COLLAPSED_MODEL: Model<Api> = {
+  ...MODEL,
+  compat: { ...MODEL.compat, supportsMidConvoSystemMessages: false },
+};
 
 /** The payload pi-ai's real serializer builds for these messages; nothing is sent. */
 async function capturePayload(
@@ -125,6 +132,7 @@ afterEach(() => {
 async function mount(
   settings: Record<string, unknown> = {},
   baseInput: BuildSystemPromptOptions = BASE_INPUT,
+  model: Model<Api> = MODEL,
 ): Promise<Harness> {
   const agentDir = mkdtempSync(join(tmpdir(), 'pi-token-burden-measure-'));
   const saved = process.env.PI_CODING_AGENT_DIR;
@@ -168,7 +176,7 @@ async function mount(
     isIdle: () => true,
     cwd: '/nonexistent-pi-token-burden-project',
     isProjectTrusted: () => true,
-    model: MODEL,
+    model,
     sessionManager: session,
     ui: { notify: vi.fn() },
   };
@@ -811,7 +819,9 @@ describe('Request Snapshot closure regressions', () => {
 
   // F9: a saved skill change does not alter the measured request either.
   it('keeps the measured total after a skill change is saved, with a next-request estimate', async () => {
-    const harness = await mount();
+    // A collapsing model re-renders the catalog in the one prompt; in-place models add a
+    // patch instead ('In-place prompt updates').
+    const harness = await mount({}, BASE_INPUT, COLLAPSED_MODEL);
     const skillDir = join(harness.agentDir, 'skills', 'alpha');
     mkdirSync(skillDir, { recursive: true });
     const filePath = join(skillDir, 'SKILL.md');
@@ -854,7 +864,7 @@ describe('Request Snapshot closure regressions', () => {
   // and bash) stay selected when the overlay toggles a listed tool, so the estimate keeps
   // the skill catalog Pi still renders.
   it('keeps hidden tools selected in the next-request estimate of a tool toggle', async () => {
-    const harness = await mount();
+    const harness = await mount({}, BASE_INPUT, COLLAPSED_MODEL);
     const skillDir = join(harness.agentDir, 'skills', 'alpha');
     mkdirSync(skillDir, { recursive: true });
     const filePath = join(skillDir, 'SKILL.md');
@@ -907,5 +917,176 @@ describe('Request Snapshot closure regressions', () => {
     const usage = options.notes?.find((note) => note.startsWith('Provider counted')) ?? '';
     const conversation = /plus ~([\d,]+) of conversation/.exec(usage)?.[1];
     expect(conversation).toBe(String(estimateTokens('hello')));
+  });
+});
+
+// Live finding (Anthropic Opus, in-place system messages): when a section changes mid-session,
+// Pi keeps the session's first system message (the head) as it was and sends the new section
+// in a patch. Pi's rows must describe the head that was sent, Prompt updates each patch.
+describe('In-place prompt updates', () => {
+  const IN_PLACE_MODEL: Model<Api> = {
+    ...MODEL,
+    compat: { supportsMidConvoSystemMessages: true, supportsMidConvoToolChanges: true },
+  };
+
+  beforeEach(() => {
+    SHOW_REPORT_MOCK.mockReset();
+    SHOW_REPORT_MOCK.mockResolvedValue(undefined);
+  });
+
+  interface AnthropicPayload {
+    system: { text: string }[];
+    messages: { role: string; content: string | { type: string; text?: string }[] }[];
+  }
+
+  /** The o200k tokens of every system text the payload sends: its head and each patch. */
+  function sentSystemTokens(payload: AnthropicPayload): number {
+    const patches = payload.messages.flatMap((message) =>
+      message.role === 'system' && Array.isArray(message.content)
+        ? message.content.flatMap((block) =>
+            block.type === 'text' && block.text ? [block.text] : [],
+          )
+        : [],
+    );
+    return [...payload.system.map((block) => block.text), ...patches].reduce(
+      (sum, value) => sum + estimateTokens(value),
+      0,
+    );
+  }
+
+  /** Skills alpha and beta on disk and in Pi's base options. */
+  async function mountWithSkills(): Promise<Harness> {
+    const harness = await mount({}, BASE_INPUT, IN_PLACE_MODEL);
+    const skills = ['alpha', 'beta'].map((name) => {
+      const skillDir = join(harness.agentDir, 'skills', name);
+      mkdirSync(skillDir, { recursive: true });
+      const filePath = join(skillDir, 'SKILL.md');
+      writeFileSync(
+        filePath,
+        `---\nname: ${name}\ndescription: Use ${name} for ${name} work.\n---\n# ${name}\n`,
+      );
+      return {
+        ...ALPHA_SKILL,
+        name,
+        description: `Use ${name} for ${name} work.`,
+        filePath,
+        baseDir: skillDir,
+        sourceInfo: { ...ALPHA_SKILL.sourceInfo, path: filePath },
+      };
+    });
+    harness.setBase({ ...BASE_INPUT, skills });
+    return harness;
+  }
+
+  /**
+   * One run as Pi sends it to an in-place model: the run's prompt sections are diffed
+   * against the transcript's replayed sections (Pi's _preparePromptAndToolLoadout), the
+   * first request gets the head, later ones a patch after the user's message; the payload
+   * is pi-ai's real Anthropic serialization.
+   */
+  async function send(
+    harness: Harness,
+    transcript: Message[],
+    prompt: string,
+  ): Promise<{ payload: AnthropicPayload; update: SystemMessage | undefined }> {
+    const options = normalizeBuildSystemPromptOptions(harness.baseInput());
+    await harness.hook('before_agent_start')({
+      type: 'before_agent_start',
+      prompt,
+      systemPromptOptions: options,
+    });
+    options.selectedTools = [...harness.live];
+    const sections = diffSystemPromptSections(
+      getCurrentSystemMessage(transcript)?.sections ?? {},
+      buildSystemPromptSections(options),
+    );
+    const first = transcript.length === 0;
+    const update: SystemMessage | undefined = sections && {
+      role: 'system',
+      content: '',
+      sections,
+      ...(first ? { toolsAdded: TOOLS.filter((tool) => harness.live.includes(tool.name)) } : {}),
+      timestamp: transcript.length + 1,
+    };
+    const message = user([text(prompt)], transcript.length + 2);
+    const added = first ? [update, message] : [message, update];
+    for (const entry of added) {
+      if (entry) {
+        transcript.push(entry);
+        harness.session.appendMessage(fromAny(entry));
+      }
+    }
+    await harness.hook('context_with_system')({
+      type: 'context_with_system',
+      messages: [...transcript],
+    });
+    const payload: AnthropicPayload = fromAny(await capturePayload(transcript, true));
+    await harness.hook('before_provider_request')({ type: 'before_provider_request', payload });
+    return { payload, update };
+  }
+
+  function setManual(harness: Harness, names: string[]): void {
+    writeFileSync(
+      join(harness.agentDir, 'pi-token-burden.json'),
+      JSON.stringify({
+        skills: {
+          'disable-model-invocation': Object.fromEntries(names.map((name) => [name, true])),
+        },
+      }),
+    );
+  }
+
+  it("shows the head that was sent in Pi's rows and each patch under Prompt updates", async () => {
+    const harness = await mountWithSkills();
+    const transcript: Message[] = [];
+    await send(harness, transcript, 'ok');
+    setManual(harness, ['alpha']);
+    const { payload, update } = await send(harness, transcript, 'ok again');
+    expect(Object.keys(update?.sections ?? {})).toStrictEqual(['skills']);
+
+    const { parsed } = await harness.open();
+    const skills = section(parsed, 'Agent skills');
+    // The head still lists alpha: the request sent both skills there.
+    expect(skills?.label).toContain('2 model-visible');
+    expect(skills?.content).toContain('<name>alpha</name>');
+    const updates = section(parsed, 'Prompt updates');
+    expect(updates?.tokens).toBe(estimateTokens(renderSystemMessageUpdate(fromAny(update))));
+    expect(updates?.children?.map((child) => child.label)).toStrictEqual(['Updated <skills>']);
+    expect(changeLabels(parsed)).toStrictEqual([]);
+    const tools = parsed.sections.find((entry) => entry.tools);
+    expect(parsed.totalTokens - (tools?.tokens ?? 0)).toBe(sentSystemTokens(payload));
+    expect(parsed.sections.reduce((sum, entry) => sum + entry.tokens, 0)).toBe(parsed.totalTokens);
+  });
+  // The next request keeps the head and the patches sent so far and adds a patch for the
+  // new catalog: the estimate after a skill change is that request's measured total.
+  it('estimates a skill change as the patch the next request adds', async () => {
+    const harness = await mountWithSkills();
+    const transcript: Message[] = [];
+    await send(harness, transcript, 'ok');
+    setManual(harness, ['alpha']);
+    await send(harness, transcript, 'ok again');
+    const { parsed } = await harness.open();
+    const skillsRow = parsed.sections.findIndex((entry) => entry.label.startsWith('Agent skills'));
+    const overlay = await openOverlay(harness);
+    for (let index = 0; index < skillsRow; index += 1) {
+      overlay.handleInput('\u001B[B');
+    }
+    overlay.handleInput('\r'); // skill view
+    const skillView = screen(overlay);
+    // Modes are the catalog the model has now: alpha is Manual, beta Enabled.
+    expect(skillView).toMatch(/◐ {2}alpha/);
+    expect(skillView).toMatch(/● {2}beta/);
+    overlay.handleInput('\u001B[B');
+    overlay.handleInput('\r'); // beta: Enabled -> Manual
+    overlay.handleInput('\u0013'); // ctrl+s
+    overlay.handleInput('\u001B');
+    const estimate = /Next request \(estimate\): ([\d,]+) tokens/.exec(screen(overlay))?.[1];
+
+    await send(harness, transcript, 'third');
+    const next = await harness.open();
+    expect(
+      section(next.parsed, 'Prompt updates')?.children?.map((child) => child.label),
+    ).toStrictEqual(['Updated <skills>', 'Removed <skills>']);
+    expect(Number(estimate?.replaceAll(',', ''))).toBe(next.parsed.totalTokens);
   });
 });

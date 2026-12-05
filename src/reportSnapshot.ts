@@ -7,13 +7,13 @@
  */
 
 import { getCurrentSystemMessage } from '@earendil-works/pi-ai';
-import type { Message } from '@earendil-works/pi-ai';
+import type { Message, SystemMessage } from '@earendil-works/pi-ai';
 import { buildSessionProjection, convertToLlm } from '@earendil-works/pi-coding-agent';
 import type { SessionEntry } from '@earendil-works/pi-coding-agent';
 
 import { estimateTokens } from './parser.js';
 import { renderPiSections } from './pi-prompt-sections.js';
-import { buildRequestReport, requestToolState } from './request-report.js';
+import { buildRequestReport, piHeadSections, requestToolState } from './request-report.js';
 import { withSkillInvocation } from './skill-invocation-override.js';
 import type { RequestReport, RequestSnapshot, SystemPromptOptions } from './types.js';
 
@@ -105,8 +105,18 @@ export function reportSnapshot(snapshot: RequestSnapshot, entries: SessionEntry[
         ),
       );
   const conversation = projected.filter((message) => message.role !== 'system');
+  // An in-place request keeps the head Pi saved first: Pi's own sections for it are the
+  // current ones except those a patch, saved or sent, changed since.
+  const keepsHead = snapshot.forcedPrompt === undefined && snapshot.model.inPlaceSystemMessages;
+  const saved = projected.filter((message): message is SystemMessage => message.role === 'system');
+  const savedHead = projected[0]?.role === 'system' ? saved[0] : undefined;
+  const sent = snapshot.messages.filter(
+    (message, index): message is SystemMessage => index > 0 && message.role === 'system',
+  );
   const report = buildRequestReport({
-    piSections,
+    piSections: keepsHead
+      ? piHeadSections(piSections, savedHead, [...saved.slice(savedHead ? 1 : 0), ...sent])
+      : piSections,
     requestMessages: snapshot.messages,
     forcedPrompt: snapshot.forcedPrompt,
     hiddenTools: tools.hidden,

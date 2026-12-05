@@ -4,7 +4,7 @@
 // dist path as parser-tagged.test.ts does) builds Pi's prompt state, and pi-ai's
 // getSystemMessageText renders the request's prompt. Expected token counts are the
 // o200k counts of those independently rendered texts.
-import { getSystemMessageText } from '@earendil-works/pi-ai';
+import { getSystemMessageText, renderSystemMessageUpdate } from '@earendil-works/pi-ai';
 import type { SystemMessage, Tool } from '@earendil-works/pi-ai';
 import type { BuildSystemPromptOptions, Skill } from '@earendil-works/pi-coding-agent';
 import fc from 'fast-check';
@@ -12,9 +12,15 @@ import fc from 'fast-check';
 import {
   buildSystemPrompt,
   buildSystemPromptSections,
+  diffSystemPromptSections,
 } from '../node_modules/@earendil-works/pi-coding-agent/dist/core/system-prompt.js';
 import { estimateTokens, parseSystemPrompt } from './parser.js';
-import { addExtensionsRow, alignConversation, buildRequestReport } from './request-report.js';
+import {
+  addExtensionsRow,
+  alignConversation,
+  buildRequestReport,
+  piHeadSections,
+} from './request-report.js';
 import type { PayloadTexts, PromptSection, RequestReportInput } from './types.js';
 
 function skill(name: string): Skill {
@@ -200,9 +206,10 @@ describe('buildRequestReport', () => {
     const updateText =
       'Removed system prompt section "docs".\n\nUpdated system prompt section "note":\n\n<note>\nNew.\n</note>';
 
+    // Pi's own sections for the head the request keeps.
     const inPlace = buildRequestReport(
       input({
-        piSections: currentSections(messages),
+        piSections: buildSystemPromptSections(OPTIONS),
         requestMessages: messages,
         inPlaceSystemMessages: true,
       }),
@@ -215,11 +222,15 @@ describe('buildRequestReport', () => {
       }),
     );
 
-    expect(inPlace.promptUpdates?.tokens).toBe(
-      estimateTokens(buildSystemPrompt(OPTIONS)) +
-        estimateTokens(updateText) -
-        estimateTokens(current),
-    );
+    // Pi's rows are the head as sent; Prompt updates the patch as sent.
+    expect(inPlace.piPrompt).toBe(buildSystemPrompt(OPTIONS));
+    expect(inPlace.extensions.children).toStrictEqual([]);
+    expect(inPlace.promptUpdates?.tokens).toBe(estimateTokens(updateText));
+    expect(inPlace.promptUpdates?.children?.map((entry) => entry.label)).toStrictEqual([
+      'Removed <docs>, Updated <note>',
+    ]);
+    expect(inPlace.currentSections).toStrictEqual(currentSections(messages));
+    expect(render(currentSections(messages))).toBe(current);
     expect(collapsed.promptUpdates).toBeUndefined();
   });
 
@@ -426,6 +437,113 @@ describe('Extensions row property', () => {
           }
         }
       }),
+    );
+  });
+});
+
+describe('in-place request property', () => {
+  const words = fc
+    .array(fc.constantFrom('a', 'Rule.', ' ', '\n', '- item', 'ünï', '<x>', '\n\n'), {
+      minLength: 1,
+      maxLength: 6,
+    })
+    .map((pieces) => pieces.join(''))
+    .filter((value) => value.trim().length > 0);
+  const optionsArb: fc.Arbitrary<BuildSystemPromptOptions> = fc.record({
+    customPrompt: fc.option(words, { nil: undefined }),
+    appendSystemPrompt: fc.option(words, { nil: undefined }),
+    selectedTools: fc.subarray(['read', 'bash', 'edit']),
+    toolSnippets: fc.constant({ read: 'Read file contents', bash: 'Execute bash commands' }),
+    cwd: fc.constantFrom('/repo', '/a b/c'),
+    contextFiles: fc.array(fc.record({ path: fc.constant('/repo/AGENTS.md'), content: words }), {
+      maxLength: 1,
+    }),
+    skills: fc.subarray([skill('alpha'), skill('beta')]),
+  });
+  /** A run: Pi's base options and the sections before_agent_start handlers add to them. */
+  const runArb = fc.record({
+    base: optionsArb,
+    sections: fc.dictionary(fc.constantFrom('reply_style', 'note'), words, { maxKeys: 1 }),
+  });
+  const runSections = (run: { base: BuildSystemPromptOptions; sections: Record<string, string> }) =>
+    buildSystemPromptSections({ ...run.base, sections: run.sections });
+
+  // Requirement: a request that keeps its head (in-place system messages) shows in Pi's rows
+  // the head Pi built, in the Extensions row only what extensions changed in the head, and
+  // under Prompt updates each patch as sent; together they are every system text it sends.
+  it('shows the head Pi built, each patch once, and sums to the system text sent', () => {
+    fc.assert(
+      fc.property(
+        runArb,
+        fc.array(runArb, { maxLength: 2 }),
+        fc.dictionary(fc.constantFrom('agent_skills', 'late_note'), words, { maxKeys: 1 }),
+        (headRun, laterRuns, added) => {
+          // Pi saves the head, then patches what each later run renders differently.
+          const headOptions = headRun.base;
+          const savedHead: SystemMessage = {
+            ...piState(headOptions),
+            sections: runSections(headRun),
+          };
+          const messages: (SystemMessage | ReturnType<typeof user>)[] = [savedHead, user('hello')];
+          const patches: SystemMessage[] = [];
+          for (const [index, run] of laterRuns.entries()) {
+            const sections = diffSystemPromptSections(currentSections(messages), runSections(run));
+            if (sections) {
+              const patch: SystemMessage = {
+                role: 'system',
+                content: '',
+                sections,
+                timestamp: index + 2,
+              };
+              patches.push(patch);
+              messages.push(user('next'), patch);
+            }
+          }
+          const nowOptions = (laterRuns.at(-1) ?? headRun).base;
+          // A context handler adds sections to the head the request sends, not to the saved one.
+          const sentHead: SystemMessage = {
+            ...savedHead,
+            sections: {
+              ...savedHead.sections,
+              ...Object.fromEntries(
+                Object.entries(added).map(([name, text]) => [
+                  name,
+                  `<${name}>\n${text}\n</${name}>`,
+                ]),
+              ),
+            },
+          };
+          const report = buildRequestReport(
+            input({
+              piSections: piHeadSections(buildSystemPromptSections(nowOptions), savedHead, patches),
+              requestMessages: [sentHead, ...messages.slice(1)],
+              inPlaceSystemMessages: true,
+            }),
+          );
+
+          expect(report.piPrompt).toBe(buildSystemPrompt(headOptions));
+          const piNames = Object.keys(buildSystemPromptSections(headOptions));
+          expect(report.extensions.children?.map((entry) => entry.label)).toStrictEqual(
+            Object.keys(sentHead.sections ?? {})
+              .filter((name) => !piNames.includes(name))
+              .map((name) => `Added <${name}>`),
+          );
+          const patchTexts = patches.map((patch) => renderSystemMessageUpdate(patch));
+          expect(report.promptUpdates?.children?.map((entry) => entry.content) ?? []).toStrictEqual(
+            patchTexts,
+          );
+          const parsed = parseSystemPrompt(report.piPrompt, headOptions);
+          addExtensionsRow(parsed, report.extensions);
+          const total = parsed.totalTokens + (report.promptUpdates?.tokens ?? 0);
+          expect(total).toBe(
+            estimateTokens(getSystemMessageText(sentHead)) +
+              patchTexts.reduce((sum, text) => sum + estimateTokens(text), 0),
+          );
+          expect(report.currentSections).toStrictEqual(
+            currentSections([sentHead, ...messages.slice(1)]),
+          );
+        },
+      ),
     );
   });
 });

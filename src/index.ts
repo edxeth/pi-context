@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import * as path from 'node:path';
 
+import { getSystemMessageText } from '@earendil-works/pi-ai';
 import { getAgentDir } from '@earendil-works/pi-coding-agent';
 import type { ExtensionContext, ExtensionFactory } from '@earendil-works/pi-coding-agent';
 
@@ -35,6 +36,7 @@ import { isString, isStringArray, isSystemPromptOptions } from './system-prompt-
 import { readTokenBurdenSettings, tokenBurdenSettingsPath } from './token-burden-settings.js';
 import { ToolActivationStore } from './tool-activation-store.js';
 import type {
+  KeptHeadCatalog,
   MigrationReport,
   PromptSection,
   RequestSnapshot,
@@ -436,6 +438,25 @@ const EXTENSION: ExtensionFactory = (pi) => {
           : basePromptOptions;
       const parsed = parseSystemPrompt(prompt, promptOptions);
       attachPromptEditPaths(parsed, promptOptions, agentDir);
+      // A request that kept its head: skill modes and skill estimates follow the catalog
+      // the model has after every patch, not the head's.
+      const currentSections = measured?.report.currentSections;
+      const current =
+        currentSections &&
+        parseSystemPrompt(
+          getSystemMessageText({
+            role: 'system',
+            content: '',
+            sections: { ...currentSections },
+            timestamp: 0,
+          }),
+          promptOptions,
+        );
+      const keptHead: KeptHeadCatalog | undefined = current && {
+        skills: current.skills,
+        catalogPresent: current.skillsCatalogPresent ?? true,
+        catalog: currentSections.skills ? `\n\n${currentSections.skills}` : '',
+      };
       addExtensionsRow(parsed, measured?.report.extensions, measured?.report.extensionTotals);
       const promptUpdates = measured?.report.promptUpdates;
       if (promptUpdates) {
@@ -659,6 +680,7 @@ const EXTENSION: ExtensionFactory = (pi) => {
               },
             }
           : {}),
+        ...(keptHead ? { keptHead } : {}),
         persistedDisabledTools: tokenBurdenSettings.settings.disabledTools,
         catalogSkills: promptOptions?.skills,
         promptTools: basePromptOptions && {

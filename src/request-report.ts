@@ -5,7 +5,10 @@
  * Pi's own prompt is what Pi renders from its base prompt options, which no
  * `before_agent_start` handler edits, for the request's tool loadout. The request's prompt
  * is the transcript pi-token-burden's `context_with_system` handler saw, replayed by pi-ai,
- * or the forced prompt Pi projects onto the request after that handler. Changes are named
+ * or the forced prompt Pi projects onto the request after that handler. A model that keeps
+ * system messages in place gets the transcript's first system message (the head) as it was
+ * built and each later change as a patch: there the request's prompt is that head, Pi's own
+ * prompt is Pi's for the head (`piHeadSections`), and the patches are the Prompt updates row. Changes are named
  * by what changed (a section's tag, a forced prompt, text added to the conversation): Pi
  * records no owner for them.
  *
@@ -61,6 +64,15 @@ function partsOf(message: SystemMessage | undefined): PromptPart[] {
     }
   }
   return parts;
+}
+
+/** A system message's sections without removals. */
+function sectionsOf(message: SystemMessage | undefined): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(message?.sections ?? {}).flatMap(([name, text]): [string, string][] =>
+      text ? [[name, text]] : [],
+    ),
+  );
 }
 
 function partsFromSections(sections: Readonly<Record<string, string>>): PromptPart[] {
@@ -184,9 +196,75 @@ function forcedChanges(piPrompt: string, forced: string): PromptSectionChild[] {
   ];
 }
 
+/** Whether the request keeps its system messages in place: a head and later patches. */
+function keepsHead(input: RequestReportInput): boolean {
+  return input.forcedPrompt === undefined && input.inPlaceSystemMessages;
+}
+
+/** The leading system message of a transcript: the head an in-place request keeps. */
+function headOf(messages: RequestReportInput['requestMessages']): SystemMessage | undefined {
+  const first = messages[0];
+  return first && isSystemMessage(first) ? first : undefined;
+}
+
+/** The system messages after the head: the patches an in-place request sends. */
+function patchesOf(messages: RequestReportInput['requestMessages']): SystemMessage[] {
+  return messages.slice(headOf(messages) ? 1 : 0).filter((message) => isSystemMessage(message));
+}
+
+/** The names of the sections a patch replaces, adds or removes. */
+function patchedNames(patches: readonly SystemMessage[]): Set<string> {
+  return new Set(patches.flatMap((patch) => Object.keys(patch.sections ?? {})));
+}
+
+/** Names Pi 1.8.0 renders sections for (`buildSystemPromptSections`), besides option sections. */
+const PI_SECTION_NAMES = new Set([
+  'preamble',
+  'tools',
+  'rules',
+  'docs',
+  'addendum',
+  'project_context',
+  'skills',
+  'cwd',
+]);
+
+/**
+ * Pi's own sections for the head an in-place request keeps. Pi patches only the sections
+ * its rendering changed, so a section no patch names is still Pi's current rendering
+ * (`piSections`); a section of Pi's that a patch names was rendered when the head was
+ * built, and the head Pi saved holds that rendering (`savedHead`, the session's first
+ * system message). Without patches the head is Pi's current prompt.
+ */
+export function piHeadSections(
+  piSections: Readonly<Record<string, string>>,
+  savedHead: SystemMessage | undefined,
+  patches: readonly SystemMessage[],
+): Record<string, string> {
+  const patched = patchedNames(patches);
+  const isPis = (name: string): boolean => name in piSections || PI_SECTION_NAMES.has(name);
+  const reverted = [...patched].filter((name) => isPis(name));
+  if (reverted.length === 0) {
+    return { ...piSections };
+  }
+  const head = savedHead?.sections ?? {};
+  const sections = new Map<string, string>();
+  // The head's order, then Pi's sections the head lacks, in Pi's order.
+  for (const name of [...Object.keys(head), ...Object.keys(piSections)]) {
+    if (sections.has(name)) {
+      continue;
+    }
+    const text = patched.has(name) && isPis(name) ? head[name] : piSections[name];
+    if (text) {
+      sections.set(name, text);
+    }
+  }
+  return Object.fromEntries(sections);
+}
+
 /** The system texts the request sends: one replayed prompt, or the head plus each update. */
 function systemPieces(input: RequestReportInput, requestPrompt: string): string[] {
-  if (input.forcedPrompt !== undefined || !input.inPlaceSystemMessages) {
+  if (!keepsHead(input)) {
     return requestPrompt ? [requestPrompt] : [];
   }
   return input.requestMessages.flatMap((message, index): string[] => {
@@ -196,6 +274,42 @@ function systemPieces(input: RequestReportInput, requestPrompt: string): string[
     const text = index === 0 ? getSystemMessageText(message) : renderSystemMessageUpdate(message);
     return text ? [text] : [];
   });
+}
+
+/** What a patch changes, by section: `Updated <skills>`, `Removed <docs>`, `Added text`. */
+function patchLabel(patch: SystemMessage): string {
+  const changes = Object.entries(patch.sections ?? {}).map(([name, text]) =>
+    text === null ? `Removed ${partName(name)}` : `Updated ${partName(name)}`,
+  );
+  return [...(contentText(patch.content) ? ['Added text'] : []), ...changes].join(', ');
+}
+
+/** The Prompt updates row: each patch an in-place request sends, as sent. */
+function promptUpdatesSection(patches: readonly SystemMessage[]): PromptSection | undefined {
+  const children = patches.flatMap((patch): PromptSectionChild[] => {
+    const text = renderSystemMessageUpdate(patch);
+    return text
+      ? [
+          {
+            label: patchLabel(patch),
+            chars: text.length,
+            tokens: estimateTokens(text),
+            content: text,
+          },
+        ]
+      : [];
+  });
+  if (children.length === 0) {
+    return undefined;
+  }
+  return {
+    label: 'Prompt updates [kept in the conversation]',
+    chars: children.reduce((sum, child) => sum + child.chars, 0),
+    tokens: children.reduce((sum, child) => sum + child.tokens, 0),
+    content: children.map((child) => child.content).join('\n\n---\n\n'),
+    note: "Pi keeps the session's first system prompt unchanged and sends each later change as a system message; the rows above are that first prompt, as sent.",
+    children,
+  };
 }
 
 function isSystemMessage(message: { readonly role: string }): message is SystemMessage {
@@ -618,22 +732,26 @@ function toolWire(payloadTools: PayloadTools): NonNullable<RequestReport['toolWi
 
 /** Measure one captured request against Pi's own prompt for it. */
 export function buildRequestReport(input: RequestReportInput): RequestReport {
-  const requestState = getCurrentSystemMessage(input.requestMessages);
+  const currentState = getCurrentSystemMessage(input.requestMessages);
+  // An in-place request sends its head as it was built: Pi's rows and the Extensions row
+  // describe that head (`piSections` is Pi's own for it); its patches are Prompt updates.
+  const inPlace = keepsHead(input);
+  const requestState = inPlace ? headOf(input.requestMessages) : currentState;
   const piParts = partsFromSections(input.piSections);
   const piPrompt = render(piParts);
-  const requestPrompt =
-    input.forcedPrompt ?? (requestState ? getSystemMessageText(requestState) : '');
+  const currentPrompt =
+    input.forcedPrompt ?? (currentState ? getSystemMessageText(currentState) : '');
 
   const steps =
     input.forcedPrompt === undefined
       ? sectionSteps(piParts, partsOf(requestState))
       : forcedChanges(piPrompt, input.forcedPrompt);
 
-  const pieces = systemPieces(input, requestPrompt);
+  const pieces = systemPieces(input, currentPrompt);
   let piConversationSent = input.piConversation;
   if (input.payload) {
     // A transcript payload (pi-messages) carries the prompt as Pi's current state.
-    const expected = input.payload.transcript === true ? [requestPrompt] : pieces;
+    const expected = input.payload.transcript === true ? [currentPrompt] : pieces;
     const systemChange = payloadSystemChange(
       expected.filter((text) => text.length > 0),
       input.payload.system,
@@ -646,16 +764,9 @@ export function buildRequestReport(input: RequestReportInput): RequestReport {
     piConversationSent = conversation.matched;
   }
 
-  const updatesTokens = tokensOf(pieces) - estimateTokens(requestPrompt);
-  const promptUpdates: PromptSection | undefined =
-    pieces.length > 1
-      ? {
-          label: 'Prompt updates [kept in the conversation]',
-          chars: charsOf(pieces) - requestPrompt.length,
-          tokens: updatesTokens,
-          content: pieces.slice(1).join('\n\n---\n\n'),
-        }
-      : undefined;
+  const promptUpdates = inPlace
+    ? promptUpdatesSection(patchesOf(input.requestMessages))
+    : undefined;
 
   const hidden = new Set(input.hiddenTools);
   const declaredTools = getCurrentTools(input.requestMessages)
@@ -672,6 +783,7 @@ export function buildRequestReport(input: RequestReportInput): RequestReport {
     extensionTotals: totalsOf(steps),
     piConversationSent,
     ...(promptUpdates ? { promptUpdates } : {}),
+    ...(inPlace ? { currentSections: sectionsOf(currentState) } : {}),
     declaredTools,
     ...(input.payloadTools ? { toolWire: toolWire(input.payloadTools) } : {}),
   };

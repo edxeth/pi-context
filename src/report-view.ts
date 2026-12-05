@@ -26,6 +26,7 @@ import {
 import { SourceTraceReportCache } from './source-trace-report-cache.js';
 import type { SourceTraceReport } from './source-trace-report.js';
 import type {
+  KeptHeadCatalog,
   ParsedPrompt,
   PromptSection,
   PromptSkill,
@@ -360,6 +361,12 @@ interface ShowReportOptions {
     readonly toolsEstimateTokens: number;
     readonly liveToolsEstimateTokens: number;
   };
+  /**
+   * Set when the measured request keeps its head in place: the skill catalog the model has
+   * after every patch. Skill modes are read from it, and a skill change estimates the
+   * patch the next request adds instead of a new catalog in the head.
+   */
+  keptHead?: KeptHeadCatalog;
 }
 
 /** Tool figures of a measured request: see `ShowReportOptions.measuredRequest`. */
@@ -410,6 +417,8 @@ class BudgetOverlay {
   private skillsSaved = false;
   /** Tools whose declarations prepareLoadout hides: never listed, they stay selected. */
   private readonly hiddenPromptTools: readonly string[];
+  /** The measured request keeps its head in place: see `ShowReportOptions.keptHead`. */
+  private readonly keptHead?: KeptHeadCatalog;
 
   private cachedWidth?: number;
   private cachedLines?: string[];
@@ -422,8 +431,8 @@ class BudgetOverlay {
   ) {
     const reconciledSkills = reconcileSkillsWithPrompt(
       options.discoveredSkills ?? [],
-      parsed.skills,
-      parsed.skillsCatalogPresent ?? true,
+      options.keptHead?.skills ?? parsed.skills,
+      options.keptHead?.catalogPresent ?? parsed.skillsCatalogPresent ?? true,
     );
     const parsedWithSkillManagement = ensureSkillsSectionForManagement(
       parsed,
@@ -437,6 +446,7 @@ class BudgetOverlay {
     this.hiddenPromptTools = options.promptTools?.hiddenTools ?? [];
     if (options.measuredRequest) {
       this.measuredRequest = { ...options.measuredRequest };
+      this.keptHead = options.keptHead;
     }
     this.originalParsed = {
       ...parsedWithSkillManagement,
@@ -909,7 +919,10 @@ class BudgetOverlay {
       },
       this.skillSession,
     );
-    this.adjustedTotalTokens = this.predicted.totalTokens;
+    // A request that keeps its head sends it again unchanged; a new catalog is a patch.
+    this.adjustedTotalTokens = this.keptHead
+      ? this.parsed.totalTokens + this.skillSession.pendingPatchTokens(this.keptHead.catalog)
+      : this.predicted.totalTokens;
     if (!this.measuredRequest) {
       this.parsed = this.predicted;
       this.tableItems = buildTableItems(this.parsed);
