@@ -649,7 +649,7 @@ describe('extension', () => {
     PARSE_SYSTEM_PROMPT_MOCK.mockReturnValue({
       sections: [
         { label: 'System prompt [SYSTEM.md]', chars: 10, tokens: 2 },
-        { label: 'Metadata [date/time, cwd]', chars: 5, tokens: 1 },
+        { label: 'Metadata [cwd]', chars: 5, tokens: 1 },
       ],
       totalChars: 15,
       totalTokens: 3,
@@ -720,7 +720,7 @@ describe('extension', () => {
           tokens: 1900,
           content: 'x',
         },
-        { label: 'Metadata [date/time, cwd]', chars: 5, tokens: 1 },
+        { label: 'Metadata [cwd]', chars: 5, tokens: 1 },
       ],
       totalChars: 7503,
       totalTokens: 1901,

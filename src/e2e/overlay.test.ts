@@ -133,7 +133,7 @@ describe('overlay — tools view with inactive tools', () => {
 
   beforeEach(() => {
     agentDir = createIsolatedAgentDir();
-    // Default catalog, no `--tools` allowlist: pi 0.99+ registers only
+    // Default catalog, no `--tools` allowlist: Pi registers only
     // allowlisted tools, so the inactive counterfactual group requires the
     // default launch (4 active built-ins, 6 registered-but-inactive tools).
     harness = new TmuxHarness({

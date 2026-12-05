@@ -1,15 +1,10 @@
 import type { BaseLines } from './types.js';
 
 /**
- * Extract tool and guideline bullet lines from Base prompt text.
- *
- * Supports both prompt shapes:
- *   - Pi 0.86+: fenced XML blocks, `<tools>` (tool bullets plus a trailing
- *     "In addition to the tools above" line) and `<rules>` (guideline bullets)
- *   - Older pi: plain "Available tools:" and "Guidelines:" headers
- *
- * Tool lines end at a closing tag, a blank line after collected bullets, or
- * the legacy "In addition to" / "Pi documentation" markers.
+ * Extract tool and guideline bullet lines from Base prompt text: the bullets
+ * of Pi's `<tools>` section (followed by a closing note) and of its `<rules>`
+ * section. A section ends at its closing tag or at a blank line after
+ * collected bullets.
  */
 export function extractBaseLines(baseText: string): BaseLines {
   const lines = baseText.split('\n');
@@ -19,22 +14,17 @@ export function extractBaseLines(baseText: string): BaseLines {
   let section: 'none' | 'tools' | 'guidelines' = 'none';
 
   for (const line of lines) {
-    if (line === '<tools>' || line.startsWith('Available tools:')) {
+    if (line === '<tools>') {
       section = 'tools';
       continue;
     }
 
-    if (line === '<rules>' || line.startsWith('Guidelines:')) {
+    if (line === '<rules>') {
       section = 'guidelines';
       continue;
     }
 
-    if (
-      line === '</tools>' ||
-      line === '</rules>' ||
-      line.startsWith('In addition to the tools above') ||
-      line.startsWith('Pi documentation')
-    ) {
+    if (line === '</tools>' || line === '</rules>') {
       section = 'none';
       continue;
     }

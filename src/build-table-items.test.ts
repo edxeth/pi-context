@@ -71,7 +71,7 @@ describe('budget section table rows', () => {
             { label: 'debugging', chars: 500, tokens: 125 },
           ],
         },
-        { label: 'Metadata [date/time, cwd]', chars: 200, tokens: 50 },
+        { label: 'Metadata [cwd]', chars: 200, tokens: 50 },
       ],
       totalChars: 10_200,
       totalTokens: 1450,
@@ -103,7 +103,7 @@ describe('budget section table rows', () => {
         {
           "childCount": 0,
           "drillable": false,
-          "label": "Metadata [date/time, cwd]",
+          "label": "Metadata [cwd]",
           "tokens": 50,
         },
       ]

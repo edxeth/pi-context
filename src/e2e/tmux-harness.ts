@@ -61,9 +61,9 @@ export class TmuxHarness {
   constructor(opts: TmuxHarnessOptions) {
     this.sessionName = opts.sessionName;
     this.width = opts.width ?? 120;
-    // 50 rows: pi 0.99+ registers more built-in tools and renders a taller
-    // startup header, so the overlay's tools view needs more pane height
-    // than the previous 40-row default to keep the Inactive group on screen.
+    // 50 rows: Pi registers many built-in tools and renders a tall startup
+    // header, so the overlay's tools view needs this pane height to keep the
+    // Inactive group on screen.
     this.height = opts.height ?? 50;
     this.piBin = opts.piBin ?? 'pi';
     this.piFlags = opts.piFlags ?? ['--no-session', '--provider', 'zai', '--model', 'glm-4.7'];

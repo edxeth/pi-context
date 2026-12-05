@@ -440,7 +440,7 @@ describe('skills management row without a measured catalog', () => {
     const parsed: ParsedPrompt = {
       sections: [
         { label: 'System prompt [SYSTEM.md]', chars: 10, tokens: 3 },
-        { label: 'Metadata [date/time, cwd]', chars: 5, tokens: 1 },
+        { label: 'Metadata [cwd]', chars: 5, tokens: 1 },
       ],
       totalChars: 15,
       totalTokens: 4,
@@ -452,7 +452,7 @@ describe('skills management row without a measured catalog', () => {
     expect(result.sections.map((section) => [section.label, section.tokens])).toStrictEqual([
       ['System prompt [SYSTEM.md]', 3],
       ['Agent skills [1 total, 0 model-visible]', 0],
-      ['Metadata [date/time, cwd]', 1],
+      ['Metadata [cwd]', 1],
     ]);
     expect(result.totalTokens).toBe(4);
     expect(result.totalChars).toBe(15);

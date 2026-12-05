@@ -1,6 +1,5 @@
 import type { BuildSystemPromptOptions, Skill } from '@earendil-works/pi-coding-agent';
-// Parser tests for Pi's tagged system prompt (Pi >= 0.86), kept apart from the
-// untagged-shape tests in parser.test.ts.
+// Parser tests for Pi's tagged system prompt, checked against Pi's own renderer.
 //
 // Oracle: Pi's own renderer. buildSystemPrompt and buildSystemPromptSections are
 // not exported from the package root (its "exports" list only "." and
@@ -136,10 +135,11 @@ describe("parseSystemPrompt() on Pi's tagged prompt", () => {
   });
 
   // Regression (review finding Opus F1): untagged text a rewrite appends after
-  // </cwd> must not send the parser back to the untagged shape, where Context
-  // files swallowed <skills> and the skills were counted twice.
+  // </cwd> must not move a Pi row; Context files once swallowed <skills> and the
+  // skills were counted twice.
   it.each([
     ['untagged prose', '\n\n## Plan mode\n\nDo not edit files.'],
+    ['a cwd line', '\n\nCurrent working directory: /repo'],
     [
       'a block after a single newline',
       '\n<agent_skills>\nRelative paths resolve from the skill directory.\n</agent_skills>',
@@ -221,18 +221,6 @@ describe('parseSystemPrompt() on tagged prompts with hostile or rewritten text',
 
     expect(findSection(result, 'Extra system prompt')?.content).toBe(rowText(sections, 'addendum'));
     expect(findSection(result, 'Metadata')?.content).toBe(rowText(sections, 'cwd'));
-    expectPartition(result);
-  });
-
-  // Astra F2: a <cwd> example inside an untagged context file must not switch
-  // the whole prompt to the tagged reading.
-  it('reads an untagged prompt whose context file quotes a <cwd> example as untagged', () => {
-    const prompt =
-      'P\n\n# Project Context\n## /r/AGENTS.md\nExample:\n\n<cwd>\nfake\n</cwd>\n\nCurrent working directory: /r';
-    const result = parseSystemPrompt(prompt, { cwd: '/r' });
-
-    expect(findSection(result, 'Context files')?.content).toContain('<cwd>\nfake\n</cwd>');
-    expect(findSection(result, 'Metadata')?.content).toBe('\nCurrent working directory: /r');
     expectPartition(result);
   });
 
@@ -409,18 +397,6 @@ describe('parseSystemPrompt() closure regressions', () => {
     return result.sections.map((section) => [section.label, section.content]);
   }
 
-  // F8: an AGENTS.md example that quotes the real cwd is not Pi's <cwd>
-  // section when a legacy footer follows it.
-  it('keeps an untagged context file that quotes the real <cwd> in its row', () => {
-    const prompt =
-      'P\n\n# Project Context\n## /r/AGENTS.md\nExample:\n\n<cwd>\n/r\n</cwd>\n\nCurrent working directory: /r';
-    const result = parseSystemPrompt(prompt, { cwd: '/r' });
-
-    expect(findSection(result, 'Context files')?.content).toContain('<cwd>\n/r\n</cwd>');
-    expect(findSection(result, 'Metadata')?.content).toBe('\nCurrent working directory: /r');
-    expectPartition(result);
-  });
-
   // F8: a run changed AGENTS.md to quote the addendum the run removed; the
   // quote inside the file is not the addendum, and the changed file gets no
   // edit path.
@@ -463,6 +439,149 @@ describe('parseSystemPrompt() closure regressions', () => {
     expect(rows(result)).toStrictEqual([
       ['System prompt [replaced by extension]', 'Plan the trip.'],
     ]);
+  });
+
+  // Review F1 (legacy removal): a run that rewrote AGENTS.md and overrode <cwd>
+  // leaves no section that matches the base options exactly; the prompt still
+  // has Pi's tagged structure, so its rows stay, and the rewritten file is not
+  // offered for editing.
+  it.each([
+    ['the built-in prompt', { cwd: '/r' }],
+    ['a custom prompt', { customPrompt: 'P', cwd: '/r' }],
+  ])('keeps the tagged rows of %s when no section matches the base options', (_kind, start) => {
+    const base: BuildSystemPromptOptions = {
+      ...start,
+      contextFiles: [{ path: '/r/AGENTS.md', content: 'original' }],
+    };
+    const { prompt, sections } = render({
+      ...base,
+      contextFiles: [{ path: '/r/AGENTS.md', content: 'rewritten' }],
+      sections: { cwd: 'not-the-original-cwd' },
+    });
+    const result = parseSystemPrompt(prompt, base);
+    const preamble = ['preamble', 'tools', 'rules', 'docs']
+      .map((name) => sections[name])
+      .filter((part): part is string => part !== undefined)
+      .join('\n\n');
+
+    expect(rows(result)).toStrictEqual([
+      [
+        base.customPrompt ? 'System prompt [SYSTEM.md]' : 'System prompt [built-in SYSTEM.md]',
+        preamble,
+      ],
+      ['Context files [AGENTS.md]', rowText(sections, 'project_context')],
+      ['Metadata [cwd]', rowText(sections, 'cwd')],
+    ]);
+    const context = findSection(result, 'Context files');
+    expect(context?.children?.map((child) => child.label)).toContain('/r/AGENTS.md');
+    expect(context?.children?.some((child) => child.editPath)).toBeFalsy();
+    expectPartition(result);
+  });
+
+  // Closure review F1: the same run with <cwd> removed instead of overridden. The
+  // prompt starts with Pi's base text for the options, which is the evidence
+  // that the rest is Pi's tagged sections.
+  it.each([
+    ['the built-in prompt', { cwd: '/r' }],
+    ['a custom prompt', { customPrompt: 'P', cwd: '/r' }],
+  ])('keeps the tagged rows of %s when a rewrite removed <cwd>', (_kind, start) => {
+    const base: BuildSystemPromptOptions = {
+      ...start,
+      contextFiles: [{ path: '/r/AGENTS.md', content: 'original' }],
+    };
+    const { prompt: rendered, sections } = render({
+      ...base,
+      contextFiles: [{ path: '/r/AGENTS.md', content: 'rewritten' }],
+    });
+    const prompt = rendered.replace(rowText(sections, 'cwd'), '');
+    const result = parseSystemPrompt(prompt, base);
+    const preamble = ['preamble', 'tools', 'rules', 'docs']
+      .map((name) => sections[name])
+      .filter((part): part is string => part !== undefined)
+      .join('\n\n');
+
+    expect(rows(result)).toStrictEqual([
+      [
+        base.customPrompt ? 'System prompt [SYSTEM.md]' : 'System prompt [built-in SYSTEM.md]',
+        preamble,
+      ],
+      ['Context files [AGENTS.md]', rowText(sections, 'project_context')],
+    ]);
+    expect(
+      findSection(result, 'Context files')?.children?.some((child) => child.editPath),
+    ).toBeFalsy();
+    expectPartition(result);
+  });
+
+  // Closure review F3: a forced prompt that quotes <skills> and <cwd> blocks
+  // does not start with Pi's base text, so it stays one replaced row.
+  it('keeps a forced prompt that quotes <skills> and <cwd> blocks one replaced row', () => {
+    const options = { cwd: '/real', selectedTools: ['read'], skills: [] };
+    const forced =
+      'Assistant.\n\n<skills>\n<available_skills>\n<skill>\n<name>example</name>\n<description>Example</description>\n<location>/tmp/unrelated.txt</location>\n</skill>\n</available_skills>\n</skills>\n\n<cwd>\n/example\n</cwd>';
+    const result = parseSystemPrompt(
+      buildSystemPrompt({ ...options, forceSystemPrompt: forced }),
+      options,
+    );
+
+    expect(rows(result)).toStrictEqual([['System prompt [replaced by extension]', forced]]);
+    expect(result.skills).toStrictEqual([]);
+    expect(result.skillsCatalogPresent).toBeFalsy();
+  });
+
+  // Closure review F4: a skill child is editable only when its rendered name and
+  // location are a structured skill's; an override that points the entry at
+  // another file leaves the row read-only.
+  it('offers a skill file for editing only when its rendered name and location match', () => {
+    const { result: rendered } = parseTagged(taggedInput);
+    expect(
+      findSection(rendered, 'Agent skills')
+        ?.children?.filter((child) => child.editPath)
+        .map((child) => [child.label, child.editPath]),
+    ).toStrictEqual([
+      ['alpha', '/skills/alpha/SKILL.md'],
+      ['beta', '/skills/beta/SKILL.md'],
+    ]);
+
+    const base = {
+      customPrompt: 'P',
+      cwd: '/real',
+      selectedTools: ['read'],
+      skills: [skill('actual', 'Actual')],
+    };
+    const skills =
+      '<available_skills>\n<skill>\n<name>actual</name>\n<description>Example</description>\n<location>/tmp/unrelated.txt</location>\n</skill>\n</available_skills>';
+    const result = parseSystemPrompt(
+      buildSystemPrompt({ ...base, sections: { skills, cwd: '/example' } }),
+      base,
+    );
+    const child = findSection(result, 'Agent skills')?.children?.find(
+      (entry) => entry.label === 'actual',
+    );
+
+    expect(child?.content).toContain('/tmp/unrelated.txt');
+    expect(child?.editPath).toBeUndefined();
+    expectPartition(result);
+  });
+
+  // Review F2 (legacy removal): BPE counts of a prefix are not monotone, so the
+  // Unattributed text after a SYSTEM.md prefix measured -1 token. No row is negative.
+  it('gives no negative row when a forced prompt splits a BPE merge after SYSTEM.md', () => {
+    const customPrompt = 'Header\nCurrent working directory: /r\nconst config = {"name":"pi"};';
+    const input = { customPrompt, cwd: '/r' };
+    const result = parseSystemPrompt(
+      buildSystemPrompt({ ...input, forceSystemPrompt: `${customPrompt}\n\n` }),
+      input,
+    );
+
+    expect(result.sections.map((section) => section.label)).toStrictEqual([
+      'System prompt [SYSTEM.md]',
+      'Unattributed prompt text',
+    ]);
+    for (const section of result.sections) {
+      expect(section.tokens, section.label).toBeGreaterThanOrEqual(0);
+    }
+    expectPartition(result);
   });
 
   // F10 (owner decision): Pi's own names after <cwd> are extension rows, in prompt order.
@@ -535,30 +654,6 @@ describe('parseSystemPrompt() closure regressions', () => {
       ['Metadata [cwd]', rowText(sections, 'cwd')],
       ['Unattributed prompt text', rowText(sections, 'x')],
     ]);
-    expectPartition(result);
-  });
-
-  // F12: legacy markers in the wrong order never give an inverted row or a negative count.
-  it.each([
-    [
-      'a context heading after the footer',
-      'P\nCurrent working directory: /r\n\n# Project Context\n## /r/AGENTS.md\nActual rules',
-    ],
-    [
-      'a skills preamble before the context heading',
-      'P\n\nThe following skills provide specialized instructions\n<available_skills>\n</available_skills>\n\n# Project Context\n## /r/AGENTS.md\nRules\nCurrent working directory: /r',
-    ],
-    [
-      'a closing tag before the skills preamble',
-      'P\n</available_skills>\n\nThe following skills provide specialized instructions\n<available_skills>\n</available_skills>\nCurrent working directory: /r',
-    ],
-  ])('reconciles %s with no negative row', (_kind, prompt) => {
-    const result = parseSystemPrompt(prompt, { cwd: '/r' });
-
-    for (const section of result.sections) {
-      expect(section.tokens, section.label).toBeGreaterThanOrEqual(0);
-      expect(section.chars, section.label).toBe(section.content?.length);
-    }
     expectPartition(result);
   });
 });
@@ -861,6 +956,57 @@ describe('parseSystemPrompt() on generated Pi prompts (property)', () => {
     );
   });
 
+  // Review F2 (legacy removal): a row is a difference of BPE prefix counts, which
+  // can be -1 where a row boundary splits a merge. Text built from pieces that
+  // merge across line breaks hits row boundaries on every path: forced prompts
+  // with a SYSTEM.md prefix, Pi sections and untagged text after <cwd>.
+  it('never gives a negative row where a row boundary splits a BPE merge', () => {
+    const bpeText = fc
+      .array(
+        fc.constantFrom(
+          'const config = {"name":"pi"};',
+          'Current working directory: /r',
+          'Header',
+          '\n',
+          '\n\n',
+          '\r\n',
+          ' ',
+          '  ',
+          '"',
+          '{',
+          '};',
+          '.\n',
+          '- a',
+        ),
+        { minLength: 1, maxLength: 8 },
+      )
+      .map((pieces) => pieces.join(''));
+    fc.assert(
+      fc.property(
+        bpeText,
+        fc.option(bpeText, { nil: undefined }),
+        fc.option(bpeText, { nil: undefined }),
+        fc.option(bpeText, { nil: undefined }),
+        fc.constantFrom('forced', 'rendered'),
+        (customPrompt, appendSystemPrompt, fileContent, tail, shape) => {
+          const input: BuildSystemPromptOptions = {
+            customPrompt,
+            appendSystemPrompt,
+            cwd: '/r',
+            contextFiles:
+              fileContent === undefined ? [] : [{ path: '/r/AGENTS.md', content: fileContent }],
+          };
+          const prompt =
+            shape === 'forced'
+              ? buildSystemPrompt({ ...input, forceSystemPrompt: customPrompt + (tail ?? '') })
+              : buildSystemPrompt(input) + (tail ?? '');
+          expectSoundCounts(parseSystemPrompt(prompt, input));
+        },
+      ),
+      { numRuns: 500 },
+    );
+  });
+
   // Closure finding F9: a prompt an extension replaced, which may share a
   // prefix with SYSTEM.md, is attributed to SYSTEM.md only where the prompt
   // holds the whole file and a line break or the end follows it.
@@ -892,70 +1038,6 @@ describe('parseSystemPrompt() on generated Pi prompts (property)', () => {
         },
       ),
       { numRuns: 300 },
-    );
-  });
-});
-
-// Closure finding F12: legacy (untagged) markers in any order. Every row is a
-// non-overlapping span in prompt order, no count is negative, and rows sum to
-// the prompt's characters and tokens.
-describe('parseSystemPrompt() on untagged markers in any order', () => {
-  const parts = [
-    '\n\n# Project Context\n## /r/AGENTS.md\nR',
-    '\n\nThe following skills provide specialized instructions',
-    '\n<available_skills>\nx\n</available_skills>',
-    '\nCurrent working directory: /r',
-    '\n- Always read pi .md files',
-    '\n</available_skills>',
-    '\n\n<project_context>\nC\n</project_context>',
-  ];
-
-  function expectOrderedPartition(prompt: string, result: ParsedPrompt): void {
-    expectPartition(result);
-    let cursor = 0;
-    for (const section of result.sections) {
-      expect(section.chars).toBeGreaterThanOrEqual(0);
-      expect(section.tokens).toBeGreaterThanOrEqual(0);
-      expect(section.content?.length).toBe(section.chars);
-      // The System prompt row also absorbs untagged rewrites; Unattributed merges gaps.
-      if (
-        section.label.startsWith('System prompt') ||
-        section.label === 'Unattributed prompt text'
-      ) {
-        continue;
-      }
-      const at = prompt.indexOf(section.content ?? '', cursor);
-      expect(at, section.label).toBeGreaterThanOrEqual(cursor);
-      cursor = at + section.chars;
-    }
-  }
-
-  // The reviewer's permutations.mts: every ordered subset of five markers.
-  it('reconciles every ordered subset of five legacy markers', () => {
-    const visit = (suffix: string, remaining: number[]): void => {
-      const prompt = `P${suffix}`;
-      expectOrderedPartition(prompt, parseSystemPrompt(prompt, { cwd: '/r', customPrompt: 'P' }));
-      for (const index of remaining) {
-        visit(
-          suffix + (parts[index] ?? ''),
-          remaining.filter((other) => other !== index),
-        );
-      }
-    };
-    visit('', [0, 1, 2, 3, 4]);
-  });
-
-  it('reconciles any sequence of legacy markers, with and without options', () => {
-    fc.assert(
-      fc.property(
-        fc.array(fc.constantFrom(...parts, '\nprose', 'P'), { maxLength: 9 }),
-        fc.constantFrom(undefined, { cwd: '/r' }, { cwd: '/r', customPrompt: 'P' }),
-        (pieces, options) => {
-          const prompt = `P${pieces.join('')}`;
-          expectOrderedPartition(prompt, parseSystemPrompt(prompt, options));
-        },
-      ),
-      { numRuns: 500 },
     );
   });
 });

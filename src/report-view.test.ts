@@ -147,7 +147,7 @@ describe('showReport — rendering', () => {
     const parsed: ParsedPrompt = {
       sections: [
         { label: 'System prompt [SYSTEM.md]', chars: 100, tokens: 25 },
-        { label: 'Metadata [date/time, cwd]', chars: 30, tokens: 5 },
+        { label: 'Metadata [cwd]', chars: 30, tokens: 5 },
       ],
       totalChars: 130,
       totalTokens: 30,
@@ -1069,7 +1069,7 @@ describe('getEditor — editor resolution', () => {
 describe('isReadOnlySection — read-only detection', () => {
   it('returns true for generated sections', () => {
     expect(isReadOnlySection('System prompt [SYSTEM.md]')).toBeTruthy();
-    expect(isReadOnlySection('Metadata [date/time, cwd]')).toBeTruthy();
+    expect(isReadOnlySection('Metadata [cwd]')).toBeTruthy();
     expect(isReadOnlySection('Extra system prompt [APPEND_SYSTEM.md]')).toBeTruthy();
   });
 

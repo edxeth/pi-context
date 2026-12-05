@@ -9,7 +9,6 @@
 import { getSystemMessageText } from '@earendil-works/pi-ai';
 import { getDocsPath, getExamplesPath, getReadmePath } from '@earendil-works/pi-coding-agent';
 
-import { renderProjectContext } from './parser.js';
 import { renderSkillsCatalog, skillFileReadTool } from './skill-catalog-prompt.js';
 import type { SystemPromptOptions } from './types.js';
 
@@ -17,6 +16,19 @@ const PREAMBLE =
   'You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code.';
 
 const DEFAULT_TOOLS = ['read', 'bash', 'edit', 'write'];
+
+/** The line Pi's `<project_context>` section starts with. */
+export const PROJECT_CONTEXT_INTRO = 'Project-specific instructions and guidelines:';
+
+/** One context file as Pi's `renderProjectContext` wraps it. */
+export function renderProjectInstructions(file: { path: string; content: string }): string {
+  return `<project_instructions path="${file.path}">\n${file.content}\n</project_instructions>`;
+}
+
+/** The text of Pi's `<project_context>` section for these files. */
+export function renderProjectContext(files: readonly { path: string; content: string }[]): string {
+  return [PROJECT_CONTEXT_INTRO, ...files.map(renderProjectInstructions)].join('\n\n');
+}
 
 function renderRules(
   selectedTools: readonly string[],
