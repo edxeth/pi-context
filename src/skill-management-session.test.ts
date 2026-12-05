@@ -27,7 +27,9 @@ function skill(overrides: Partial<SkillInfo> & Pick<SkillInfo, 'name'>): SkillIn
     locations: overrides.locations ?? [
       {
         filePath: overrides.filePath ?? `/skills/${overrides.name}/SKILL.md`,
-        exclusion: { kind: 'settings', scope: SettingsScope.USER },
+        enabled: true,
+        enabledWithoutExclusions: true,
+        exclusion: { kind: 'settings', scope: SettingsScope.USER, baseDir: '/' },
       },
     ],
     mode: overrides.mode ?? DisableMode.ENABLED,
@@ -163,7 +165,9 @@ describe('skill management session', () => {
         filePath: '/first/github/SKILL.md',
         locations: ['/first/github/SKILL.md', '/second/github/SKILL.md'].map((filePath) => ({
           filePath,
-          exclusion: { kind: 'settings', scope: SettingsScope.USER },
+          enabled: true,
+          enabledWithoutExclusions: true,
+          exclusion: { kind: 'settings', scope: SettingsScope.USER, baseDir: '/' },
         })),
         hasDuplicates: true,
       }),

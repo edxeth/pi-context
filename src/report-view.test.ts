@@ -166,7 +166,9 @@ describe('showReport — rendering', () => {
       locations: [
         {
           filePath: '/skills/manual-skill/SKILL.md',
-          exclusion: { kind: 'settings', scope: SettingsScope.USER },
+          enabled: true,
+          enabledWithoutExclusions: true,
+          exclusion: { kind: 'settings', scope: SettingsScope.USER, baseDir: '/' },
         },
       ],
       mode: DisableMode.MANUAL,
@@ -188,7 +190,9 @@ describe('showReport — rendering', () => {
       locations: [
         {
           filePath: '/skills/tdd/SKILL.md',
-          exclusion: { kind: 'settings', scope: SettingsScope.USER },
+          enabled: true,
+          enabledWithoutExclusions: true,
+          exclusion: { kind: 'settings', scope: SettingsScope.USER, baseDir: '/' },
         },
       ],
       mode: DisableMode.ENABLED,
@@ -349,7 +353,12 @@ describe('showReport — editor targets', () => {
       description: 'Test first',
       filePath: sourcePath,
       locations: [
-        { filePath: sourcePath, exclusion: { kind: 'settings', scope: SettingsScope.USER } },
+        {
+          filePath: sourcePath,
+          enabled: true,
+          enabledWithoutExclusions: true,
+          exclusion: { kind: 'settings', scope: SettingsScope.USER, baseDir: '/' },
+        },
       ],
       mode: DisableMode.ENABLED,
       tokens: 10,
@@ -947,7 +956,9 @@ describe('showReport — tool activation', () => {
       locations: [
         {
           filePath: '/skills/tdd/SKILL.md',
-          exclusion: { kind: 'settings', scope: SettingsScope.USER },
+          enabled: true,
+          enabledWithoutExclusions: true,
+          exclusion: { kind: 'settings', scope: SettingsScope.USER, baseDir: '/' },
         },
       ],
       mode: DisableMode.ENABLED,

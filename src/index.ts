@@ -32,7 +32,7 @@ import {
   reportSkillInvocation,
   withSkillInvocation,
 } from './skill-invocation-override.js';
-import { SkillVisibilityStore, loadSettings } from './skill-visibility-store.js';
+import { SkillVisibilityStore } from './skill-visibility-store.js';
 import { loadAllSkills } from './skills.js';
 import { isString, isStringArray, isSystemPromptOptions } from './system-prompt-options.js';
 import { readTokenBurdenSettings, tokenBurdenSettingsPath } from './token-burden-settings.js';
@@ -182,11 +182,8 @@ async function runLegacyMigration(
     return await migrateLegacySettings({
       settingsPath,
       stateFilePath: tokenBurdenSettingsPath(agentDir),
-      discoverSkillFiles: () => {
-        const { byName } = loadAllSkills(loadSettings(settingsPath), {
-          agentDir,
-          ...project,
-        });
+      discoverSkillFiles: async () => {
+        const { byName } = await loadAllSkills({ agentDir, ...project });
         return new Map([...byName].map(([name, skill]) => [name, skill.filePath]));
       },
     });
@@ -600,13 +597,11 @@ const EXTENSION: ExtensionFactory = (pi) => {
         agentDir,
         projectSettingsPath,
       );
-      const settings = loadSettings(settingsPath);
-      const { skills, byName } = loadAllSkills(settings, {
+      const { skills, byName } = await loadAllSkills({
         agentDir,
         cwd: ctx.cwd,
         projectTrusted,
         skillInvocation,
-        ...(projectSettingsPath ? { projectSettings: loadSettings(projectSettingsPath) } : {}),
       });
 
       // Source Trace reads only the running session: each live tool's recorded source and

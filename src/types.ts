@@ -314,19 +314,24 @@ export interface TableItem {
 // ---------------------------------------------------------------------------
 
 /**
- * Where Pi reads an exact exclusion (`-path`) for one skill file, so that Disabled
- * takes effect at /reload. Pi applies a scope's `skills` entries only to skills of
- * that scope, and a package's skills only through that package's own entry.
+ * Where Pi reads the exact `-path` and `+path` entries for one skill file, as
+ * Pi's resolver reports it, so that Disabled takes effect at /reload. Pi applies a
+ * scope's `skills` entries only to skills of that scope, and a package's skills
+ * only through that package's own entry.
  */
 export type SkillExclusionTarget =
-  /** The top-level `skills` list of that scope's settings file. */
-  | { kind: 'settings'; scope: SettingsScope }
+  /** The top-level `skills` list of that scope's settings file; relative entries resolve from `baseDir`. */
+  | { kind: 'settings'; scope: SettingsScope; baseDir: string }
   /** The `skills` filter of the `packages` entry whose `source` is `source`, paths relative to `packageRoot`. */
   | { kind: 'package'; scope: SettingsScope; source: string; packageRoot: string };
 
 /** One file that provides a skill, and where Pi reads its exclusion. */
-interface SkillLocation {
+export interface SkillLocation {
   filePath: string;
+  /** Pi loads this file at /reload. */
+  enabled: boolean;
+  /** Pi would load this file if no `-path` entry named it (a `!pattern`, a package's include filter or `[]` can still exclude it). */
+  enabledWithoutExclusions: boolean;
   exclusion: SkillExclusionTarget;
 }
 
@@ -414,7 +419,7 @@ export interface MigrationInput {
   /** The extension's pi-token-burden.json. */
   readonly stateFilePath: string;
   /** SKILL.md path of each discovered skill, by name; called only when old Manual names exist. */
-  readonly discoverSkillFiles: () => ReadonlyMap<string, string>;
+  readonly discoverSkillFiles: () => Promise<ReadonlyMap<string, string>>;
 }
 
 /** Where to look for skills; mirrors the inputs of Pi's own skill discovery. */
@@ -423,14 +428,10 @@ export interface LoadSkillsOptions {
   agentDir: string;
   /** The session's working directory (`ctx.cwd`): root of project skills. */
   cwd: string;
-  /** `ctx.isProjectTrusted()`: Pi loads project skills only when true. */
+  /** `ctx.isProjectTrusted()`: Pi reads `<cwd>/.pi/settings.json` and loads project skills only when true. */
   projectTrusted: boolean;
-  /** Scan only these paths instead of the default roots (tests). */
-  overrideDirs?: string[];
   /** The extension's `disable-model-invocation` map. */
   skillInvocation?: ReadonlyMap<string, boolean>;
-  /** `<cwd>/.pi/settings.json`; Pi reads it only in a trusted project. */
-  projectSettings?: Settings;
 }
 
 /** The skill fields Pi's catalog renders. */

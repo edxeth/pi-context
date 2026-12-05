@@ -357,7 +357,7 @@ export async function migrateLegacySettings(input: MigrationInput): Promise<Migr
   }
 
   if (manualNames.length > 0) {
-    const skillFiles = input.discoverSkillFiles();
+    const skillFiles = await input.discoverSkillFiles();
     for (const name of manualNames) {
       const filePath = skillFiles.get(name);
       if (filePath === undefined) {

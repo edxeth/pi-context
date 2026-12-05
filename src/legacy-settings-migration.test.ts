@@ -113,7 +113,7 @@ async function migrate(fixture: Fixture) {
   return migrateLegacySettings({
     settingsPath: fixture.settingsPath,
     stateFilePath: fixture.stateFilePath,
-    discoverSkillFiles: () => fixture.skillFiles,
+    discoverSkillFiles: () => Promise.resolve(fixture.skillFiles),
   });
 }
 

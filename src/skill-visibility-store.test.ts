@@ -10,19 +10,38 @@ import { loadSettings, saveSettings, SkillVisibilityStore } from './skill-visibi
 import { readTokenBurdenSettings } from './token-burden-settings.js';
 import type { Settings, SkillInfo } from './types.js';
 
-function makeSkill(name: string, filePath: string, allPaths?: string[]): SkillInfo {
+/** A user skill under the fixture's agent dir, as loadAllSkills reports it. */
+function makeSkill(
+  f: Fixture,
+  name: string,
+  filePath: string,
+  options: { allPaths?: string[]; mode?: DisableMode } = {},
+): SkillInfo {
+  const mode = options.mode ?? DisableMode.ENABLED;
+  const allPaths = options.allPaths ?? [filePath];
   return {
     name,
     description: `${name} description`,
     filePath,
-    locations: (allPaths ?? [filePath]).map((p) => ({
+    locations: allPaths.map((p) => ({
       filePath: p,
-      exclusion: { kind: 'settings', scope: SettingsScope.USER },
+      enabled: mode !== DisableMode.DISABLED,
+      enabledWithoutExclusions: true,
+      exclusion: { kind: 'settings', scope: SettingsScope.USER, baseDir: f.tmpDir },
     })),
-    mode: DisableMode.ENABLED,
+    mode,
     tokens: 100,
-    hasDuplicates: (allPaths?.length ?? 1) > 1,
+    hasDuplicates: allPaths.length > 1,
   };
+}
+
+/** Save one change as the overlay does: apply it, then commit the skill's saved mode. */
+function save(f: Fixture, byName: Map<string, SkillInfo>, name: string, mode: DisableMode): void {
+  f.store.applyChanges(new Map([[name, mode]]), byName);
+  const skill = byName.get(name);
+  if (skill) {
+    skill.mode = mode;
+  }
 }
 
 function isDisableEntry(entry: string): boolean {
@@ -108,12 +127,14 @@ describe('skill visibility store: Disabled', () => {
     const f = fixture();
     const firstPath = writeSkill(f, path.join('first', 'dupe'));
     const secondPath = writeSkill(f, path.join('second', 'dupe'));
-    const byName = new Map([['dupe', makeSkill('dupe', firstPath, [firstPath, secondPath])]]);
+    const byName = new Map([
+      ['dupe', makeSkill(f, 'dupe', firstPath, { allPaths: [firstPath, secondPath] })],
+    ]);
 
-    f.store.applyChanges(new Map([['dupe', DisableMode.DISABLED]]), byName);
+    save(f, byName, 'dupe', DisableMode.DISABLED);
     expect(loadSettings(f.settingsPath).skills?.filter(isDisableEntry)).toHaveLength(2);
 
-    f.store.applyChanges(new Map([['dupe', DisableMode.ENABLED]]), byName);
+    save(f, byName, 'dupe', DisableMode.ENABLED);
     // Re-enabling leaves no residue: an emptied `skills` list is removed.
     expect(loadSettings(f.settingsPath)).toStrictEqual({});
   });
@@ -125,7 +146,7 @@ describe('skill visibility store: Disabled', () => {
 
     f.store.applyChanges(
       new Map([['my-skill', DisableMode.MANUAL]]),
-      new Map([['my-skill', makeSkill('my-skill', skillPath)]]),
+      new Map([['my-skill', makeSkill(f, 'my-skill', skillPath, { mode: DisableMode.DISABLED })]]),
     );
 
     expect(loadSettings(f.settingsPath).skills).toStrictEqual(['keep/this']);
@@ -134,10 +155,10 @@ describe('skill visibility store: Disabled', () => {
   it('drops the Manual entry when the skill becomes Disabled', () => {
     const f = fixture();
     const skillPath = writeSkill(f, 'my-skill');
-    const byName = new Map([['my-skill', makeSkill('my-skill', skillPath)]]);
+    const byName = new Map([['my-skill', makeSkill(f, 'my-skill', skillPath)]]);
 
-    f.store.applyChanges(new Map([['my-skill', DisableMode.MANUAL]]), byName);
-    f.store.applyChanges(new Map([['my-skill', DisableMode.DISABLED]]), byName);
+    save(f, byName, 'my-skill', DisableMode.MANUAL);
+    save(f, byName, 'my-skill', DisableMode.DISABLED);
 
     expect(invocation(f)).toStrictEqual(new Map());
   });
@@ -149,7 +170,7 @@ describe('skill visibility store: Manual and Enabled', () => {
     const f = fixture();
     const skillPath = writeSkill(f, 'my-skill');
     const before = fs.readFileSync(skillPath);
-    const byName = new Map([['my-skill', makeSkill('my-skill', skillPath)]]);
+    const byName = new Map([['my-skill', makeSkill(f, 'my-skill', skillPath)]]);
 
     f.store.applyChanges(new Map([['my-skill', DisableMode.MANUAL]]), byName);
 
@@ -168,7 +189,7 @@ describe('skill visibility store: Manual and Enabled', () => {
     const f = fixture();
     const skillPath = writeSkill(f, 'shipped', 'disable-model-invocation: true\n');
     const before = fs.readFileSync(skillPath);
-    const byName = new Map([['shipped', makeSkill('shipped', skillPath)]]);
+    const byName = new Map([['shipped', makeSkill(f, 'shipped', skillPath)]]);
 
     f.store.applyChanges(new Map([['shipped', DisableMode.ENABLED]]), byName);
     expect(invocation(f)).toStrictEqual(new Map([['shipped', false]]));
@@ -188,7 +209,7 @@ describe('skill visibility store: Manual and Enabled', () => {
 
     f.store.applyChanges(
       new Map([['my-skill', DisableMode.MANUAL]]),
-      new Map([['my-skill', makeSkill('my-skill', skillPath)]]),
+      new Map([['my-skill', makeSkill(f, 'my-skill', skillPath)]]),
     );
 
     expect(JSON.parse(fs.readFileSync(f.stateFilePath, 'utf8'))).toStrictEqual({
@@ -211,7 +232,7 @@ describe('skill visibility store: Manual and Enabled', () => {
     expect(() => {
       f.store.applyChanges(
         new Map([['my-skill', DisableMode.DISABLED]]),
-        new Map([['my-skill', makeSkill('my-skill', skillPath)]]),
+        new Map([['my-skill', makeSkill(f, 'my-skill', skillPath)]]),
       );
     }).toThrow(/Cannot lock .*settings\.json/);
     expect(loadSettings(f.settingsPath)).toStrictEqual({ theme: 'dark' });
@@ -248,7 +269,7 @@ describe('skill visibility store: Manual and Enabled', () => {
     expect(() => {
       f.store.applyChanges(
         new Map([['my-skill', DisableMode.MANUAL]]),
-        new Map([['my-skill', makeSkill('my-skill', skillPath)]]),
+        new Map([['my-skill', makeSkill(f, 'my-skill', skillPath)]]),
       );
     }).toThrow(/Cannot lock/);
     expect(await exited).toBe(0);
@@ -261,7 +282,7 @@ describe('skill visibility store: Manual and Enabled', () => {
   it('serializes a Disabled save that starts while a Manual save is under way', () => {
     const f = fixture();
     const skillPath = writeSkill(f, 'my-skill');
-    const byName = new Map([['my-skill', makeSkill('my-skill', skillPath)]]);
+    const byName = new Map([['my-skill', makeSkill(f, 'my-skill', skillPath)]]);
     const settingsLock = `${f.settingsPath}.lock`;
     const realMkdir = fsModule.mkdirSync;
     let otherSave: 'not-run' | 'running' | 'saved' | 'refused' = 'not-run';
@@ -308,7 +329,7 @@ describe('skill visibility store: Manual and Enabled', () => {
     expect(() => {
       f.store.applyChanges(
         new Map([['my-skill', DisableMode.MANUAL]]),
-        new Map([['my-skill', makeSkill('my-skill', skillPath)]]),
+        new Map([['my-skill', makeSkill(f, 'my-skill', skillPath)]]),
       );
     }).toThrow(/has an error/);
     expect(fs.readFileSync(f.stateFilePath, 'utf8')).toBe('{ broken');
@@ -317,12 +338,21 @@ describe('skill visibility store: Manual and Enabled', () => {
 });
 
 describe('skill visibility store: scope files', () => {
-  function projectSkill(f: Fixture, name: string): SkillInfo {
+  function projectSkill(f: Fixture, name: string, mode = DisableMode.ENABLED): SkillInfo {
     const skillPath = writeSkill(f, path.join('project', '.pi', 'skills', name));
     return {
-      ...makeSkill(name, skillPath),
+      ...makeSkill(f, name, skillPath, { mode }),
       locations: [
-        { filePath: skillPath, exclusion: { kind: 'settings', scope: SettingsScope.PROJECT } },
+        {
+          filePath: skillPath,
+          enabled: mode !== DisableMode.DISABLED,
+          enabledWithoutExclusions: true,
+          exclusion: {
+            kind: 'settings',
+            scope: SettingsScope.PROJECT,
+            baseDir: path.join(f.tmpDir, 'project', '.pi'),
+          },
+        },
       ],
     };
   }
@@ -348,7 +378,7 @@ describe('skill visibility store: scope files', () => {
     expect(() => {
       f.store.applyChanges(
         new Map([['my-skill', DisableMode.DISABLED]]),
-        new Map([['my-skill', makeSkill('my-skill', skillPath)]]),
+        new Map([['my-skill', makeSkill(f, 'my-skill', skillPath)]]),
       );
     }).toThrow(/not valid JSON/);
     expect(fs.readFileSync(f.settingsPath, 'utf8')).toBe('{ "theme": "dark", ');
@@ -357,12 +387,13 @@ describe('skill visibility store: scope files', () => {
   // One save, two files: when the project file cannot be written, the user file is put back.
   it('restores the user settings when writing the project settings fails', () => {
     const f = fixture();
-    const skill = projectSkill(f, 'proj');
+    const skill = projectSkill(f, 'proj', DisableMode.DISABLED);
     const projectSettingsPath = path.join(f.tmpDir, 'project', '.pi', 'settings.json');
     const legacy = `-${path.dirname(skill.filePath)}`;
     saveSettings({ skills: [legacy, 'keep/this'] }, f.settingsPath);
     const userBefore = fs.readFileSync(f.settingsPath, 'utf8');
-    fs.writeFileSync(projectSettingsPath, JSON.stringify({ skills: [legacy] }));
+    // Another key keeps the file from being emptied, which would remove it instead.
+    fs.writeFileSync(projectSettingsPath, JSON.stringify({ skills: [legacy], theme: 'dark' }));
     fs.chmodSync(projectSettingsPath, 0o444);
     const store = new SkillVisibilityStore(
       f.settingsPath,
@@ -380,4 +411,61 @@ describe('skill visibility store: scope files', () => {
     }
     expect(fs.readFileSync(f.settingsPath, 'utf8')).toBe(userBefore);
   });
+
+  // F7: a write that fails after truncating its file (disk full) must not leave it truncated.
+  it.each(['user', 'project'] as const)(
+    'restores every settings file when the %s settings write truncates and fails',
+    (failing) => {
+      const f = fixture();
+      const skill = projectSkill(f, 'proj', DisableMode.DISABLED);
+      const projectSettingsPath = path.join(f.tmpDir, 'project', '.pi', 'settings.json');
+      const legacy = `-${path.dirname(skill.filePath)}`;
+      saveSettings({ skills: [legacy, 'keep/this'] }, f.settingsPath);
+      fs.writeFileSync(
+        projectSettingsPath,
+        JSON.stringify({ skills: ['-skills/proj'], theme: 'dark' }),
+      );
+      fs.writeFileSync(
+        f.stateFilePath,
+        JSON.stringify({ skills: { 'disable-model-invocation': { proj: true } } }),
+      );
+      const before = [f.settingsPath, projectSettingsPath, f.stateFilePath].map((file) =>
+        fs.readFileSync(file, 'utf8'),
+      );
+      const failingPath = failing === 'user' ? f.settingsPath : projectSettingsPath;
+      const store = new SkillVisibilityStore(
+        f.settingsPath,
+        f.stateFilePath,
+        f.tmpDir,
+        projectSettingsPath,
+      );
+      const realWrite = fsModule.writeFileSync;
+      let failed = false;
+      fsModule.writeFileSync = (...args: Parameters<typeof fs.writeFileSync>): void => {
+        if (!failed && String(args[0]) === failingPath) {
+          failed = true;
+          realWrite(failingPath, '');
+          throw Object.assign(new Error('ENOSPC: no space left on device, write'), {
+            code: 'ENOSPC',
+          });
+        }
+        realWrite(...args);
+      };
+      syncBuiltinESMExports();
+      try {
+        expect(() => {
+          store.applyChanges(new Map([['proj', DisableMode.ENABLED]]), new Map([['proj', skill]]));
+        }).toThrow(/Failed to save settings: ENOSPC/);
+      } finally {
+        fsModule.writeFileSync = realWrite;
+        syncBuiltinESMExports();
+      }
+      expect(failed).toBe(true);
+      expect(
+        [f.settingsPath, projectSettingsPath, f.stateFilePath].map((file) =>
+          fs.readFileSync(file, 'utf8'),
+        ),
+      ).toStrictEqual(before);
+    },
+  );
 });

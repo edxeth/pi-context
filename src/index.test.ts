@@ -171,16 +171,26 @@ async function mountExtensionInAgentDir(
 const NO_PROJECT_DIR = '/nonexistent-pi-token-burden-project';
 
 // Source Trace must never load extensions or resolve packages; these spies record any attempt.
+// The overlay's skill list does use Pi's package manager (resolve only, never install), so
+// that one is recorded and still works.
 const RESOURCE_LOADER_SPY = vi.fn();
 const PACKAGE_MANAGER_SPY = vi.fn();
 const DISCOVER_EXTENSIONS_SPY = vi.fn();
 
-vi.mock(import('@earendil-works/pi-coding-agent'), async (importOriginal) => ({
-  ...(await importOriginal()),
-  DefaultResourceLoader: RESOURCE_LOADER_SPY,
-  DefaultPackageManager: PACKAGE_MANAGER_SPY,
-  discoverAndLoadExtensions: DISCOVER_EXTENSIONS_SPY,
-}));
+vi.mock(import('@earendil-works/pi-coding-agent'), async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    DefaultResourceLoader: RESOURCE_LOADER_SPY,
+    DefaultPackageManager: class extends actual.DefaultPackageManager {
+      constructor(options: ConstructorParameters<typeof actual.DefaultPackageManager>[0]) {
+        PACKAGE_MANAGER_SPY(options);
+        super(options);
+      }
+    },
+    discoverAndLoadExtensions: DISCOVER_EXTENSIONS_SPY,
+  };
+});
 
 const PARSE_SYSTEM_PROMPT_MOCK = vi.fn<ParserModule['parseSystemPrompt']>();
 const BUILD_TOOL_DEFINITIONS_SECTION_MOCK = vi.fn<ParserModule['buildToolDefinitionsSection']>();
@@ -1499,7 +1509,7 @@ describe('source trace', () => {
 
   async function runTrace(
     promptOptions: unknown,
-    options: { idle?: boolean } = {},
+    options: { idle?: boolean; beforeTrace?: () => void } = {},
   ): Promise<BasePromptTraceResult> {
     const root = mkdtempSync(join(tmpdir(), 'pi-token-burden-trace-'));
     const savedAgentDir = process.env.PI_CODING_AGENT_DIR;
@@ -1552,6 +1562,7 @@ describe('source trace', () => {
       if (!onRunTrace) {
         throw new Error('showReport received no onRunTrace callback');
       }
+      options.beforeTrace?.();
       return await onRunTrace();
     } finally {
       process.env.PI_CODING_AGENT_DIR = savedAgentDir;
@@ -1587,7 +1598,8 @@ describe('source trace', () => {
     PACKAGE_MANAGER_SPY.mockClear();
     DISCOVER_EXTENSIONS_SPY.mockClear();
 
-    await runTrace(FULL_OPTIONS);
+    // Opening the overlay lists skills through Pi's package manager; the trace itself must not.
+    await runTrace(FULL_OPTIONS, { beforeTrace: () => PACKAGE_MANAGER_SPY.mockClear() });
 
     expect(RESOURCE_LOADER_SPY).not.toHaveBeenCalled();
     expect(PACKAGE_MANAGER_SPY).not.toHaveBeenCalled();

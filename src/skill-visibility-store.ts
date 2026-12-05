@@ -2,8 +2,11 @@
  * Skill Visibility Store.
  *
  * Persists Skill Visibility State without writing to any SKILL.md:
- *   1. Pi's settings.json — native `-path` entries for Disabled skills
- *      (Pi applies them at /reload or the next start);
+ *   1. Pi's settings — native `-path` entries for Disabled skills (and a `+path`
+ *      when Enabled must override a pattern), in the list Pi reads for each
+ *      skill's scope: the user settings.json, the trusted project's
+ *      .pi/settings.json, or the package entry's `skills` filter. Pi applies
+ *      them at /reload or the next start;
  *   2. pi-token-burden.json — `skills["disable-model-invocation"]`: `true` for
  *      Manual, `false` for Enabled when the skill's SKILL.md ships `true`. The
  *      extension applies this map at runtime (see skill-invocation-override.ts),
@@ -14,11 +17,12 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { DisableMode, SettingsScope } from './enums.js';
 import { parseFrontmatter } from './skills.js';
 import { updateTokenBurdenSettingsWhileLocked } from './token-burden-settings.js';
-import type { Settings, SkillInfo, TokenBurdenSettings } from './types.js';
+import type { Settings, SkillInfo, SkillLocation, TokenBurdenSettings } from './types.js';
 import { isRecord } from './utils.js';
 import { withFileLock } from './withFileLock.js';
 
@@ -77,23 +81,6 @@ export function saveSettings(settings: Settings, settingsPath: string): void {
 // ---------------------------------------------------------------------------
 // Apply changes
 // ---------------------------------------------------------------------------
-
-function resolvePathFromBase(input: string, baseDir: string): string {
-  const trimmed = input.trim();
-  if (trimmed === '~') {
-    return path.normalize(os.homedir());
-  }
-  if (trimmed.startsWith('~/')) {
-    return path.join(os.homedir(), trimmed.slice(2));
-  }
-  if (trimmed.startsWith('~')) {
-    return path.join(os.homedir(), trimmed.slice(1));
-  }
-  if (path.isAbsolute(trimmed)) {
-    return path.normalize(trimmed);
-  }
-  return path.resolve(baseDir, trimmed);
-}
 
 /** Whether a skill's own SKILL.md ships `disable-model-invocation: true`. */
 function frontmatterHidesSkill(skill: SkillInfo): boolean {
@@ -183,47 +170,122 @@ function packageSourceOf(entry: unknown): string | undefined {
 }
 
 // ---------------------------------------------------------------------------
-// Exclusion entries
+// Exact entries
 // ---------------------------------------------------------------------------
 
-/** What an exact Pi entry names for a skill file: its directory for SKILL.md, else the file. */
-function exclusionSubject(skillFilePath: string): string {
-  const resolved = path.normalize(path.resolve(skillFilePath));
-  return path.basename(resolved) === 'SKILL.md' ? path.dirname(resolved) : resolved;
+function toPosixPath(input: string): string {
+  return input.split(path.sep).join('/');
 }
 
-/** The `-path` entry Pi matches for a skill file: relative to `baseDir` when inside it. */
-function exclusionEntry(skillFilePath: string, baseDir: string): string {
-  const subject = exclusionSubject(skillFilePath);
-  const relative = path.relative(baseDir, subject);
-  const inside = relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative);
-  return `-${inside ? relative : subject}`;
+/** An exact entry's path as Pi compares it (normalizeExactPattern in Pi's package manager). */
+function normalizeExactEntry(entryPath: string): string {
+  const withoutDot =
+    entryPath.startsWith('./') || entryPath.startsWith('.\\') ? entryPath.slice(2) : entryPath;
+  let normalized = withoutDot;
+  if (withoutDot === '~') {
+    normalized = os.homedir();
+  } else if (withoutDot.startsWith('~/')) {
+    normalized = path.join(os.homedir(), withoutDot.slice(2));
+  } else if (withoutDot.startsWith('file://')) {
+    normalized = fileURLToPath(withoutDot);
+  }
+  return toPosixPath(normalized);
 }
 
-/** Whether an entry is a `-path` exclusion of this skill file (its directory or the file). */
-function excludesFile(entry: string, skillFilePath: string, baseDir: string): boolean {
-  if (!entry.startsWith('-')) {
+/**
+ * Whether an exact `-path`/`+path` entry names this skill file, by Pi's rule
+ * (matchesAnyExactPattern): the file, relative to `baseDir` or absolute, and for a
+ * SKILL.md also its directory.
+ */
+function namesFile(entryPath: string, skillFilePath: string, baseDir: string): boolean {
+  const normalized = normalizeExactEntry(entryPath);
+  const file = path.resolve(skillFilePath);
+  if (
+    normalized === toPosixPath(path.relative(baseDir, file)) ||
+    normalized === toPosixPath(file)
+  ) {
+    return true;
+  }
+  if (path.basename(file) !== 'SKILL.md') {
     return false;
   }
-  const target = resolvePathFromBase(entry.slice(1), baseDir);
-  const file = path.normalize(path.resolve(skillFilePath));
-  return target === file || target === path.dirname(file);
+  const dir = path.dirname(file);
+  return normalized === toPosixPath(path.relative(baseDir, dir)) || normalized === toPosixPath(dir);
 }
 
-/** Add the exclusion unless one already names the file; returns the new list. */
-function withExclusion(entries: string[], skillFilePath: string, baseDir: string): string[] {
-  return entries.some((entry) => excludesFile(entry, skillFilePath, baseDir))
-    ? entries
-    : [...entries, exclusionEntry(skillFilePath, baseDir)];
+type EntrySign = '-' | '+';
+
+/** The exact entry for a skill file: its directory for SKILL.md, else the file; relative to `baseDir` when inside it. */
+function exactEntry(sign: EntrySign, skillFilePath: string, baseDir: string): string {
+  const resolved = path.normalize(path.resolve(skillFilePath));
+  const subject = path.basename(resolved) === 'SKILL.md' ? path.dirname(resolved) : resolved;
+  const relative = path.relative(baseDir, subject);
+  const inside = relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative);
+  return `${sign}${inside ? relative : subject}`;
 }
 
-function withoutExclusion(entries: string[], skillFilePath: string, baseDir: string): string[] {
-  return entries.filter((entry) => !excludesFile(entry, skillFilePath, baseDir));
+function hasEntry(
+  entries: readonly string[],
+  sign: EntrySign,
+  skillFilePath: string,
+  baseDir: string,
+): boolean {
+  return entries.some(
+    (entry) => entry.startsWith(sign) && namesFile(entry.slice(1), skillFilePath, baseDir),
+  );
+}
+
+/**
+ * One list Pi reads exact entries from. In an `autoload: false` package entry the
+ * last entry that matches a file decides (applyAutoloadDisabledPatterns), so the
+ * list is `ordered`; everywhere else `-path` wins over `+path` over `!pattern`.
+ */
+interface EntryList {
+  entries: string[];
+  baseDir: string;
+  ordered: boolean;
+}
+
+function lastEntryNames(list: EntryList, sign: EntrySign, skillFilePath: string): boolean {
+  const last = list.entries.at(-1);
+  return (
+    last !== undefined &&
+    last.startsWith(sign) &&
+    namesFile(last.slice(1), skillFilePath, list.baseDir)
+  );
+}
+
+/**
+ * Add the entry so that it decides for the file, unless an entry already does:
+ * anywhere in the list, or last in an ordered list. Returns the new entries.
+ */
+function withEntry(list: EntryList, sign: EntrySign, skillFilePath: string): string[] {
+  const decided = list.ordered
+    ? lastEntryNames(list, sign, skillFilePath)
+    : hasEntry(list.entries, sign, skillFilePath, list.baseDir);
+  return decided ? list.entries : [...list.entries, exactEntry(sign, skillFilePath, list.baseDir)];
+}
+
+/**
+ * Remove the entries that name the file with this sign. In an ordered list whose
+ * last entry is one of them, only that one goes: it is the one `withEntry` added.
+ */
+function withoutEntry(list: EntryList, sign: EntrySign, skillFilePath: string): string[] {
+  if (list.ordered && lastEntryNames(list, sign, skillFilePath)) {
+    return list.entries.slice(0, -1);
+  }
+  return list.entries.filter(
+    (entry) => !(entry.startsWith(sign) && namesFile(entry.slice(1), skillFilePath, list.baseDir)),
+  );
 }
 
 function sameEntries(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((entry, index) => entry === b[index]);
 }
+
+// ---------------------------------------------------------------------------
+// Settings lists
+// ---------------------------------------------------------------------------
 
 /** Change a settings file's top-level `skills` list. */
 function updateTopLevelSkills(
@@ -244,18 +306,11 @@ function updateTopLevelSkills(
   doc.changed = true;
 }
 
-/**
- * Change the `skills` filter of the package entry whose source is `source`, as
- * Pi's `pi config` does: a string entry becomes `{ source }` to hold a filter, and
- * goes back to the string when only `source` is left. An empty `skills` list would
- * unload every skill of the package, so an emptied list is removed.
- */
-function updatePackageSkills(
+function findPackageEntry(
   doc: SettingsDocument,
   source: string,
   skillName: string,
-  update: (entries: string[]) => string[],
-): void {
+): { packages: readonly unknown[]; index: number } {
   const listed = doc.data.packages;
   if (!Array.isArray(listed)) {
     throw new Error(
@@ -267,12 +322,41 @@ function updatePackageSkills(
   if (index === -1) {
     throw new Error(`Cannot change skill "${skillName}": package ${source} is not in ${doc.path}`);
   }
+  return { packages, index };
+}
+
+/** Whether the package entry has `"skills": []`, which loads none of its skills. */
+function hasEmptySkillsFilter(doc: SettingsDocument, source: string, skillName: string): boolean {
+  const { packages, index } = findPackageEntry(doc, source, skillName);
+  const entry = packages[index];
+  return isRecord(entry) && Array.isArray(entry.skills) && entry.skills.length === 0;
+}
+
+/**
+ * Change the `skills` filter of the package entry whose source is `source`, as
+ * Pi's `pi config` does: a string entry becomes `{ source }` to hold a filter, and
+ * goes back to the string when only `source` is left. A filter this save empties
+ * held only exact entries, which load every skill, so it is removed rather than
+ * left as `[]`, which loads none. An existing `[]` is never changed.
+ */
+function updatePackageSkills(
+  doc: SettingsDocument,
+  source: string,
+  skillName: string,
+  update: (entries: string[], ordered: boolean) => string[],
+): void {
+  const { packages, index } = findPackageEntry(doc, source, skillName);
   const entry: unknown = packages[index];
   const filter: Record<string, unknown> = isRecord(entry) ? { ...entry } : { source };
   const current = stringList(filter.skills, `the "skills" filter of ${source} in ${doc.path}`);
-  const next = update(current);
+  const next = update(current, filter.autoload === false);
   if (sameEntries(current, next)) {
     return;
+  }
+  if (Array.isArray(filter.skills) && current.length === 0) {
+    throw new Error(
+      `Cannot change skill "${skillName}": package ${source} in ${doc.path} has "skills": [], which loads none of its skills; edit that filter by hand`,
+    );
   }
   if (next.length > 0) {
     filter.skills = next;
@@ -286,18 +370,85 @@ function updatePackageSkills(
   doc.changed = true;
 }
 
-function writeSettingsDocument(doc: SettingsDocument): void {
-  fs.mkdirSync(path.dirname(doc.path), { recursive: true });
-  fs.writeFileSync(doc.path, JSON.stringify(doc.data, null, 2));
+/** Change the list Pi reads the exact entries of one skill location from. */
+function updateLocationEntries(
+  doc: SettingsDocument,
+  location: SkillLocation,
+  skillName: string,
+  update: (list: EntryList) => string[],
+): void {
+  const { exclusion } = location;
+  if (exclusion.kind === 'package') {
+    updatePackageSkills(doc, exclusion.source, skillName, (entries, ordered) =>
+      update({ entries, baseDir: exclusion.packageRoot, ordered }),
+    );
+  } else {
+    updateTopLevelSkills(doc, (entries) =>
+      update({ entries, baseDir: exclusion.baseDir, ordered: false }),
+    );
+  }
 }
 
-/** Put a settings file back as it was before this save. */
-function restoreSettingsDocument(doc: SettingsDocument): void {
-  if (doc.original === undefined) {
+// ---------------------------------------------------------------------------
+// Writes
+// ---------------------------------------------------------------------------
+
+/**
+ * Write a changed settings file. A file this save would leave as `{}` is removed
+ * instead: Pi reads an absent file the same way, and a Disabled → Enabled round
+ * trip then leaves no file it created behind. Returns whether the file was removed.
+ */
+function writeSettingsDocument(doc: SettingsDocument): boolean {
+  if (Object.keys(doc.data).length === 0) {
+    if (doc.original === undefined) {
+      return false;
+    }
     fs.rmSync(doc.path, { force: true });
-  } else {
-    fs.writeFileSync(doc.path, doc.original);
+    return true;
   }
+  fs.mkdirSync(path.dirname(doc.path), { recursive: true });
+  // Pi's format, plus the file's own trailing newline if it had one.
+  const newline = doc.original?.endsWith('\n') ? '\n' : '';
+  fs.writeFileSync(doc.path, `${JSON.stringify(doc.data, null, 2)}${newline}`);
+  return false;
+}
+
+/** A file's text before this save; `original` is undefined when it did not exist. */
+type FileSnapshot = Pick<SettingsDocument, 'path' | 'original'>;
+
+function snapshotFile(filePath: string): FileSnapshot {
+  return {
+    path: filePath,
+    original: fs.existsSync(filePath) ? fs.readFileSync(filePath, 'utf8') : undefined,
+  };
+}
+
+/** Put a file back as it was before this save; returns the error, if any. */
+function restoreFile(file: FileSnapshot): string | undefined {
+  try {
+    if (file.original === undefined) {
+      fs.rmSync(file.path, { force: true });
+    } else {
+      fs.writeFileSync(file.path, file.original);
+    }
+    return undefined;
+  } catch (error) {
+    return `${file.path}: ${error instanceof Error ? error.message : String(error)}`;
+  }
+}
+
+/** Remove a directory if it is empty; anything in it, or a race, leaves it. */
+function removeDirIfEmpty(dir: string): void {
+  try {
+    fs.rmdirSync(dir);
+  } catch {
+    // Not empty, already gone, or not ours to remove.
+  }
+}
+
+/** Whether a change moves the skill into or out of Disabled, the only moves Pi's settings hold. */
+function changesExclusion(skill: SkillInfo, newMode: DisableMode): boolean {
+  return (newMode === DisableMode.DISABLED) !== (skill.mode === DisableMode.DISABLED);
 }
 
 /** Persist Skill Visibility State changes to Pi's settings files and pi-token-burden.json. */
@@ -331,9 +482,12 @@ export class SkillVisibilityStore {
    * for the first two). Fresh reads, the computation, the writes and any rollback
    * happen inside them, so a concurrent save can neither interleave nor be undone
    * by this one's rollback. Never writes a SKILL.md.
+   *
+   * `skillsByName` comes from `loadAllSkills`; each skill's `mode` is its saved mode.
    */
   applyChanges(changes: Map<string, DisableMode>, skillsByName: Map<string, SkillInfo>): void {
     const projectSettingsPath = this.projectSettingsPathFor(changes, skillsByName);
+    let removedProjectFile = false;
     withFileLock(this.stateFilePath, () => {
       withFileLock(this.settingsPath, () => {
         if (projectSettingsPath === undefined) {
@@ -341,21 +495,30 @@ export class SkillVisibilityStore {
           return;
         }
         withFileLock(projectSettingsPath, () => {
-          this.applyWhileLocked(changes, skillsByName, projectSettingsPath);
+          removedProjectFile = this.applyWhileLocked(changes, skillsByName, projectSettingsPath);
         });
       });
     });
+    if (removedProjectFile && projectSettingsPath !== undefined) {
+      // The project's .pi/ held only the settings file this save removed.
+      removeDirIfEmpty(path.dirname(projectSettingsPath));
+    }
   }
 
-  /** The project settings path when a change has a project-scope location; fails when untrusted. */
+  /**
+   * The project settings path when a change moves a project-scope skill into or out
+   * of Disabled; fails when the project is untrusted.
+   */
   private projectSettingsPathFor(
     changes: Map<string, DisableMode>,
     skillsByName: Map<string, SkillInfo>,
   ): string | undefined {
-    for (const skillName of changes.keys()) {
+    for (const [skillName, newMode] of changes) {
       const skill = skillsByName.get(skillName);
       if (
-        !skill?.locations.some((location) => location.exclusion.scope === SettingsScope.PROJECT)
+        !skill ||
+        !changesExclusion(skill, newMode) ||
+        !skill.locations.some((location) => location.exclusion.scope === SettingsScope.PROJECT)
       ) {
         continue;
       }
@@ -369,16 +532,17 @@ export class SkillVisibilityStore {
     return undefined;
   }
 
+  /** Returns whether the project settings file was removed. */
   private applyWhileLocked(
     changes: Map<string, DisableMode>,
     skillsByName: Map<string, SkillInfo>,
     projectSettingsPath: string | undefined,
-  ): void {
+  ): boolean {
     const userDoc = readSettingsDocument(this.settingsPath);
     const projectDoc =
       projectSettingsPath === undefined ? undefined : readSettingsDocument(projectSettingsPath);
-    const docFor = (scope: SettingsScope): SettingsDocument => {
-      if (scope === SettingsScope.USER) {
+    const docFor = (location: SkillLocation): SettingsDocument => {
+      if (location.exclusion.scope === SettingsScope.USER) {
         return userDoc;
       }
       if (!projectDoc) {
@@ -392,67 +556,111 @@ export class SkillVisibilityStore {
       if (!skill) {
         continue;
       }
-      const disable = newMode === DisableMode.DISABLED;
-      for (const { filePath, exclusion } of skill.locations) {
-        const doc = docFor(exclusion.scope);
-        const update = (entries: string[], baseDir: string): string[] =>
-          disable
-            ? withExclusion(entries, filePath, baseDir)
-            : withoutExclusion(entries, filePath, baseDir);
-        if (exclusion.kind === 'package') {
-          updatePackageSkills(doc, exclusion.source, skillName, (entries) =>
-            update(entries, exclusion.packageRoot),
-          );
+      if (changesExclusion(skill, newMode)) {
+        if (newMode === DisableMode.DISABLED) {
+          this.exclude(skill, docFor);
         } else {
-          updateTopLevelSkills(doc, (entries) => update(entries, path.dirname(doc.path)));
+          this.include(skill, newMode, docFor);
         }
-        if (!disable) {
-          // Earlier versions wrote every -path into the user settings, where Pi
-          // ignores it for project and package skills; drop those too.
-          updateTopLevelSkills(userDoc, (entries) =>
-            withoutExclusion(entries, filePath, this.agentDir),
-          );
-        }
+      }
+      if (newMode !== DisableMode.DISABLED) {
+        this.removeStaleUserEntries(skill, userDoc);
       }
     }
 
-    const before = new Map<string, boolean | undefined>();
-    updateTokenBurdenSettingsWhileLocked(this.stateFilePath, (current): TokenBurdenSettings => {
-      for (const name of changes.keys()) {
-        before.set(name, current.skillInvocation.get(name));
-      }
-      return {
+    // Every file a write was attempted on is restored to its bytes before this save,
+    // the failing one too: a failed write may already have truncated it. Still under
+    // every lock, so no other writer's change is undone.
+    const attempted: FileSnapshot[] = [];
+    let removedProjectFile = false;
+    try {
+      attempted.push(snapshotFile(this.stateFilePath));
+      updateTokenBurdenSettingsWhileLocked(this.stateFilePath, (current): TokenBurdenSettings => ({
         ...current,
         skillInvocation: nextSkillInvocation(current.skillInvocation, changes, skillsByName),
-      };
-    });
-
-    const written: SettingsDocument[] = [];
-    try {
+      }));
       for (const doc of [userDoc, projectDoc]) {
         if (doc?.changed) {
-          writeSettingsDocument(doc);
-          written.push(doc);
+          attempted.push(doc);
+          const removed = writeSettingsDocument(doc);
+          removedProjectFile ||= removed && doc === projectDoc;
         }
       }
     } catch (error) {
-      // Still under every lock: only this save's changes are put back.
-      for (const doc of written) {
-        restoreSettingsDocument(doc);
-      }
-      updateTokenBurdenSettingsWhileLocked(this.stateFilePath, (current): TokenBurdenSettings => {
-        const skillInvocation = new Map(current.skillInvocation);
-        for (const [name, value] of before) {
-          if (value === undefined) {
-            skillInvocation.delete(name);
-          } else {
-            skillInvocation.set(name, value);
-          }
-        }
-        return { ...current, skillInvocation };
-      });
+      const restoreErrors = attempted
+        .map((file) => restoreFile(file))
+        .filter((message) => message !== undefined);
       const message = error instanceof Error ? error.message : String(error);
-      throw new Error(`Failed to save settings: ${message}`, { cause: error });
+      const restoreNote =
+        restoreErrors.length > 0 ? `; could not restore ${restoreErrors.join('; ')}` : '';
+      throw new Error(`Failed to save settings: ${message}${restoreNote}`, { cause: error });
+    }
+    return removedProjectFile;
+  }
+
+  /**
+   * Disabled: a `-path` for every file Pi would otherwise load. `-path` wins over
+   * `+path`, `!pattern` and include filters in every list Pi reads, so nothing
+   * else is touched and Enabled can take exactly this entry out again.
+   */
+  private exclude(skill: SkillInfo, docFor: (location: SkillLocation) => SettingsDocument): void {
+    for (const location of skill.locations) {
+      updateLocationEntries(docFor(location), location, skill.name, (list) =>
+        location.enabledWithoutExclusions ||
+        hasEntry(list.entries, '+', location.filePath, list.baseDir)
+          ? withEntry(list, '-', location.filePath)
+          : list.entries,
+      );
+    }
+  }
+
+  /**
+   * Enabled or Manual from Disabled: remove the `-path` entries of every file. When
+   * a `!pattern`, a package include filter or `[]` would still exclude every file,
+   * add a `+path` for the first file that can take one, as `pi config` does. A
+   * package's `"skills": []` never gets an entry.
+   */
+  private include(
+    skill: SkillInfo,
+    newMode: DisableMode,
+    docFor: (location: SkillLocation) => SettingsDocument,
+  ): void {
+    for (const location of skill.locations) {
+      updateLocationEntries(docFor(location), location, skill.name, (list) =>
+        withoutEntry(list, '-', location.filePath),
+      );
+    }
+    if (skill.locations.some((location) => location.enabledWithoutExclusions)) {
+      return;
+    }
+    const target = skill.locations.find(
+      (location) =>
+        location.exclusion.kind !== 'package' ||
+        !hasEmptySkillsFilter(docFor(location), location.exclusion.source, skill.name),
+    );
+    if (!target) {
+      throw new Error(
+        `Cannot set skill "${skill.name}" to ${newMode}: its package entry has "skills": [], which loads none of its skills; edit that filter by hand`,
+      );
+    }
+    updateLocationEntries(docFor(target), target, skill.name, (list) =>
+      withEntry(list, '+', target.filePath),
+    );
+  }
+
+  /**
+   * Earlier versions wrote every `-path` into the user settings, where Pi ignores
+   * it for project and package skills; drop those entries for this skill.
+   */
+  private removeStaleUserEntries(skill: SkillInfo, userDoc: SettingsDocument): void {
+    for (const location of skill.locations) {
+      const { exclusion } = location;
+      if (exclusion.kind === 'settings' && exclusion.scope === SettingsScope.USER) {
+        continue;
+      }
+      updateTopLevelSkills(userDoc, (entries) =>
+        withoutEntry({ entries, baseDir: this.agentDir, ordered: false }, '-', location.filePath),
+      );
     }
   }
 }

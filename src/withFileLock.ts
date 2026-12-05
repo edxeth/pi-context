@@ -67,18 +67,47 @@ function release(lockPath: string, tokenPath: string): void {
   fs.rmdirSync(lockPath);
 }
 
+/** Remove the directories this lock created, deepest first, while they are empty. */
+function removeCreatedDirs(dir: string, firstCreated: string): void {
+  let current = dir;
+  for (;;) {
+    try {
+      fs.rmdirSync(current);
+    } catch {
+      // Not empty (the operation wrote a file) or already gone: keep the rest.
+      return;
+    }
+    if (current === firstCreated) {
+      return;
+    }
+    const parent = path.dirname(current);
+    if (parent === current) {
+      return;
+    }
+    current = parent;
+  }
+}
+
 /**
  * Run `operation` while holding the lock of `filePath`. Throws without running
  * it when the lock cannot be taken within about a second; always releases a
- * lock it took.
+ * lock it took. The lock needs the file's directory; when this call had to create
+ * it and the operation left it empty, it is removed again.
  */
 export function withFileLock<T>(filePath: string, operation: () => T): T {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const dir = path.dirname(filePath);
+  const firstCreated = fs.mkdirSync(dir, { recursive: true });
   const lockPath = `${filePath}.lock`;
-  const tokenPath = acquire(lockPath);
   try {
-    return operation();
+    const tokenPath = acquire(lockPath);
+    try {
+      return operation();
+    } finally {
+      release(lockPath, tokenPath);
+    }
   } finally {
-    release(lockPath, tokenPath);
+    if (firstCreated !== undefined) {
+      removeCreatedDirs(dir, firstCreated);
+    }
   }
 }
