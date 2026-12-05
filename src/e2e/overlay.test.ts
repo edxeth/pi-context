@@ -372,7 +372,7 @@ describe('overlay — open in editor', () => {
   });
 
   it("should open editor on 'e' in sections mode and recover overlay", () => {
-    // Navigate to the "System prompt" row ([built-in] without a SYSTEM.md) using loop-and-check pattern
+    // Navigate to the "System prompt" row ([built-in SYSTEM.md] without a SYSTEM.md) using loop-and-check pattern
     for (let i = 0; i < 5; i++) {
       const lines = harness.capture();
       const cursorLine = lines.find((l) => l.includes('▸'));

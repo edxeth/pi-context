@@ -447,7 +447,7 @@ describe('skills management row without a measured catalog', () => {
   // User decision: without read or bash Pi renders no catalog, so there is no skills row.
   it('adds no skills row when Pi renders no catalog for the selected tools', () => {
     const parsed: ParsedPrompt = {
-      sections: [{ label: 'System prompt [built-in]', chars: 10, tokens: 3 }],
+      sections: [{ label: 'System prompt [built-in SYSTEM.md]', chars: 10, tokens: 3 }],
       totalChars: 10,
       totalTokens: 3,
       skills: [],

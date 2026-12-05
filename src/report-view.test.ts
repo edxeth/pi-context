@@ -1071,7 +1071,7 @@ describe('showReport — stacked bar legend', () => {
   }
 
   const sixRows: [string, number][] = [
-    ['System prompt [built-in]', 1128],
+    ['System prompt [built-in SYSTEM.md]', 1128],
     ['Extra system prompt [APPEND_SYSTEM.md]', 834],
     ['Context files [AGENTS.md]', 1638],
     ['Agent skills [8 total, 8 model-visible]', 403],

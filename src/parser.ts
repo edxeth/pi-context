@@ -542,7 +542,7 @@ interface PromptLayout {
   skillsSlot?: Span;
 }
 
-const BUILT_IN_LABEL = 'System prompt [built-in]';
+const BUILT_IN_LABEL = 'System prompt [built-in SYSTEM.md]';
 const CUSTOM_PROMPT_LABEL = 'System prompt [SYSTEM.md]';
 const REPLACED_PROMPT_LABEL = 'System prompt [replaced by extension]';
 const APPEND_LABEL = 'Extra system prompt [APPEND_SYSTEM.md]';

@@ -174,12 +174,12 @@ describe("parseSystemPrompt() on Pi's tagged prompt", () => {
   });
 
   // User decision: the base row names SYSTEM.md only when a custom prompt is in use.
-  it('labels the base row [built-in] without a custom prompt and [SYSTEM.md] with one', () => {
+  it('labels the base row [built-in SYSTEM.md] without a custom prompt and [SYSTEM.md] with one', () => {
     const customPrompt = 'You are a custom assistant from SYSTEM.md.';
     const { result: builtIn } = parseTagged(taggedInput);
     const { result, sections } = parseTagged({ ...taggedInput, customPrompt });
 
-    expect(builtIn.sections[0]?.label).toBe('System prompt [built-in]');
+    expect(builtIn.sections[0]?.label).toBe('System prompt [built-in SYSTEM.md]');
     expect(result.sections[0]?.label).toBe('System prompt [SYSTEM.md]');
     expect(result.sections[0]?.content).toBe(customPrompt);
     expect(findSection(result, 'Extra system prompt')?.content).toBe(rowText(sections, 'addendum'));
@@ -714,7 +714,7 @@ describe('parseSystemPrompt() on generated Pi prompts (property)', () => {
   ): [string, string][] {
     const rows: [string, string][] = [
       [
-        input.customPrompt ? 'System prompt [SYSTEM.md]' : 'System prompt [built-in]',
+        input.customPrompt ? 'System prompt [SYSTEM.md]' : 'System prompt [built-in SYSTEM.md]',
         ['preamble', 'tools', 'rules', 'docs']
           .map((name) => pi[name])
           .filter((part): part is string => part !== undefined)

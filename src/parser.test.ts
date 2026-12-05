@@ -140,7 +140,7 @@ describe('parseSystemPrompt()', () => {
     expect(Number.isInteger(result.totalTokens)).toBeTruthy();
 
     const labels = result.sections.map((s) => s.label);
-    expect(labels).toContain('System prompt [built-in]');
+    expect(labels).toContain('System prompt [built-in SYSTEM.md]');
     expect(labels).toContain('Context files [AGENTS.md]');
   });
 
@@ -233,7 +233,9 @@ describe('parseSystemPrompt()', () => {
     ].join('\n');
     const prompt = basePrompt + agentsWithPiLikeBullet + currentMetadata;
     const result = parseSystemPrompt(prompt);
-    const baseSection = result.sections.find((s) => s.label === 'System prompt [built-in]');
+    const baseSection = result.sections.find(
+      (s) => s.label === 'System prompt [built-in SYSTEM.md]',
+    );
 
     expect(baseSection?.content).not.toContain('# Project Context');
     expect(baseSection?.content).not.toContain('custom agent rule');
@@ -427,7 +429,7 @@ describe('parseSystemPrompt()', () => {
     const prompt = basePrompt + appendContent + agentsBlock + metadata;
     const result = parseSystemPrompt(prompt);
 
-    const systemMdSection = result.sections.find((s) => s.label.includes('SYSTEM.md'));
+    const systemMdSection = result.sections.find((s) => s.label.startsWith('Extra system prompt'));
     expect(systemMdSection).toBeDefined();
     expect(systemMdSection?.chars).toBeGreaterThan(0);
   });
@@ -447,7 +449,7 @@ describe('parseSystemPrompt()', () => {
     const prompt = basePrompt + appendContent + agentsBlock + metadata;
     const result = parseSystemPrompt(prompt);
 
-    const systemMdSection = result.sections.find((s) => s.label.includes('SYSTEM.md'));
+    const systemMdSection = result.sections.find((s) => s.label.startsWith('Extra system prompt'));
     expect(systemMdSection?.content).toBeDefined();
     expect(systemMdSection?.content?.length).toBe(systemMdSection?.chars);
   });

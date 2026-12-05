@@ -71,7 +71,7 @@ describe('trace mode', () => {
     // Should show the trace view
     expect(text).toContain('System prompt');
     expect(text).toContain('Trace complete');
-    // System prompt [built-in] is entirely built-in content from pi-core
+    // System prompt [built-in SYSTEM.md] is entirely built-in content from pi-core
     expect(text).toContain('Built-in');
     // Footer should have trace-mode hints
     expect(text).toContain('details');
