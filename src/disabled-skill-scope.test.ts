@@ -341,6 +341,29 @@ describe('package skill filters, read as Pi reads them', () => {
     await expectDisableRoundTrip(s, 'zz-b');
   });
 
+  // Found by the property below (seed 1956052431): Pi applies a project autoload: false entry
+  // over the user entry of the same package, so the user entry's -path still decides.
+  it('enables a skill that the user entry under an autoload: false project entry keeps out', async () => {
+    const s = sandbox();
+    const pkg = packageWithThreeSkills(s);
+    writeJson(s.globalSettingsPath, { packages: [{ source: pkg, skills: ['-skills/zz-b'] }] });
+    writeJson(s.projectSettingsPath, {
+      packages: [{ source: pkg, autoload: false, skills: ['-skills/zz-b'] }],
+    });
+    const loadedBefore = await piSkillNames(s);
+    expect(loadedBefore).not.toContain('zz-b');
+
+    await save(s, 'zz-b', DisableMode.ENABLED);
+    expect(await piSkillNames(s)).toStrictEqual([...loadedBefore, 'zz-b'].toSorted());
+    // The user's own settings stay as the user wrote them.
+    expect(loadSettings(s.globalSettingsPath).packages).toStrictEqual([
+      { source: pkg, skills: ['-skills/zz-b'] },
+    ]);
+
+    await save(s, 'zz-b', DisableMode.DISABLED);
+    expect(await piSkillNames(s)).toStrictEqual(loadedBefore);
+  });
+
   // Enabled on a skill a filter leaves out adds the +path `pi config` would, and Disabled takes it out of the load again.
   it('enables a skill an include-only filter leaves out with a +path', async () => {
     const s = sandbox();

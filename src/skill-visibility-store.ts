@@ -364,6 +364,37 @@ function findPackageEntry(
   return { packages, index };
 }
 
+/**
+ * Whether the user settings' entry of the package keeps the file out with a `-path`. Pi
+ * applies a project `autoload: false` entry over the user entry of the same package
+ * (findAutoloadDeltaBase in Pi's package manager), so that `-path` still decides once
+ * the project's own is gone. Entries are matched by the same source string.
+ */
+function userEntryExcludes(
+  userDoc: SettingsDocument,
+  source: string,
+  packageRoot: string,
+  skillFilePath: string,
+): boolean {
+  const listed = userDoc.data.packages;
+  if (!Array.isArray(listed)) {
+    return false;
+  }
+  const packages: readonly unknown[] = listed;
+  return packages.some(
+    (entry) =>
+      packageSourceOf(entry) === source &&
+      isRecord(entry) &&
+      Array.isArray(entry.skills) &&
+      hasEntry(
+        entry.skills.filter((item): item is string => typeof item === 'string'),
+        '-',
+        skillFilePath,
+        packageRoot,
+      ),
+  );
+}
+
 /** Whether the package entry has `"skills": []`, which loads none of its skills. */
 function hasEmptySkillsFilter(doc: SettingsDocument, source: string, skillName: string): boolean {
   const { packages, index } = findPackageEntry(doc, source, skillName);
@@ -720,6 +751,23 @@ export class SkillVisibilityStore {
       )
     ) {
       this.removeEveryExclusion(skill, docFor, skillsByName, excludedByEntry);
+    }
+    // A project autoload: false entry only changes what the user entry of the same
+    // package loads, so a -path there needs a +path here, placed last, to override it.
+    for (const location of skill.locations) {
+      const { exclusion } = location;
+      if (exclusion.kind !== 'package' || exclusion.scope !== SettingsScope.PROJECT) {
+        continue;
+      }
+      const userDoc = docFor({
+        ...location,
+        exclusion: { ...exclusion, scope: SettingsScope.USER },
+      });
+      if (userEntryExcludes(userDoc, exclusion.source, exclusion.packageRoot, location.filePath)) {
+        updateLocationEntries(docFor(location), location, skill.name, (list) =>
+          list.ordered ? withEntry(list, '+', location.filePath) : list.entries,
+        );
+      }
     }
     if (skill.locations.some((location) => location.enabledWithoutExclusions)) {
       return;

@@ -6,6 +6,6 @@ coverage/
 .DS_Store
 .fallow/
 
-# Local agent and tool data that may hold private content.
+
+# Local subagent data that may hold private content.
 .pi-subagents/
-/.sandcastle/
