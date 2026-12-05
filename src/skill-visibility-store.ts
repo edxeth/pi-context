@@ -22,7 +22,13 @@ import { fileURLToPath } from 'node:url';
 import { DisableMode, SettingsScope } from './enums.js';
 import { parseFrontmatter } from './skills.js';
 import { updateTokenBurdenSettingsWhileLocked } from './token-burden-settings.js';
-import type { Settings, SkillInfo, SkillLocation, TokenBurdenSettings } from './types.js';
+import type {
+  Settings,
+  SkillExclusionTarget,
+  SkillInfo,
+  SkillLocation,
+  TokenBurdenSettings,
+} from './types.js';
 import { isRecord } from './utils.js';
 import { withFileLock } from './withFileLock.js';
 
@@ -215,13 +221,32 @@ function namesFile(entryPath: string, skillFilePath: string, baseDir: string): b
 
 type EntrySign = '-' | '+';
 
-/** The exact entry for a skill file: its directory for SKILL.md, else the file; relative to `baseDir` when inside it. */
-function exactEntry(sign: EntrySign, skillFilePath: string, baseDir: string): string {
+/** `child` relative to `parent` when it is strictly inside it, else undefined. */
+function relativeInside(parent: string, child: string): string | undefined {
+  const relative = path.relative(parent, child);
+  return relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative)
+    ? relative
+    : undefined;
+}
+
+/**
+ * The exact entry for a skill file: its directory for SKILL.md, else the file. In a
+ * list with one base dir (a package filter) it is relative to that base when inside
+ * it. A top-level `skills` list is matched against several base dirs (the agent dir
+ * and ~/.agents for the user; .pi and every ancestor .agents for a project, see
+ * addAutoDiscoveredResources in Pi's package-manager.js), where a relative entry
+ * would also name a folder of the same name under another base. There the entry
+ * names only this path: `~/…` under HOME, which Pi expands (normalizeExactPattern
+ * calls normalizePath in Pi's utils/paths.js), else absolute.
+ */
+function exactEntry(sign: EntrySign, skillFilePath: string, list: EntryList): string {
   const resolved = path.normalize(path.resolve(skillFilePath));
   const subject = path.basename(resolved) === 'SKILL.md' ? path.dirname(resolved) : resolved;
-  const relative = path.relative(baseDir, subject);
-  const inside = relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative);
-  return `${sign}${inside ? relative : subject}`;
+  if (list.singleBase) {
+    return `${sign}${relativeInside(list.baseDir, subject) ?? subject}`;
+  }
+  const underHome = relativeInside(os.homedir(), subject);
+  return `${sign}${underHome === undefined ? subject : `~/${toPosixPath(underHome)}`}`;
 }
 
 function hasEntry(
@@ -244,6 +269,8 @@ interface EntryList {
   entries: string[];
   baseDir: string;
   ordered: boolean;
+  /** Pi matches the list against `baseDir` alone (a package filter), not several base dirs. */
+  singleBase: boolean;
 }
 
 function lastEntryNames(list: EntryList, sign: EntrySign, skillFilePath: string): boolean {
@@ -263,7 +290,7 @@ function withEntry(list: EntryList, sign: EntrySign, skillFilePath: string): str
   const decided = list.ordered
     ? lastEntryNames(list, sign, skillFilePath)
     : hasEntry(list.entries, sign, skillFilePath, list.baseDir);
-  return decided ? list.entries : [...list.entries, exactEntry(sign, skillFilePath, list.baseDir)];
+  return decided ? list.entries : [...list.entries, exactEntry(sign, skillFilePath, list)];
 }
 
 /**
@@ -277,6 +304,18 @@ function withoutEntry(list: EntryList, sign: EntrySign, skillFilePath: string): 
   return list.entries.filter(
     (entry) => !(entry.startsWith(sign) && namesFile(entry.slice(1), skillFilePath, list.baseDir)),
   );
+}
+
+/**
+ * Remove only the entry `withEntry` writes for the file, in the form it writes it.
+ * In an ordered list only a last such entry goes, as in `withoutEntry`.
+ */
+function withoutWrittenEntry(list: EntryList, sign: EntrySign, skillFilePath: string): string[] {
+  const written = exactEntry(sign, skillFilePath, list);
+  if (list.ordered) {
+    return list.entries.at(-1) === written ? list.entries.slice(0, -1) : list.entries;
+  }
+  return list.entries.filter((entry) => entry !== written);
 }
 
 function sameEntries(a: readonly string[], b: readonly string[]): boolean {
@@ -370,6 +409,34 @@ function updatePackageSkills(
   doc.changed = true;
 }
 
+/** The list Pi reads the exact entries of one skill location from, as it is now. */
+function readLocationEntries(
+  doc: SettingsDocument,
+  location: SkillLocation,
+  skillName: string,
+): EntryList {
+  let read: EntryList | undefined;
+  updateLocationEntries(doc, location, skillName, (list) => {
+    read = list;
+    return list.entries;
+  });
+  if (!read) {
+    throw new Error(`Cannot read the skill entries for ${location.filePath} in ${doc.path}`);
+  }
+  return read;
+}
+
+/** Whether Pi reads both locations' exact entries from the same list. */
+function sameEntryList(a: SkillExclusionTarget, b: SkillExclusionTarget): boolean {
+  if (a.scope !== b.scope) {
+    return false;
+  }
+  if (a.kind === 'settings' || b.kind === 'settings') {
+    return a.kind === b.kind;
+  }
+  return a.source === b.source;
+}
+
 /** Change the list Pi reads the exact entries of one skill location from. */
 function updateLocationEntries(
   doc: SettingsDocument,
@@ -380,11 +447,11 @@ function updateLocationEntries(
   const { exclusion } = location;
   if (exclusion.kind === 'package') {
     updatePackageSkills(doc, exclusion.source, skillName, (entries, ordered) =>
-      update({ entries, baseDir: exclusion.packageRoot, ordered }),
+      update({ entries, baseDir: exclusion.packageRoot, ordered, singleBase: true }),
     );
   } else {
     updateTopLevelSkills(doc, (entries) =>
-      update({ entries, baseDir: exclusion.baseDir, ordered: false }),
+      update({ entries, baseDir: exclusion.baseDir, ordered: false, singleBase: false }),
     );
   }
 }
@@ -560,7 +627,7 @@ export class SkillVisibilityStore {
         if (newMode === DisableMode.DISABLED) {
           this.exclude(skill, docFor);
         } else {
-          this.include(skill, newMode, docFor);
+          this.include(skill, newMode, docFor, skillsByName);
         }
       }
       if (newMode !== DisableMode.DISABLED) {
@@ -615,20 +682,45 @@ export class SkillVisibilityStore {
   }
 
   /**
-   * Enabled or Manual from Disabled: remove the `-path` entries of every file. When
-   * a `!pattern`, a package include filter or `[]` would still exclude every file,
-   * add a `+path` for the first file that can take one, as `pi config` does. A
-   * package's `"skills": []` never gets an entry.
+   * Enabled or Manual from Disabled. First remove the `-path` entries in the form
+   * Disabled writes them; when Pi then loads a file of the skill, every other entry
+   * stays, such as one the user wrote to keep out another copy of a duplicate name.
+   * Otherwise remove every `-path` entry that names a file of the skill; a relative
+   * one can also name another skill's file under another base dir, which then gets
+   * an exact `-path` of its own so that it stays out. When a `!pattern`, a package
+   * include filter or `[]` would still exclude every file, add a `+path` for the
+   * first file that can take one, as `pi config` does. A package's `"skills": []`
+   * never gets an entry.
    */
   private include(
     skill: SkillInfo,
     newMode: DisableMode,
     docFor: (location: SkillLocation) => SettingsDocument,
+    skillsByName: Map<string, SkillInfo>,
   ): void {
-    for (const location of skill.locations) {
-      updateLocationEntries(docFor(location), location, skill.name, (list) =>
-        withoutEntry(list, '-', location.filePath),
-      );
+    const restored = skill.locations.filter((location) => {
+      let removed = false;
+      updateLocationEntries(docFor(location), location, skill.name, (list) => {
+        const next = withoutWrittenEntry(list, '-', location.filePath);
+        removed = next.length < list.entries.length;
+        return next;
+      });
+      return removed;
+    });
+    // In an ordered list the last entry that names a file decides; patterns are not
+    // matched here, so a -path that is not last counts as overridden.
+    const excludedByEntry = (location: SkillLocation, name: string): boolean => {
+      const list = readLocationEntries(docFor(location), location, name);
+      return list.ordered
+        ? lastEntryNames(list, '-', location.filePath)
+        : hasEntry(list.entries, '-', location.filePath, list.baseDir);
+    };
+    if (
+      !restored.some(
+        (location) => location.enabledWithoutExclusions && !excludedByEntry(location, skill.name),
+      )
+    ) {
+      this.removeEveryExclusion(skill, docFor, skillsByName, excludedByEntry);
     }
     if (skill.locations.some((location) => location.enabledWithoutExclusions)) {
       return;
@@ -648,6 +740,38 @@ export class SkillVisibilityStore {
     );
   }
 
+  /** Remove every `-path` that names a file of the skill, keeping other skills' files out. */
+  private removeEveryExclusion(
+    skill: SkillInfo,
+    docFor: (location: SkillLocation) => SettingsDocument,
+    skillsByName: Map<string, SkillInfo>,
+    excludedByEntry: (location: SkillLocation, name: string) => boolean,
+  ): void {
+    // Files of other skills that Pi reads from the same lists and that a -path keeps out now.
+    const keptOut = [...skillsByName.values()]
+      .filter((other) => other.name !== skill.name)
+      .flatMap((other) =>
+        other.locations
+          .filter(
+            (location) =>
+              location.enabledWithoutExclusions &&
+              skill.locations.some((own) => sameEntryList(own.exclusion, location.exclusion)),
+          )
+          .map((location) => ({ name: other.name, location })),
+      )
+      .filter(({ name, location }) => excludedByEntry(location, name));
+    for (const location of skill.locations) {
+      updateLocationEntries(docFor(location), location, skill.name, (list) =>
+        withoutEntry(list, '-', location.filePath),
+      );
+    }
+    for (const { name, location } of keptOut) {
+      updateLocationEntries(docFor(location), location, name, (list) =>
+        withEntry(list, '-', location.filePath),
+      );
+    }
+  }
+
   /**
    * Earlier versions wrote every `-path` into the user settings, where Pi ignores
    * it for project and package skills; drop those entries for this skill.
@@ -659,7 +783,11 @@ export class SkillVisibilityStore {
         continue;
       }
       updateTopLevelSkills(userDoc, (entries) =>
-        withoutEntry({ entries, baseDir: this.agentDir, ordered: false }, '-', location.filePath),
+        withoutEntry(
+          { entries, baseDir: this.agentDir, ordered: false, singleBase: false },
+          '-',
+          location.filePath,
+        ),
       );
     }
   }

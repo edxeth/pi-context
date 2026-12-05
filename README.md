@@ -209,7 +209,17 @@ settings) goes to `~/.pi/agent/settings.json`, a project skill's (`.pi/skills`,
 `.agents/skills`, or a path in the project's settings) to the project's
 `.pi/settings.json`, which Pi reads only in a trusted project, and a package
 skill's to the `skills` filter of that package's entry, as `pi config` does.
-Enabled or Manual removes that entry again; when a pattern or filter would
+In the user or project settings the entry is the skill's full path (`~/…`
+under your home directory, which Pi expands), because Pi matches a relative
+entry there against each skill folder of that scope (`~/.pi/agent` and
+`~/.agents` for the user; the project's `.pi` and every `.agents` from the
+project up to its Git root for a project), so it would also catch a folder of
+the same name under another of them. In a package filter the entry is relative
+to the package. Enabled or Manual removes that entry again. For a skill name
+that several files provide, it first removes only the entries Disabled wrote,
+so an entry you wrote to keep out another copy stays. A relative entry it
+removes that also names another skill's folder is replaced by that folder's
+full path, so the other skill stays out. When a pattern or filter would
 still leave the skill out, it also adds a `+path` entry, as `pi config` does. A
 package's `"skills": []` is never changed: Enabled on one of its skills fails
 with a message. A settings file that a save leaves empty is removed.

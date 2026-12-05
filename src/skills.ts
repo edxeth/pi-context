@@ -226,7 +226,10 @@ function readRawSkill(filePath: string): RawSkill | undefined {
     const content = fs.readFileSync(filePath, 'utf8');
     const parentDirName = path.basename(path.dirname(filePath));
     const { name, description, disableModelInvocation } = parseFrontmatter(content, parentDirName);
-    return description ? { name, description, filePath, disableModelInvocation } : undefined;
+    // Pi's loader skips a skill whose description is empty after trimming.
+    return description.trim() === ''
+      ? undefined
+      : { name, description, filePath, disableModelInvocation };
   } catch {
     // Pi skips a skill file it cannot read, too.
     return undefined;

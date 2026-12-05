@@ -163,7 +163,8 @@ async function expectDisableRoundTrip(s: Sandbox, name: string): Promise<void> {
   expect(loaded.map((entry) => entry.split(' ')[0])).toContain(name);
 
   await save(s, name, DisableMode.DISABLED);
-  expect(await piSkillNames(s)).not.toContain(name);
+  // Only that skill goes.
+  expect(await piSkills(s)).toStrictEqual(loaded.filter((entry) => !entry.startsWith(`${name} `)));
   expect(await modeOf(s, name)).toBe(DisableMode.DISABLED);
 
   await save(s, name, DisableMode.ENABLED);
@@ -272,7 +273,9 @@ describe('~/.agents/skills when the project ancestor walk reaches HOME', () => {
     const s = sandbox({ project: 'under-home-no-git' });
     writeSkillDir(path.join(s.home, '.agents', 'skills', 'zz-home-agents'), 'zz-home-agents');
     await save(s, 'zz-home-agents', DisableMode.DISABLED);
-    expect(loadSettings(s.globalSettingsPath).skills).toStrictEqual(['-skills/zz-home-agents']);
+    expect(loadSettings(s.globalSettingsPath).skills).toStrictEqual([
+      '-~/.agents/skills/zz-home-agents',
+    ]);
     expect(fs.existsSync(s.projectSettingsPath)).toBe(false);
   });
 });
@@ -390,7 +393,10 @@ describe('entries pi config writes for .agents skills', () => {
 
     await save(s, 'zz-x', DisableMode.ENABLED);
     expect(await piSkillNames(s)).toStrictEqual(['zz-x']);
-    expect(loadSettings(s.globalSettingsPath).skills).toStrictEqual(['!zz-*', '+skills/zz-x']);
+    expect(loadSettings(s.globalSettingsPath).skills).toStrictEqual([
+      '!zz-*',
+      '+~/.pi/agent/skills/zz-x',
+    ]);
 
     await save(s, 'zz-x', DisableMode.DISABLED);
     expect(await piSkillNames(s)).toStrictEqual([]);
@@ -437,6 +443,95 @@ describe('no residue in the project', () => {
   });
 });
 
+// F9: Pi matches a top-level `skills` list against several base dirs (user: the agent
+// dir and ~/.agents; project: .pi and every ancestor .agents), so a relative entry can
+// name a skill folder of the same name under another base dir.
+describe('a skill folder of the same name under another base dir', () => {
+  function userPair(s: Sandbox): void {
+    writeSkillDir(path.join(s.agentDir, 'skills', 'review'), 'zz-pi-review');
+    writeSkillDir(path.join(s.home, '.agents', 'skills', 'review'), 'zz-agents-review');
+  }
+
+  it('user: Disabled on the ~/.agents skill keeps the <agentDir>/skills skill', async () => {
+    const s = sandbox();
+    userPair(s);
+    writeJson(s.globalSettingsPath, { theme: 'dark' });
+    expect(await piSkillNames(s)).toStrictEqual(['zz-agents-review', 'zz-pi-review']);
+
+    await expectDisableRoundTrip(s, 'zz-agents-review');
+  });
+
+  it('project: Disabled on the .agents skill keeps the .pi/skills skill', async () => {
+    const s = sandbox();
+    writeSkillDir(path.join(s.project, '.pi', 'skills', 'review'), 'zz-pi-review');
+    writeSkillDir(path.join(s.project, '.agents', 'skills', 'review'), 'zz-agents-review');
+    expect(await piSkillNames(s)).toStrictEqual(['zz-agents-review', 'zz-pi-review']);
+
+    await expectDisableRoundTrip(s, 'zz-agents-review');
+  });
+
+  it('writes the user entry relative to HOME, which Pi expands', async () => {
+    const s = sandbox();
+    userPair(s);
+    await save(s, 'zz-agents-review', DisableMode.DISABLED);
+    // Pi expands a leading ~/ in exact entries (normalizePath in Pi's utils/paths.js).
+    expect(loadSettings(s.globalSettingsPath).skills).toStrictEqual(['-~/.agents/skills/review']);
+  });
+
+  it('user: Enabled on one !pattern-excluded skill loads only that skill', async () => {
+    const s = sandbox();
+    userPair(s);
+    writeJson(s.globalSettingsPath, { skills: ['!review'] });
+    expect(await piSkillNames(s)).toStrictEqual([]);
+
+    await save(s, 'zz-agents-review', DisableMode.ENABLED);
+    expect(await piSkillNames(s)).toStrictEqual(['zz-agents-review']);
+
+    await save(s, 'zz-agents-review', DisableMode.DISABLED);
+    expect(await piSkillNames(s)).toStrictEqual([]);
+  });
+
+  it('user: Enabled through a relative entry that names both keeps the other one out', async () => {
+    const s = sandbox();
+    userPair(s);
+    // The form pi config writes; Pi applies it under both base dirs.
+    writeJson(s.globalSettingsPath, { skills: ['-skills/review/SKILL.md'] });
+    expect(await piSkillNames(s)).toStrictEqual([]);
+
+    await save(s, 'zz-agents-review', DisableMode.ENABLED);
+    expect(await piSkillNames(s)).toStrictEqual(['zz-agents-review']);
+    expect(await modeOf(s, 'zz-pi-review')).toBe(DisableMode.DISABLED);
+  });
+
+  // The author's own layout: <agentDir>/skills is a symlink to ~/.agents/skills.
+  it('user: works when <agentDir>/skills is a symlink to ~/.agents/skills', async () => {
+    const s = sandbox();
+    writeSkillDir(path.join(s.home, '.agents', 'skills', 'zz-linked'), 'zz-linked');
+    writeSkillDir(path.join(s.home, '.agents', 'skills', 'zz-other'), 'zz-other');
+    fs.symlinkSync(path.join(s.home, '.agents', 'skills'), path.join(s.agentDir, 'skills'));
+    writeJson(s.globalSettingsPath, { theme: 'dark' });
+    expect(await piSkillNames(s)).toStrictEqual(['zz-linked', 'zz-other']);
+
+    await expectDisableRoundTrip(s, 'zz-linked');
+  });
+});
+
+// F11: with two skills of the same name, Enabled takes out what Disabled wrote, not an
+// entry the user wrote for another copy.
+describe('duplicate skill names', () => {
+  it('Disabled then Enabled keeps a hand-written -path that excludes another copy', async () => {
+    const s = sandbox();
+    writeSkillDir(path.join(s.project, '.pi', 'skills', 'zz-dup'), 'zz-dup');
+    writeSkillDir(path.join(s.agentDir, 'skills', 'zz-dup'), 'zz-dup');
+    writeJson(s.projectSettingsPath, { skills: ['-skills/zz-dup'] });
+    expect(await piSkills(s)).toStrictEqual([
+      `zz-dup ${path.join(s.agentDir, 'skills', 'zz-dup', 'SKILL.md')}`,
+    ]);
+
+    await expectDisableRoundTrip(s, 'zz-dup');
+  });
+});
+
 // ---------------------------------------------------------------------------
 // F3: property test over generated starting settings
 // ---------------------------------------------------------------------------
@@ -457,6 +552,12 @@ function propertyLayout(s: Sandbox): { pkgA: string; pkgB: string; userExtra: st
   writeSkillDir(path.join(s.project, '.pi', 'skills', 'zz-p1'), 'zz-p1');
   writeSkillDir(path.join(s.project, '.agents', 'skills', 'zz-pa1'), 'zz-pa1');
   writeSkillDir(path.join(s.project, 'custom', 'zz-c1'), 'zz-c1');
+  // Same folder name under two base dirs of one settings list, different skills.
+  writeSkillDir(path.join(s.home, '.agents', 'skills', 'zz-u2'), 'zz-hpair');
+  writeSkillDir(path.join(s.project, '.agents', 'skills', 'zz-p1'), 'zz-ppair');
+  // One skill name in the project, the user agent dir and a package.
+  writeSkillDir(path.join(s.project, '.pi', 'skills', 'zz-dup'), 'zz-dup');
+  writeSkillDir(path.join(s.agentDir, 'skills', 'zz-dup'), 'zz-dup');
   const userExtra = path.join(s.root, 'user-extra');
   writeSkillDir(path.join(userExtra, 'zz-e1'), 'zz-e1');
   const pkgA = path.join(s.root, 'pkg-a');
@@ -464,7 +565,7 @@ function propertyLayout(s: Sandbox): { pkgA: string; pkgB: string; userExtra: st
   for (const name of ['zz-ka', 'zz-kb', 'zz-kc']) {
     writeSkillDir(path.join(pkgA, 'skills', name), name);
   }
-  for (const name of ['zz-ma', 'zz-mb']) {
+  for (const name of ['zz-ma', 'zz-mb', 'zz-dup']) {
     writeSkillDir(path.join(pkgB, 'skills', name), name);
   }
   return { pkgA, pkgB, userExtra };
@@ -510,7 +611,13 @@ const PACKAGE_A_FILTERS = [
   '-skills/zz-kb',
   '+skills/zz-kc',
 ];
-const PACKAGE_B_FILTERS = ['skills/zz-ma', '!zz-m*', '-skills/zz-mb', '+skills/zz-mb'];
+const PACKAGE_B_FILTERS = [
+  'skills/zz-ma',
+  '!zz-m*',
+  '-skills/zz-mb',
+  '+skills/zz-mb',
+  '-skills/zz-dup/SKILL.md',
+];
 
 /** How a settings file is formatted on disk: Pi's own format, or another one. */
 type FileFormat = 'pi' | 'other';
@@ -560,6 +667,35 @@ function sameMeaningSettings(text: string): Record<string, unknown> | undefined 
   return Object.keys(next).length === 0 ? undefined : next;
 }
 
+/**
+ * Enabled on a skill that starts Disabled: Pi then loads it and changes no other skill,
+ * and Disabled again gives back the skills Pi loaded at the start. Only a package's
+ * `"skills": []` refuses Enabled, and then nothing is written.
+ */
+async function expectEnabledFromDisabled(
+  s: Sandbox,
+  chosen: SkillInfo,
+  byName: Map<string, SkillInfo>,
+  before: { global?: string; project?: string },
+  loadedBefore: string[],
+): Promise<void> {
+  try {
+    store(s).applyChanges(new Map([[chosen.name, DisableMode.ENABLED]]), byName);
+  } catch (error) {
+    expect(String(error)).toMatch(/"skills": \[\]/);
+    expect(settingsTexts(s)).toStrictEqual(before);
+    return;
+  }
+  const isChosen = (entry: string): boolean => entry.startsWith(`${chosen.name} `);
+  const enabled = await piSkills(s);
+  expect(enabled.some(isChosen)).toBe(true);
+  expect(enabled.filter((entry) => !isChosen(entry))).toStrictEqual(loadedBefore);
+  expect(await modeOf(s, chosen.name)).toBe(DisableMode.ENABLED);
+
+  store(s).applyChanges(new Map([[chosen.name, DisableMode.DISABLED]]), (await discover(s)).byName);
+  expect(await piSkills(s)).toStrictEqual(loadedBefore);
+}
+
 describe('property: Disabled removes only that skill, Enabled restores the settings', () => {
   it('holds for generated user, project and package settings', async () => {
     const s = sandbox();
@@ -573,6 +709,8 @@ describe('property: Disabled removes only that skill, Enabled restores the setti
       '!zz-ha*',
       '+skills/zz-ha2',
       '-skills/zz-uroot.md',
+      '-skills/zz-u2/SKILL.md',
+      '-skills/zz-dup',
       userExtra,
       '!zz-e1',
       `+${path.join(userExtra, 'zz-e1')}`,
@@ -583,6 +721,8 @@ describe('property: Disabled removes only that skill, Enabled restores the setti
       '+skills/zz-p1',
       '-skills/zz-pa1',
       '!zz-pa1',
+      '-skills/zz-dup',
+      '!zz-dup',
       '../custom',
       '!zz-c*',
       '+../custom/zz-c1',
@@ -637,11 +777,9 @@ describe('property: Disabled removes only that skill, Enabled restores the setti
           const loadedBefore = await piSkills(s);
 
           const opened = await discover(s);
-          const candidates = opened.skills.filter((skill) => skill.mode !== DisableMode.DISABLED);
-          fc.pre(candidates.length > 0);
-          const chosen: SkillInfo | undefined = candidates[input.pick % candidates.length];
+          const chosen: SkillInfo | undefined = opened.skills[input.pick % opened.skills.length];
           if (!chosen) {
-            return;
+            throw new Error('The property layout has no skills');
           }
           // Discovery agrees with Pi on what loads.
           expect(
@@ -651,6 +789,11 @@ describe('property: Disabled removes only that skill, Enabled restores the setti
               (a, b) => a.localeCompare(b),
             ),
           );
+
+          if (chosen.mode === DisableMode.DISABLED) {
+            await expectEnabledFromDisabled(s, chosen, opened.byName, before, loadedBefore);
+            return;
+          }
 
           store(s).applyChanges(new Map([[chosen.name, DisableMode.DISABLED]]), opened.byName);
           expect(await piSkills(s)).toStrictEqual(
@@ -688,7 +831,7 @@ describe('property: Disabled removes only that skill, Enabled restores the setti
           }
         },
       ),
-      { numRuns: 100 },
+      { numRuns: 300 },
     );
   }, 240_000);
 });

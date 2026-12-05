@@ -202,6 +202,23 @@ describe('loadAllSkills()', () => {
     expect(await names(false)).toEqual(['user-skill']);
   });
 
+  // Pi's loader skips a SKILL.md whose description is missing or only whitespace
+  // (loadSkillFromFile in Pi's skills.js), so the overlay must not list it.
+  it('skips skills without a description, as Pi does', async () => {
+    const l = layout();
+    writeSkill(path.join(l.agentDir, 'skills', 'no-desc'), 'name: no-desc\n');
+    writeSkill(
+      path.join(l.agentDir, 'skills', 'blank-desc'),
+      'name: blank-desc\ndescription: "  "\n',
+    );
+    writeSkill(
+      path.join(l.agentDir, 'skills', 'with-desc'),
+      'name: with-desc\ndescription: Does it\n',
+    );
+
+    expect([...(await discover(l)).keys()]).toStrictEqual(['with-desc']);
+  });
+
   it('should deduplicate skills by name (first wins)', async () => {
     const l = layout();
     const first = writeSkill(
