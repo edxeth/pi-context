@@ -33,7 +33,7 @@
     "test": "vitest run",
     "test:e2e": "vitest run --config vitest.config.e2e.ts",
     "deadcode": "fallow dead-code",
-    "duplicates": "fallow dupes",
+    "duplicates": "fallow dupes --fail-on-issues",
     "health": "fallow health",
     "check": "pnpm run lint && pnpm run typecheck && pnpm run format:check && pnpm run deadcode && pnpm run duplicates && pnpm run test",
     "fix": "pnpm run lint:fix && pnpm run format",

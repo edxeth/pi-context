@@ -5,3 +5,7 @@ coverage/
 *.log
 .DS_Store
 .fallow/
+
+# Local agent and tool data that may hold private content.
+.pi-subagents/
+/.sandcastle/
