@@ -264,21 +264,28 @@ export async function loadAllSkills(
     projectTrusted: options.projectTrusted,
   });
   const resolved = await resolveSkillFiles(settingsManager, options);
-  // The same resolution without any -path entry: whether each file loads once its
-  // own exclusions are gone, so that Enabled knows when it also needs a +path.
-  const withoutExclusionsManager = SettingsManager.fromStorage(
-    fixedSettingsStorage(
-      settingsWithoutExclusions(settingsManager.getGlobalSettings()),
-      settingsWithoutExclusions(settingsManager.getProjectSettings()),
-    ),
-    { projectTrusted: options.projectTrusted },
-  );
-  const enabledWithoutExclusions = new Map(
-    (await resolveSkillFiles(withoutExclusionsManager, options)).map((resource) => [
-      resource.path,
-      resource.enabled,
-    ]),
-  );
+  // The same resolution without the -path entries of one settings file: whether each
+  // file of that scope loads once its own exclusions are gone, so that Enabled knows
+  // when it also needs a +path. The other file keeps its entries, as it does on a save:
+  // Pi applies a project `autoload: false` package entry over the user entry of the
+  // same package, whose -path then still decides.
+  const global = settingsManager.getGlobalSettings();
+  const project = settingsManager.getProjectSettings();
+  const enabledWithout = async (
+    globalSettings: PiSettings,
+    projectSettings: PiSettings,
+  ): Promise<Map<string, boolean>> => {
+    const manager = SettingsManager.fromStorage(
+      fixedSettingsStorage(globalSettings, projectSettings),
+      { projectTrusted: options.projectTrusted },
+    );
+    const resources = await resolveSkillFiles(manager, options);
+    return new Map(resources.map((resource) => [resource.path, resource.enabled]));
+  };
+  const enabledWithoutExclusions = {
+    [SettingsScope.USER]: await enabledWithout(settingsWithoutExclusions(global), project),
+    [SettingsScope.PROJECT]: await enabledWithout(global, settingsWithoutExclusions(project)),
+  };
 
   const located: ResolvedSkill[] = [];
   const visitedRealPaths = new Set<string>();
@@ -297,7 +304,8 @@ export async function loadAllSkills(
     located.push({
       ...raw,
       enabled: resource.enabled,
-      enabledWithoutExclusions: enabledWithoutExclusions.get(resource.path) ?? false,
+      enabledWithoutExclusions:
+        enabledWithoutExclusions[exclusion.scope].get(resource.path) ?? false,
       exclusion,
     });
   }

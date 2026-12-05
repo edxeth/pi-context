@@ -364,6 +364,21 @@ describe('package skill filters, read as Pi reads them', () => {
     expect(await piSkillNames(s)).toStrictEqual(loadedBefore);
   });
 
+  // Pi matches the two entries by package identity, not by how the source is spelled.
+  it('enables it too when the project entry spells the package source differently', async () => {
+    const s = sandbox();
+    const pkg = packageWithThreeSkills(s);
+    const relative = path.relative(path.join(s.project, '.pi'), pkg);
+    writeJson(s.globalSettingsPath, { packages: [{ source: pkg, skills: ['-skills/zz-b'] }] });
+    writeJson(s.projectSettingsPath, {
+      packages: [{ source: relative, autoload: false, skills: ['-skills/zz-b'] }],
+    });
+    expect(await piSkillNames(s)).toStrictEqual(['zz-a', 'zz-c']);
+
+    await save(s, 'zz-b', DisableMode.ENABLED);
+    expect(await piSkillNames(s)).toStrictEqual(['zz-a', 'zz-b', 'zz-c']);
+  });
+
   // Enabled on a skill a filter leaves out adds the +path `pi config` would, and Disabled takes it out of the load again.
   it('enables a skill an include-only filter leaves out with a +path', async () => {
     const s = sandbox();
