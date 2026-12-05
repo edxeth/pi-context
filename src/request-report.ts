@@ -201,15 +201,30 @@ function keepsHead(input: RequestReportInput): boolean {
   return input.forcedPrompt === undefined && input.inPlaceSystemMessages;
 }
 
-/** The leading system message of a transcript: the head an in-place request keeps. */
-function headOf(messages: RequestReportInput['requestMessages']): SystemMessage | undefined {
-  const first = messages[0];
-  return first && isSystemMessage(first) ? first : undefined;
+/**
+ * Index of a transcript's first system message: the head an in-place request keeps, -1
+ * when there is none. Pi appends its first prompt to the messages of the first run, so
+ * messages saved before that run (a `/skill:` message, an extension's message) come before
+ * it; the head is then not the leading message.
+ */
+export function headIndex(messages: readonly { readonly role: string }[]): number {
+  return messages.findIndex((message) => message.role === 'system');
 }
 
-/** The system messages after the head: the patches an in-place request sends. */
-function patchesOf(messages: RequestReportInput['requestMessages']): SystemMessage[] {
-  return messages.slice(headOf(messages) ? 1 : 0).filter((message) => isSystemMessage(message));
+/** The first system message of a transcript: the head an in-place request keeps. */
+function headOf(messages: RequestReportInput['requestMessages']): SystemMessage | undefined {
+  const head = messages[headIndex(messages)];
+  return head && isSystemMessage(head) ? head : undefined;
+}
+
+/** The system messages after the head, with their indices: the patches an in-place request sends. */
+function patchesOf(
+  messages: RequestReportInput['requestMessages'],
+): { readonly patch: SystemMessage; readonly index: number }[] {
+  const head = headIndex(messages);
+  return messages.flatMap((message, index) =>
+    index > head && isSystemMessage(message) ? [{ patch: message, index }] : [],
+  );
 }
 
 /** The names of the sections a patch replaces, adds or removes. */
@@ -244,10 +259,12 @@ export function piHeadSections(
   const patched = patchedNames(patches);
   const isPis = (name: string): boolean => name in piSections || PI_SECTION_NAMES.has(name);
   const reverted = [...patched].filter((name) => isPis(name));
-  if (reverted.length === 0) {
+  // Without the saved head there is no older rendering to revert to: Pi's current one is
+  // closer to the head than none.
+  if (reverted.length === 0 || !savedHead) {
     return { ...piSections };
   }
-  const head = savedHead?.sections ?? {};
+  const head = savedHead.sections ?? {};
   const sections = new Map<string, string>();
   // The head's order, then Pi's sections the head lacks, in Pi's order.
   for (const name of [...Object.keys(head), ...Object.keys(piSections)]) {
@@ -263,42 +280,277 @@ export function piHeadSections(
 }
 
 /** The system texts the request sends: one replayed prompt, or the head plus each update. */
-function systemPieces(input: RequestReportInput, requestPrompt: string): string[] {
+function systemPieces(
+  input: RequestReportInput,
+  requestPrompt: string,
+  headAsUpdate: boolean,
+): string[] {
   if (!keepsHead(input)) {
     return requestPrompt ? [requestPrompt] : [];
   }
+  const head = headIndex(input.requestMessages);
   return input.requestMessages.flatMap((message, index): string[] => {
     if (!isSystemMessage(message)) {
       return [];
     }
-    const text = index === 0 ? getSystemMessageText(message) : renderSystemMessageUpdate(message);
+    const text =
+      index === head && !headAsUpdate
+        ? getSystemMessageText(message)
+        : renderSystemMessageUpdate(message);
     return text ? [text] : [];
   });
 }
 
-/** What a patch changes, by section: `Updated <skills>`, `Removed <docs>`, `Added text`. */
-function patchLabel(patch: SystemMessage): string {
-  const changes = Object.entries(patch.sections ?? {}).map(([name, text]) =>
-    text === null ? `Removed ${partName(name)}` : `Updated ${partName(name)}`,
-  );
-  return [...(contentText(patch.content) ? ['Added text'] : []), ...changes].join(', ');
+/**
+ * Whether an in-place request sends its head as an update, with a header per section:
+ * pi-ai does so for a head that is not the transcript's leading message. A handler after
+ * pi-token-burden's can still move the head first (pi-better-skills does, after its skill
+ * messages), and edit its sections; a payload shows which: an update starts with the
+ * header of the head's first section.
+ */
+function sendsHeadAsUpdate(input: RequestReportInput): boolean {
+  const head = headOf(input.requestMessages);
+  if (!keepsHead(input) || !head || headIndex(input.requestMessages) === 0) {
+    return false;
+  }
+  if (!input.payload) {
+    return true;
+  }
+  const opening = renderSystemMessageUpdate({
+    ...head,
+    sections: Object.fromEntries(Object.entries(head.sections ?? {}).slice(0, 1)),
+  });
+  return input.payload.system.some((text) => text.startsWith(opening));
 }
 
-/** The Prompt updates row: each patch an in-place request sends, as sent. */
-function promptUpdatesSection(patches: readonly SystemMessage[]): PromptSection | undefined {
-  const children = patches.flatMap((patch): PromptSectionChild[] => {
-    const text = renderSystemMessageUpdate(patch);
-    return text
-      ? [
-          {
-            label: patchLabel(patch),
-            chars: text.length,
-            tokens: estimateTokens(text),
-            content: text,
-          },
-        ]
+/** `count` and the singular or plural noun. */
+function counted(count: number, singular: string, plural: string): string {
+  return `${String(count)} ${count === 1 ? singular : plural}`;
+}
+
+/** Up to three names, then how many more. */
+function nameList(names: readonly string[]): string {
+  const shown = names.slice(0, 3).join(', ');
+  return names.length > 3 ? `${shown} +${String(names.length - 3)} more` : shown;
+}
+
+/** Lines of `after` not in `before` and lines of `before` not in `after`, by count. */
+function lineChange(before: string, after: string): string {
+  const remaining = new Map<string, number>();
+  for (const line of before.split('\n')) {
+    remaining.set(line, (remaining.get(line) ?? 0) + 1);
+  }
+  let added = 0;
+  for (const line of after.split('\n')) {
+    const left = remaining.get(line) ?? 0;
+    if (left > 0) {
+      remaining.set(line, left - 1);
+    } else {
+      added += 1;
+    }
+  }
+  const removed = [...remaining.values()].reduce((sum, left) => sum + left, 0);
+  if (added === 0 && removed === 0) {
+    return before === after ? 'same text' : 'lines reordered';
+  }
+  return `${counted(added, 'line', 'lines')} added, ${String(removed)} removed`;
+}
+
+/** One `<skill>` entry of Pi's catalog, as raw text. */
+interface CatalogEntry {
+  readonly text: string;
+  readonly description: string;
+  readonly location: string;
+}
+
+/** The catalog's entries by skill name, and its text outside them. */
+function catalogEntries(section: string): { entries: Map<string, CatalogEntry>; rest: string } {
+  const entries = new Map<string, CatalogEntry>();
+  // An entry owns its indent and line break, so adding or removing one leaves the rest equal.
+  const rest = section.replaceAll(/[ \t]*<skill>([\s\S]*?)<\/skill>\n?/g, (text, inner: string) => {
+    const field = (tag: string): string =>
+      new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`).exec(inner)?.[1] ?? '';
+    entries.set(field('name').trim(), {
+      text,
+      description: field('description'),
+      location: field('location'),
+    });
+    return '';
+  });
+  return { entries, rest };
+}
+
+/** Whether two texts differ only in whitespace. */
+const sameBesidesWhitespace = (left: string, right: string): boolean =>
+  left.replaceAll(/\s+/g, '') === right.replaceAll(/\s+/g, '');
+
+/** A change as a short row label and the sentence the drill-in note gives for it. */
+interface Change {
+  readonly label: string;
+  /** The change with the names it concerns; only when the label leaves them out. */
+  readonly detail?: string;
+}
+
+/** Skills that changed one way: their names, the nouns for a count and the verb. */
+interface SkillGroup {
+  readonly names: readonly string[];
+  /** Nouns for the row label and for the note. */
+  readonly short: readonly [string, string];
+  readonly long: readonly [string, string];
+  readonly verb: string;
+}
+
+/**
+ * What a `<skills>` patch changed, by skill: added, removed, descriptions, locations and
+ * the catalog's own text, in counts (`short`) and with names (`long`); undefined when the
+ * sections are not two catalogs.
+ */
+function skillsChange(before: string, after: string): { short: string; long: string } | undefined {
+  const old = catalogEntries(before);
+  const now = catalogEntries(after);
+  if (old.entries.size === 0 && now.entries.size === 0) {
+    return undefined;
+  }
+  const pairs = [...now.entries].flatMap(([name, entry]) => {
+    const previous = old.entries.get(name);
+    return previous && previous.text !== entry.text
+      ? [{ name, before: previous, after: entry }]
       : [];
   });
+  const added = [...now.entries.keys()].filter((name) => !old.entries.has(name));
+  const removed = [...old.entries.keys()].filter((name) => !now.entries.has(name));
+  const descriptions = pairs.filter((pair) => pair.before.description !== pair.after.description);
+  const locations = pairs.filter((pair) => pair.before.location !== pair.after.location);
+  const others = pairs.filter((pair) => !descriptions.includes(pair) && !locations.includes(pair));
+  const skill: [string, string] = ['skill', 'skills'];
+  const all: SkillGroup[] = [
+    { names: added, short: skill, long: skill, verb: 'added' },
+    { names: removed, short: skill, long: skill, verb: 'removed' },
+    {
+      names: descriptions.map((pair) => pair.name),
+      short: ['description', 'descriptions'],
+      long: ['skill description', 'skill descriptions'],
+      verb: 'changed',
+    },
+    {
+      names: locations.map((pair) => pair.name),
+      short: ['location', 'locations'],
+      long: ['skill location', 'skill locations'],
+      verb: 'changed',
+    },
+    {
+      names: others.map((pair) => pair.name),
+      short: ['entry', 'entries'],
+      long: ['skill entry', 'skill entries'],
+      verb: 'changed',
+    },
+  ];
+  const groups = all.filter((group) => group.names.length > 0);
+  const introChanged = old.rest !== now.rest;
+  if (groups.length === 0 && !introChanged) {
+    return { short: 'skills reordered', long: 'skills reordered' };
+  }
+  const short = groups.map(
+    ({ names, short: noun, verb }) => `${counted(names.length, ...noun)} ${verb}`,
+  );
+  const long = groups.map(
+    ({ names, long: noun, verb }) =>
+      `${counted(names.length, ...noun)} ${verb} (${nameList(names)})`,
+  );
+  const onlyWhitespace =
+    added.length === 0 &&
+    removed.length === 0 &&
+    pairs.every((pair) => sameBesidesWhitespace(pair.before.text, pair.after.text)) &&
+    sameBesidesWhitespace(old.rest, now.rest);
+  return {
+    short: [...short, ...(introChanged ? ['intro changed'] : [])].join(', '),
+    long: [
+      ...long,
+      ...(introChanged ? ['catalog intro changed'] : []),
+      ...(onlyWhitespace ? ['whitespace only'] : []),
+    ].join(', '),
+  };
+}
+
+/** What a patch did to one section, against the section the model had before it. */
+function sectionChange(name: string, before: string | undefined, after: string | null): Change {
+  if (after === null) {
+    return { label: `Removed ${partName(name)}` };
+  }
+  if (before === undefined) {
+    return { label: `Added ${partName(name)}` };
+  }
+  const prefix = `Updated ${partName(name)}`;
+  const skills = name === 'skills' ? skillsChange(before, after) : undefined;
+  if (skills) {
+    return {
+      label: `${prefix}: ${skills.short}`,
+      detail: `${prefix}: ${skills.long}; Pi re-sends the whole section.`,
+    };
+  }
+  return { label: `${prefix}: ${lineChange(before, after)}` };
+}
+
+/**
+ * What a patch changes, by section, against the sections the model had before it:
+ * `Updated <skills>: 2 descriptions changed`, `Removed <docs>`, `Added text`.
+ */
+function patchChange(patch: SystemMessage, before: Readonly<Record<string, string>>): Change {
+  const changes = Object.entries(patch.sections ?? {}).map(([name, text]) =>
+    sectionChange(name, before[name], text),
+  );
+  const labels = changes.map((change) => change.label);
+  const details = changes.flatMap((change) => (change.detail ? [change.detail] : []));
+  return {
+    label: [...(contentText(patch.content) ? ['Added text'] : []), ...labels].join('; '),
+    ...(details.length > 0 ? { detail: details.join(' ') } : {}),
+  };
+}
+
+/** The Prompt updates row's child for the section headers of a head sent as an update. */
+const HEAD_HEADERS_LABEL = 'First prompt sent as an update: section headers';
+
+const PROMPT_UPDATES_NOTE =
+  "Pi keeps the session's first system prompt unchanged and sends each later change as a system message; the rows above are that first prompt, as sent. A change re-sends the whole section, so every skill in an updated <skills> is sent again; each row says what changed, and e shows the text sent.";
+
+const HEAD_HEADERS_NOTE =
+  'Messages came before Pi\'s first system prompt, so Pi sends it as an update: each section gets an "Updated system prompt section" header, counted in the first row.';
+
+/**
+ * The Prompt updates row: each patch an in-place request sends, as sent, and the section
+ * headers of a head sent as an update (`headAsUpdate`).
+ */
+function promptUpdatesSection(
+  messages: RequestReportInput['requestMessages'],
+  headAsUpdate: boolean,
+): PromptSection | undefined {
+  const head = headOf(messages);
+  const headers: PromptSectionChild[] = [];
+  if (head && headAsUpdate) {
+    const asUpdate = renderSystemMessageUpdate(head);
+    const asPrompt = getSystemMessageText(head);
+    if (asUpdate !== asPrompt) {
+      headers.push(step(HEAD_HEADERS_LABEL, asPrompt, asUpdate, asUpdate));
+    }
+  }
+  const details: string[] = [];
+  const updates = patchesOf(messages).flatMap(({ patch, index }): PromptSectionChild[] => {
+    const text = renderSystemMessageUpdate(patch);
+    if (!text) {
+      return [];
+    }
+    const change = patchChange(
+      patch,
+      sectionsOf(getCurrentSystemMessage(messages.slice(0, index))),
+    );
+    if (change.detail) {
+      details.push(change.detail);
+    }
+    return [
+      { label: change.label, chars: text.length, tokens: estimateTokens(text), content: text },
+    ];
+  });
+  const children = [...headers, ...updates];
   if (children.length === 0) {
     return undefined;
   }
@@ -307,7 +559,11 @@ function promptUpdatesSection(patches: readonly SystemMessage[]): PromptSection 
     chars: children.reduce((sum, child) => sum + child.chars, 0),
     tokens: children.reduce((sum, child) => sum + child.tokens, 0),
     content: children.map((child) => child.content).join('\n\n---\n\n'),
-    note: "Pi keeps the session's first system prompt unchanged and sends each later change as a system message; the rows above are that first prompt, as sent.",
+    note: [
+      PROMPT_UPDATES_NOTE,
+      ...details,
+      ...(headers.length > 0 ? [HEAD_HEADERS_NOTE] : []),
+    ].join(' '),
     children,
   };
 }
@@ -747,7 +1003,8 @@ export function buildRequestReport(input: RequestReportInput): RequestReport {
       ? sectionSteps(piParts, partsOf(requestState))
       : forcedChanges(piPrompt, input.forcedPrompt);
 
-  const pieces = systemPieces(input, currentPrompt);
+  const headAsUpdate = sendsHeadAsUpdate(input);
+  const pieces = systemPieces(input, currentPrompt, headAsUpdate);
   let piConversationSent = input.piConversation;
   if (input.payload) {
     // A transcript payload (pi-messages) carries the prompt as Pi's current state.
@@ -765,7 +1022,7 @@ export function buildRequestReport(input: RequestReportInput): RequestReport {
   }
 
   const promptUpdates = inPlace
-    ? promptUpdatesSection(patchesOf(input.requestMessages))
+    ? promptUpdatesSection(input.requestMessages, headAsUpdate)
     : undefined;
 
   const hidden = new Set(input.hiddenTools);

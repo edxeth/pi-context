@@ -44,6 +44,10 @@ vi.mock(import('./report-view.js'), async (importOriginal) => ({
 type Hook = (event: unknown, ctx: unknown) => unknown;
 type Command = (args: string[], ctx: unknown) => Promise<void>;
 type Message = SystemMessage | { role: 'user'; content: unknown; timestamp: number };
+/** A message saved in Pi's session; Pi's converter sends it as a user message. */
+type Saved =
+  | Message
+  | { role: 'custom'; customType: string; content: string; display: boolean; timestamp: number };
 
 const TOOLS: Tool[] = [
   {
@@ -935,7 +939,7 @@ describe('In-place prompt updates', () => {
   });
 
   interface AnthropicPayload {
-    system: { text: string }[];
+    system?: { text: string }[];
     messages: { role: string; content: string | { type: string; text?: string }[] }[];
   }
 
@@ -948,7 +952,7 @@ describe('In-place prompt updates', () => {
           )
         : [],
     );
-    return [...payload.system.map((block) => block.text), ...patches].reduce(
+    return [...(payload.system ?? []).map((block) => block.text), ...patches].reduce(
       (sum, value) => sum + estimateTokens(value),
       0,
     );
@@ -986,8 +990,20 @@ describe('In-place prompt updates', () => {
    */
   async function send(
     harness: Harness,
-    transcript: Message[],
+    transcript: Saved[],
     prompt: string,
+    {
+      edit,
+      headFirst = false,
+    }: {
+      /** Edits handlers make to the run's prompt options in before_agent_start. */
+      edit?: (options: BuildSystemPromptOptions) => void;
+      /**
+       * A context_with_system handler after pi-token-burden moves Pi's first system message
+       * first and strips its <docs> section, as pi-better-skills does.
+       */
+      headFirst?: boolean;
+    } = {},
   ): Promise<{ payload: AnthropicPayload; update: SystemMessage | undefined }> {
     const options = normalizeBuildSystemPromptOptions(harness.baseInput());
     await harness.hook('before_agent_start')({
@@ -995,12 +1011,13 @@ describe('In-place prompt updates', () => {
       prompt,
       systemPromptOptions: options,
     });
+    edit?.(options);
     options.selectedTools = [...harness.live];
     const sections = diffSystemPromptSections(
       getCurrentSystemMessage(transcript)?.sections ?? {},
       buildSystemPromptSections(options),
     );
-    const first = transcript.length === 0;
+    const first = !transcript.some((entry) => entry.role === 'system');
     const update: SystemMessage | undefined = sections && {
       role: 'system',
       content: '',
@@ -1020,7 +1037,29 @@ describe('In-place prompt updates', () => {
       type: 'context_with_system',
       messages: [...transcript],
     });
-    const payload: AnthropicPayload = fromAny(await capturePayload(transcript, true));
+    // Pi's converter sends a custom message as a user message.
+    const head = transcript.findIndex((entry) => entry.role === 'system');
+    const moved = transcript[head];
+    const ordered =
+      headFirst && head > 0 && moved?.role === 'system'
+        ? [
+            {
+              ...moved,
+              sections: Object.fromEntries(
+                Object.entries(moved.sections ?? {}).filter(([name]) => name !== 'docs'),
+              ),
+            },
+            ...transcript.slice(0, head),
+            ...transcript.slice(head + 1),
+          ]
+        : transcript;
+    const converted = ordered.flatMap((entry): Message[] => {
+      if (!entry) {
+        return [];
+      }
+      return [entry.role === 'custom' ? user([text(entry.content)], entry.timestamp) : entry];
+    });
+    const payload: AnthropicPayload = fromAny(await capturePayload(converted, true));
     await harness.hook('before_provider_request')({ type: 'before_provider_request', payload });
     return { payload, update };
   }
@@ -1051,12 +1090,108 @@ describe('In-place prompt updates', () => {
     expect(skills?.content).toContain('<name>alpha</name>');
     const updates = section(parsed, 'Prompt updates');
     expect(updates?.tokens).toBe(estimateTokens(renderSystemMessageUpdate(fromAny(update))));
-    expect(updates?.children?.map((child) => child.label)).toStrictEqual(['Updated <skills>']);
+    expect(updates?.children?.map((child) => child.label)).toStrictEqual([
+      'Updated <skills>: 1 skill removed',
+    ]);
+    expect(updates?.note).toContain('Updated <skills>: 1 skill removed (alpha)');
     expect(changeLabels(parsed)).toStrictEqual([]);
     const tools = parsed.sections.find((entry) => entry.tools);
     expect(parsed.totalTokens - (tools?.tokens ?? 0)).toBe(sentSystemTokens(payload));
     expect(parsed.sections.reduce((sum, entry) => sum + entry.tokens, 0)).toBe(parsed.totalTokens);
   });
+  // Live finding (Opus, in-place): two /skill: messages came before Pi's first system message,
+  // that head held sections extensions add, and after /reload Pi re-sent <skills> because two
+  // descriptions lost a trailing newline. The base row read "[replaced by extension] 0 tokens"
+  // and the patch looked as if every skill had changed.
+  /** Two runs as in the live finding: a skill message, then the head, then a <skills> patch. */
+  async function sendAfterSkillMessage(
+    harness: Harness,
+    headFirst: boolean,
+  ): Promise<{ payload: AnthropicPayload; update: SystemMessage | undefined }> {
+    const skillMessage: Saved = {
+      role: 'custom',
+      customType: 'skill',
+      content: '<skill name="alpha">Alpha body.</skill>',
+      display: true,
+      timestamp: 0,
+    };
+    harness.session.appendMessage(fromAny(skillMessage));
+    const transcript: Saved[] = [skillMessage];
+    await send(harness, transcript, 'ok', { headFirst });
+    return send(harness, transcript, 'ok', { headFirst });
+  }
+
+  // pi-better-skills moves Pi's first system message before its skill messages in its own
+  // context_with_system handler, which can run after pi-token-burden's: the provider then
+  // gets the head as the prompt, without section headers, and without <docs>, which the
+  // report sees only in the payload.
+  it('counts no section headers when a later handler sends the head as the prompt', async () => {
+    const harness = await mount({}, BASE_INPUT, IN_PLACE_MODEL);
+    const { payload } = await sendAfterSkillMessage(harness, true);
+
+    const { parsed } = await harness.open();
+    expect(section(parsed, 'Prompt updates')).toBeUndefined();
+    expect(changeLabels(parsed)).toStrictEqual(['Removed in the provider request (system text)']);
+    const tools = parsed.sections.find((entry) => entry.tools);
+    expect(parsed.totalTokens - (tools?.tokens ?? 0)).toBe(sentSystemTokens(payload));
+  });
+
+  it("measures Pi's first prompt after earlier messages and names only the skills a patch changed", async () => {
+    const harness = await mount({}, BASE_INPUT, IN_PLACE_MODEL);
+    const skillsWith = (trailing: string) =>
+      ['alpha', 'beta', 'gamma'].map((name) => ({
+        ...ALPHA_SKILL,
+        name,
+        description: `Use ${name} for ${name} work.${name === 'gamma' ? '' : trailing}`,
+        filePath: `/skills/${name}/SKILL.md`,
+        baseDir: `/skills/${name}`,
+      }));
+    const headInput = { ...BASE_INPUT, skills: skillsWith('\n') };
+    harness.setBase(headInput);
+    const addReplyStyle = (options: BuildSystemPromptOptions): void => {
+      options.sections = { ...options.sections, reply_style: 'Use status pills.' };
+    };
+    const skillMessage: Saved = {
+      role: 'custom',
+      customType: 'skill',
+      content: '<skill name="alpha">Alpha body.</skill>',
+      display: true,
+      timestamp: 0,
+    };
+    harness.session.appendMessage(fromAny(skillMessage));
+    const transcript: Saved[] = [skillMessage];
+    await send(harness, transcript, 'ok', { edit: addReplyStyle });
+    harness.setBase({ ...BASE_INPUT, skills: skillsWith('') });
+    const { payload, update } = await send(harness, transcript, 'ok', { edit: addReplyStyle });
+    expect(Object.keys(update?.sections ?? {})).toStrictEqual(['skills']);
+
+    const { parsed } = await harness.open();
+    const pi = buildSystemPromptSections(
+      normalizeBuildSystemPromptOptions({ ...headInput, selectedTools: ['read', 'bash'] }),
+    );
+    const base = section(parsed, 'System prompt');
+    expect(base?.label).toBe('System prompt [built-in SYSTEM.md]');
+    expect(base?.tokens).toBe(
+      estimateTokens([pi.preamble, pi.tools, pi.rules, pi.docs].join('\n\n')),
+    );
+    expect(changeLabels(parsed)).toStrictEqual(['Added <reply_style>']);
+    const updatesRow = section(parsed, 'Prompt updates');
+    const updates = updatesRow?.children ?? [];
+    const skillsUpdate = updates.find((entry) => entry.label.startsWith('Updated <skills>'));
+    // The row says what changed in a label the 80-column overlay shows whole; the drill-in
+    // note names the skills and says why the whole section costs tokens.
+    expect(skillsUpdate?.label).toBe('Updated <skills>: 2 descriptions changed');
+    expect(updatesRow?.note).toContain(
+      'Updated <skills>: 2 skill descriptions changed (alpha, beta), whitespace only; Pi re-sends the whole section.',
+    );
+    expect(updatesRow?.note).not.toContain('gamma');
+    expect(skillsUpdate?.tokens).toBe(estimateTokens(renderSystemMessageUpdate(fromAny(update))));
+    expect(skillsUpdate?.content).toBe(renderSystemMessageUpdate(fromAny(update)));
+    const tools = parsed.sections.find((entry) => entry.tools);
+    expect(parsed.totalTokens - (tools?.tokens ?? 0)).toBe(sentSystemTokens(payload));
+    expect(parsed.sections.reduce((sum, entry) => sum + entry.tokens, 0)).toBe(parsed.totalTokens);
+  });
+
   // The next request keeps the head and the patches sent so far and adds a patch for the
   // new catalog: the estimate after a skill change is that request's measured total.
   it('estimates a skill change as the patch the next request adds', async () => {
@@ -1086,7 +1221,7 @@ describe('In-place prompt updates', () => {
     const next = await harness.open();
     expect(
       section(next.parsed, 'Prompt updates')?.children?.map((child) => child.label),
-    ).toStrictEqual(['Updated <skills>', 'Removed <skills>']);
+    ).toStrictEqual(['Updated <skills>: 1 skill removed', 'Removed <skills>']);
     expect(Number(estimate?.replaceAll(',', ''))).toBe(next.parsed.totalTokens);
   });
 });

@@ -227,11 +227,40 @@ describe('buildRequestReport', () => {
     expect(inPlace.extensions.children).toStrictEqual([]);
     expect(inPlace.promptUpdates?.tokens).toBe(estimateTokens(updateText));
     expect(inPlace.promptUpdates?.children?.map((entry) => entry.label)).toStrictEqual([
-      'Removed <docs>, Updated <note>',
+      'Removed <docs>; Added <note>',
     ]);
     expect(inPlace.currentSections).toStrictEqual(currentSections(messages));
     expect(render(currentSections(messages))).toBe(current);
     expect(collapsed.promptUpdates).toBeUndefined();
+  });
+
+  // Requirement: Pi re-sends a whole section when any line of it changes; the patch row says
+  // how many lines changed, not only that the section was sent again.
+  it('summarizes the lines a patch changed in a section other than <skills>', () => {
+    const headOptions = { ...OPTIONS, appendSystemPrompt: 'Rule one.\nRule two.\nRule three.' };
+    const head = piState(headOptions);
+    const update: SystemMessage = {
+      role: 'system',
+      content: '',
+      sections: {
+        addendum: '<addendum>\nRule one.\nRule 2.\nRule three.\nRule four.\n</addendum>',
+      },
+      timestamp: 2,
+    };
+    const report = buildRequestReport(
+      input({
+        piSections: buildSystemPromptSections(headOptions),
+        requestMessages: [head, user('hello'), update],
+        inPlaceSystemMessages: true,
+      }),
+    );
+
+    expect(report.promptUpdates?.children?.map((entry) => entry.label)).toStrictEqual([
+      'Updated <addendum>: 2 lines added, 1 removed',
+    ]);
+    expect(report.promptUpdates?.children?.[0]?.tokens).toBe(
+      estimateTokens(renderSystemMessageUpdate(update)),
+    );
   });
 
   it('shows system text the provider request adds outside the transcript', () => {
@@ -441,6 +470,25 @@ describe('Extensions row property', () => {
   });
 });
 
+// Requirement: a 0-token base row never appears when the head has a preamble. Without the
+// head Pi saved there is nothing to revert a patched section to, so Pi's rendering stays.
+describe('piHeadSections', () => {
+  it("keeps Pi's current sections when the saved head is unknown", () => {
+    const sections = buildSystemPromptSections(OPTIONS);
+    const patch: SystemMessage = {
+      role: 'system',
+      content: '',
+      sections: { preamble: 'Older.', skills: null },
+      timestamp: 2,
+    };
+
+    expect(piHeadSections(sections, undefined, [patch])).toStrictEqual(sections);
+  });
+});
+
+/** The Prompt updates row for the section headers of a head sent as an update. */
+const HEAD_HEADERS_LABEL = 'First prompt sent as an update: section headers';
+
 describe('in-place request property', () => {
   const words = fc
     .array(fc.constantFrom('a', 'Rule.', ' ', '\n', '- item', 'ünï', '<x>', '\n\n'), {
@@ -477,7 +525,10 @@ describe('in-place request property', () => {
         runArb,
         fc.array(runArb, { maxLength: 2 }),
         fc.dictionary(fc.constantFrom('agent_skills', 'late_note'), words, { maxKeys: 1 }),
-        (headRun, laterRuns, added) => {
+        // Messages before Pi's first system message (a /skill: message sent before the first
+        // prompt): the head is then not the leading message and is sent as an update.
+        fc.array(fc.constant(user('earlier')), { maxLength: 2 }),
+        (headRun, laterRuns, added, earlier) => {
           // Pi saves the head, then patches what each later run renders differently.
           const headOptions = headRun.base;
           const savedHead: SystemMessage = {
@@ -516,10 +567,15 @@ describe('in-place request property', () => {
           const report = buildRequestReport(
             input({
               piSections: piHeadSections(buildSystemPromptSections(nowOptions), savedHead, patches),
-              requestMessages: [sentHead, ...messages.slice(1)],
+              requestMessages: [...earlier, sentHead, ...messages.slice(1)],
               inPlaceSystemMessages: true,
             }),
           );
+          // pi-ai sends a head that is not the leading message as an update.
+          const sentHeadText =
+            earlier.length === 0
+              ? getSystemMessageText(sentHead)
+              : renderSystemMessageUpdate(sentHead);
 
           expect(report.piPrompt).toBe(buildSystemPrompt(headOptions));
           const piNames = Object.keys(buildSystemPromptSections(headOptions));
@@ -529,14 +585,16 @@ describe('in-place request property', () => {
               .map((name) => `Added <${name}>`),
           );
           const patchTexts = patches.map((patch) => renderSystemMessageUpdate(patch));
-          expect(report.promptUpdates?.children?.map((entry) => entry.content) ?? []).toStrictEqual(
-            patchTexts,
-          );
+          expect(
+            report.promptUpdates?.children
+              ?.filter((entry) => entry.label !== HEAD_HEADERS_LABEL)
+              .map((entry) => entry.content) ?? [],
+          ).toStrictEqual(patchTexts);
           const parsed = parseSystemPrompt(report.piPrompt, headOptions);
           addExtensionsRow(parsed, report.extensions);
           const total = parsed.totalTokens + (report.promptUpdates?.tokens ?? 0);
           expect(total).toBe(
-            estimateTokens(getSystemMessageText(sentHead)) +
+            estimateTokens(sentHeadText) +
               patchTexts.reduce((sum, text) => sum + estimateTokens(text), 0),
           );
           expect(report.currentSections).toStrictEqual(
