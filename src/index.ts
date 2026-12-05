@@ -336,7 +336,7 @@ const EXTENSION: ExtensionFactory = (pi) => {
   });
 
   pi.registerCommand('context', {
-    description: 'Show token budget breakdown and manage skills',
+    description: 'Show token budget breakdown and manage skills and tools',
     handler: async (args, ctx) => {
       const agentDir = getAgentDir();
       const stateFilePath = contextSettingsPath(agentDir);
