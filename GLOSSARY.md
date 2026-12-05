@@ -41,11 +41,11 @@ A pending editing session for skill visibility states before changes are saved t
 _Avoid_: skill toggle state, skill UI state
 
 **Skill Visibility State**:
-The user-visible state of a skill: Enabled, Manual, or Disabled. Manual has the meaning of Pi's native `disable-model-invocation: true` (the model cannot see or call the skill; the user can via `/skill:name`); the extension applies it at runtime from its settings file or honours it from the skill's own frontmatter. Disabled maps to Pi's native `-path` denylist entry in settings.
+The user-visible state of a skill: Enabled, Manual, or Disabled. Manual has the meaning of Pi's native `disable-model-invocation: true` (the model cannot see or call the skill; the user can via `/skill:name`); the extension applies it at runtime from its settings file or honours it from the skill's own frontmatter. Disabled maps to Pi's native `-path` denylist entry in the settings Pi applies to that skill's scope: user settings, the trusted project's `.pi/settings.json`, or the package entry's `skills` filter.
 _Avoid_: disable mode, toggle value
 
 **Skill Visibility Store**:
-The durable persistence module for Skill Visibility State: `-path` entries in pi settings for Disabled, and the `skills["disable-model-invocation"]` map in `pi-token-burden.json` for Manual (`true`) and for Enabled over an author-shipped flag (`false`). It never writes a SKILL.md.
+The durable persistence module for Skill Visibility State: `-path` entries for Disabled in the settings Pi applies to each skill's scope (user settings, the trusted project's `.pi/settings.json`, or the package entry's `skills` filter), and the `skills["disable-model-invocation"]` map in `pi-token-burden.json` for Manual (`true`) and for Enabled over an author-shipped flag (`false`). It never writes a SKILL.md.
 _Avoid_: skill persistence, toggle storage
 
 **Skill Invocation Override**:
