@@ -1,6 +1,6 @@
 {
   "name": "pi-context",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "Pi extension that shows a token-budget breakdown of the system prompt, tool definitions and extension changes",
   "keywords": [
     "pi-extension",
@@ -36,9 +36,7 @@
     "duplicates": "fallow dupes --fail-on-issues",
     "health": "fallow health",
     "check": "pnpm run lint && pnpm run typecheck && pnpm run format:check && pnpm run deadcode && pnpm run duplicates && pnpm run test",
-    "fix": "pnpm run lint:fix && pnpm run format",
-    "version": "changelogen --no-bump --output CHANGELOG.md && git add CHANGELOG.md",
-    "changelog": "changelogen --no-bump --output CHANGELOG.md"
+    "fix": "pnpm run lint:fix && pnpm run format"
   },
   "dependencies": {
     "gpt-tokenizer": "^4.1.2",
@@ -50,7 +48,6 @@
     "@earendil-works/pi-tui": "1.8.0",
     "@total-typescript/shoehorn": "0.1.2",
     "@types/node": "^26.6.11",
-    "changelogen": "^0.6.2",
     "fallow": "^3.53.0",
     "fast-check": "^4.11.0",
     "oxfmt": "^0.81.0",

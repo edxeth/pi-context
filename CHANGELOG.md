@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.8.0] - 2026-12-05
+
+### Changed
+
+- Changed the `/context` command description to say that it manages tools as well as skills.
+- Changed skill rows in the **Agent skills** drill-down to open the skill's file with `e` only when the row's name and path match a skill that Pi loaded. Other skill rows open a read-only copy of their text.
+
+### Fixed
+
+- Fixed the overlay's key-hint row overflowing the overlay on terminals narrower than the hints. The row is now cut to fit and ends in `…`.
+- Fixed **Enabled** leaving a package skill out when a project package entry with `autoload: false` sits over a user entry of the same package that holds a `-path` for the skill. Enabled now adds a `+path` to the project entry and leaves your user settings unchanged.
+- Fixed a tag block that another extension adds to the prompt being counted in the **Agent skills** row when a line that quotes a skill's file path follows an unrelated list item. Only real catalog entries count now.
+- Fixed text that another extension appends after the `<cwd>` section breaking the breakdown when it contains a `Current working directory:` line. The **Context files** row swallowed the skills catalog and `<cwd>`, and the **System prompt** row was labelled as replaced by an extension. Each of Pi's rows is now measured exactly.
+- Fixed the **Context files** row including the `<cwd>` section when an extension rewrote both the context files and `<cwd>`. `<cwd>` now shows in its own **Metadata** row.
+
+### Removed
+
+- Removed support for Pi's untagged system prompt from before Pi 0.86, together with the `Extra system prompt [SYSTEM.md / APPEND_SYSTEM.md]` and `Metadata [date/time, cwd]` rows. This extension already requires Pi 1.6 or later, which always sends the tagged prompt.
 
 ## v0.7.0
 
@@ -7,113 +25,113 @@
 
 ### 🚀 Enhancements
 
-- Add Sandcastle AFK workflow ([5f0bcd1](https://github.com/edxeth/pi-context/commit/5f0bcd1))
-- Preserve Sandcastle failure repro logs ([dbcf0c0](https://github.com/edxeth/pi-context/commit/dbcf0c0))
-- **parser:** Match Pi 0.84 prompt shape and reorder sections ([65f464b](https://github.com/edxeth/pi-context/commit/65f464b))
-- **ui:** Count estimated skills catalog in overlay totals ([6eac7bc](https://github.com/edxeth/pi-context/commit/6eac7bc))
-- Add tool toggling with persistence and update-proof manual skills ([bcaa809](https://github.com/edxeth/pi-context/commit/bcaa809))
-- **parser:** Carve injected skill catalogs into a measured section ([23444df](https://github.com/edxeth/pi-context/commit/23444df))
-- **tools:** Flag active tools re-enabled by another extension ([de150df](https://github.com/edxeth/pi-context/commit/de150df))
-- **skills:** Apply Manual at runtime from the extension's settings file ([17131d1](https://github.com/edxeth/pi-context/commit/17131d1))
-- **report:** Measure the last request and group extension changes in one Extensions row ([03cef9a](https://github.com/edxeth/pi-context/commit/03cef9a))
+- Add Sandcastle AFK workflow ([e7bae1f](https://github.com/edxeth/pi-context/commit/e7bae1f))
+- Preserve Sandcastle failure repro logs ([7acde0d](https://github.com/edxeth/pi-context/commit/7acde0d))
+- **parser:** Match Pi 0.84 prompt shape and reorder sections ([be211d8](https://github.com/edxeth/pi-context/commit/be211d8))
+- **ui:** Count estimated skills catalog in overlay totals ([7f35113](https://github.com/edxeth/pi-context/commit/7f35113))
+- Add tool toggling with persistence and update-proof manual skills ([64e1247](https://github.com/edxeth/pi-context/commit/64e1247))
+- **parser:** Carve injected skill catalogs into a measured section ([27d2e85](https://github.com/edxeth/pi-context/commit/27d2e85))
+- **tools:** Flag active tools re-enabled by another extension ([2a2dcec](https://github.com/edxeth/pi-context/commit/2a2dcec))
+- **skills:** Apply Manual at runtime from the extension's settings file ([c3a463a](https://github.com/edxeth/pi-context/commit/c3a463a))
+- **report:** Measure the last request and group extension changes in one Extensions row ([a7b9b5b](https://github.com/edxeth/pi-context/commit/a7b9b5b))
 
 ### 🩹 Fixes
 
-- Address standards pilot review findings ([58f19b3](https://github.com/edxeth/pi-context/commit/58f19b3))
-- Harden Sandcastle live runtime ([3341b44](https://github.com/edxeth/pi-context/commit/3341b44))
-- Repair missing Sandcastle result blocks ([24328c2](https://github.com/edxeth/pi-context/commit/24328c2))
-- Align Sandcastle continuation contracts ([6b1411d](https://github.com/edxeth/pi-context/commit/6b1411d))
-- Validate Sandcastle output repairs ([9613276](https://github.com/edxeth/pi-context/commit/9613276))
-- Pin sandbox pnpm runtime ([edc0b65](https://github.com/edxeth/pi-context/commit/edc0b65))
-- Reject contradictory review verdicts ([c04e2c3](https://github.com/edxeth/pi-context/commit/c04e2c3))
-- Verify published research artifacts ([d694e94](https://github.com/edxeth/pi-context/commit/d694e94))
-- Keep raw failure logs out of Git ([462894c](https://github.com/edxeth/pi-context/commit/462894c))
-- Keep validator output out of reports ([ae180dd](https://github.com/edxeth/pi-context/commit/ae180dd))
-- Disclose terminal failures safely ([05d7104](https://github.com/edxeth/pi-context/commit/05d7104))
-- Bind research artifacts to committed content ([3a1b987](https://github.com/edxeth/pi-context/commit/3a1b987))
-- Isolate raw validation logs ([b2f0a2c](https://github.com/edxeth/pi-context/commit/b2f0a2c))
-- Compare research artifact blob identities ([1f2fcc1](https://github.com/edxeth/pi-context/commit/1f2fcc1))
-- Retain validator logs on runner host ([efb1616](https://github.com/edxeth/pi-context/commit/efb1616))
-- Publish durable artifact links ([ca7f440](https://github.com/edxeth/pi-context/commit/ca7f440))
-- Regenerate trusted report artifacts ([9c8448d](https://github.com/edxeth/pi-context/commit/9c8448d))
-- Keep runner host logs private ([bfb1d51](https://github.com/edxeth/pi-context/commit/bfb1d51))
-- Route ready issues without kind labels ([e1a5bfb](https://github.com/edxeth/pi-context/commit/e1a5bfb))
-- **skills:** Discover npm-installed package skills via Pi layout ([10c3713](https://github.com/edxeth/pi-context/commit/10c3713))
-- **ui:** Render counterfactual rows with self-inclusive percentages ([d05c193](https://github.com/edxeth/pi-context/commit/d05c193))
-- **skills:** Drop catalog estimate when runtime rewrites inject content ([f2612b0](https://github.com/edxeth/pi-context/commit/f2612b0))
-- **pi:** Restore extension compatibility with pi 0.99.2 ([b8101e0](https://github.com/edxeth/pi-context/commit/b8101e0))
-- Skip Git hook setup for production installs ([a20d24a](https://github.com/edxeth/pi-context/commit/a20d24a))
-- Patch critical development dependency paths ([103cb92](https://github.com/edxeth/pi-context/commit/103cb92))
-- Refresh vulnerable tooling dependencies ([4adf7f6](https://github.com/edxeth/pi-context/commit/4adf7f6))
-- Migrate to the current Pi SDK and record residual audit risk ([93821fc](https://github.com/edxeth/pi-context/commit/93821fc))
-- **parser:** Keep additionalProperties and $defs in Anthropic tool schemas ([a66d131](https://github.com/edxeth/pi-context/commit/a66d131))
-- **trace:** Load the extension set Pi resolves from settings ([9fd252b](https://github.com/edxeth/pi-context/commit/9fd252b))
-- **trace:** Attribute from the live session instead of reloading extensions ([64c66e1](https://github.com/edxeth/pi-context/commit/64c66e1))
-- **trace:** Attribute by source identity and the declared tool snapshot ([c494fe0](https://github.com/edxeth/pi-context/commit/c494fe0))
-- **skills:** Find user skills in Pi's agent dir, not ~/.pi/agent ([196245c](https://github.com/edxeth/pi-context/commit/196245c))
-- **skills:** List project skills only for a trusted project ([7517932](https://github.com/edxeth/pi-context/commit/7517932))
-- **skills:** List package skills only from paths Pi loads ([63e1204](https://github.com/edxeth/pi-context/commit/63e1204))
-- **parser:** Split Pi's tagged prompt into its own rows ([1110da0](https://github.com/edxeth/pi-context/commit/1110da0))
-- **parser:** Anchor Pi's tagged sections on the text Pi renders ([4b265a3](https://github.com/edxeth/pi-context/commit/4b265a3))
-- **parser:** Resolve prompt sections from coherent outer boundaries ([ab8c69a](https://github.com/edxeth/pi-context/commit/ab8c69a))
-- **report:** Measure against Pi's base prompt, payload tools and live tool toggles ([e7c4b6b](https://github.com/edxeth/pi-context/commit/e7c4b6b))
-- **report-view:** Wrap drill-in notes and mark re-enabled tools from the live set ([4421ff4](https://github.com/edxeth/pi-context/commit/4421ff4))
-- **report:** Freeze the request snapshot and keep the measured request after toggles ([4b36e0b](https://github.com/edxeth/pi-context/commit/4b36e0b))
-- **report-view:** Keep hidden tools selected in the next-request estimate ([1745114](https://github.com/edxeth/pi-context/commit/1745114))
-- **parser:** Label Pi's own prompt [built-in SYSTEM.md] when no SYSTEM.md replaces it ([9d91b15](https://github.com/edxeth/pi-context/commit/9d91b15))
-- **request-report:** Measure the kept head and each patch on in-place models ([4cf10ee](https://github.com/edxeth/pi-context/commit/4cf10ee))
-- **request-report:** Find the kept head after earlier messages and say what each patch changed ([b9a01a1](https://github.com/edxeth/pi-context/commit/b9a01a1))
-- **next-request:** Predict the next request after tool and skill changes as Pi and pi-ai send it ([ec4d7d4](https://github.com/edxeth/pi-context/commit/ec4d7d4))
-- **next-request:** Declare tools as Pi does, name loadout recomputes and keep Disabled skills until /reload ([25cf914](https://github.com/edxeth/pi-context/commit/25cf914))
-- **request-report:** Measure Pi's <tools> and <rules> in Pi's tool order ([8b8b903](https://github.com/edxeth/pi-context/commit/8b8b903))
-- **skills:** Write Disabled where Pi reads it for each skill scope ([6005f0e](https://github.com/edxeth/pi-context/commit/6005f0e))
-- **skills:** List skills through Pi's resolver and keep Disabled writes exact ([7db9c95](https://github.com/edxeth/pi-context/commit/7db9c95))
-- **skills:** Write exact Disabled entries that name one skill folder ([6d0b389](https://github.com/edxeth/pi-context/commit/6d0b389))
+- Address standards pilot review findings ([d1f5b64](https://github.com/edxeth/pi-context/commit/d1f5b64))
+- Harden Sandcastle live runtime ([7f248c5](https://github.com/edxeth/pi-context/commit/7f248c5))
+- Repair missing Sandcastle result blocks ([f027429](https://github.com/edxeth/pi-context/commit/f027429))
+- Align Sandcastle continuation contracts ([8086ca4](https://github.com/edxeth/pi-context/commit/8086ca4))
+- Validate Sandcastle output repairs ([98de161](https://github.com/edxeth/pi-context/commit/98de161))
+- Pin sandbox pnpm runtime ([e135c61](https://github.com/edxeth/pi-context/commit/e135c61))
+- Reject contradictory review verdicts ([1afffba](https://github.com/edxeth/pi-context/commit/1afffba))
+- Verify published research artifacts ([4fcaecb](https://github.com/edxeth/pi-context/commit/4fcaecb))
+- Keep raw failure logs out of Git ([ecde686](https://github.com/edxeth/pi-context/commit/ecde686))
+- Keep validator output out of reports ([79023d6](https://github.com/edxeth/pi-context/commit/79023d6))
+- Disclose terminal failures safely ([7b41ffd](https://github.com/edxeth/pi-context/commit/7b41ffd))
+- Bind research artifacts to committed content ([c3d8e59](https://github.com/edxeth/pi-context/commit/c3d8e59))
+- Isolate raw validation logs ([1ea94fa](https://github.com/edxeth/pi-context/commit/1ea94fa))
+- Compare research artifact blob identities ([17d4a21](https://github.com/edxeth/pi-context/commit/17d4a21))
+- Retain validator logs on runner host ([b7eeb42](https://github.com/edxeth/pi-context/commit/b7eeb42))
+- Publish durable artifact links ([156cbf4](https://github.com/edxeth/pi-context/commit/156cbf4))
+- Regenerate trusted report artifacts ([78ed0c6](https://github.com/edxeth/pi-context/commit/78ed0c6))
+- Keep runner host logs private ([87dbab3](https://github.com/edxeth/pi-context/commit/87dbab3))
+- Route ready issues without kind labels ([0aa5691](https://github.com/edxeth/pi-context/commit/0aa5691))
+- **skills:** Discover npm-installed package skills via Pi layout ([ad31f6b](https://github.com/edxeth/pi-context/commit/ad31f6b))
+- **ui:** Render counterfactual rows with self-inclusive percentages ([d2cb946](https://github.com/edxeth/pi-context/commit/d2cb946))
+- **skills:** Drop catalog estimate when runtime rewrites inject content ([06484a0](https://github.com/edxeth/pi-context/commit/06484a0))
+- **pi:** Restore extension compatibility with pi 0.99.2 ([7b24f10](https://github.com/edxeth/pi-context/commit/7b24f10))
+- Skip Git hook setup for production installs ([3daf9cb](https://github.com/edxeth/pi-context/commit/3daf9cb))
+- Patch critical development dependency paths ([a75db7e](https://github.com/edxeth/pi-context/commit/a75db7e))
+- Refresh vulnerable tooling dependencies ([e35c16e](https://github.com/edxeth/pi-context/commit/e35c16e))
+- Migrate to the current Pi SDK and record residual audit risk ([1434199](https://github.com/edxeth/pi-context/commit/1434199))
+- **parser:** Keep additionalProperties and $defs in Anthropic tool schemas ([6f656d6](https://github.com/edxeth/pi-context/commit/6f656d6))
+- **trace:** Load the extension set Pi resolves from settings ([79bed26](https://github.com/edxeth/pi-context/commit/79bed26))
+- **trace:** Attribute from the live session instead of reloading extensions ([9404ac0](https://github.com/edxeth/pi-context/commit/9404ac0))
+- **trace:** Attribute by source identity and the declared tool snapshot ([fc9f8ee](https://github.com/edxeth/pi-context/commit/fc9f8ee))
+- **skills:** Find user skills in Pi's agent dir, not ~/.pi/agent ([66bce6f](https://github.com/edxeth/pi-context/commit/66bce6f))
+- **skills:** List project skills only for a trusted project ([fddad07](https://github.com/edxeth/pi-context/commit/fddad07))
+- **skills:** List package skills only from paths Pi loads ([1b1c1f3](https://github.com/edxeth/pi-context/commit/1b1c1f3))
+- **parser:** Split Pi's tagged prompt into its own rows ([4a4fb34](https://github.com/edxeth/pi-context/commit/4a4fb34))
+- **parser:** Anchor Pi's tagged sections on the text Pi renders ([606b724](https://github.com/edxeth/pi-context/commit/606b724))
+- **parser:** Resolve prompt sections from coherent outer boundaries ([907cffb](https://github.com/edxeth/pi-context/commit/907cffb))
+- **report:** Measure against Pi's base prompt, payload tools and live tool toggles ([23bc051](https://github.com/edxeth/pi-context/commit/23bc051))
+- **report-view:** Wrap drill-in notes and mark re-enabled tools from the live set ([f36136b](https://github.com/edxeth/pi-context/commit/f36136b))
+- **report:** Freeze the request snapshot and keep the measured request after toggles ([6c08295](https://github.com/edxeth/pi-context/commit/6c08295))
+- **report-view:** Keep hidden tools selected in the next-request estimate ([816dd25](https://github.com/edxeth/pi-context/commit/816dd25))
+- **parser:** Label Pi's own prompt [built-in SYSTEM.md] when no SYSTEM.md replaces it ([fde435c](https://github.com/edxeth/pi-context/commit/fde435c))
+- **request-report:** Measure the kept head and each patch on in-place models ([f570c97](https://github.com/edxeth/pi-context/commit/f570c97))
+- **request-report:** Find the kept head after earlier messages and say what each patch changed ([bd646e9](https://github.com/edxeth/pi-context/commit/bd646e9))
+- **next-request:** Predict the next request after tool and skill changes as Pi and pi-ai send it ([a2fec61](https://github.com/edxeth/pi-context/commit/a2fec61))
+- **next-request:** Declare tools as Pi does, name loadout recomputes and keep Disabled skills until /reload ([7743423](https://github.com/edxeth/pi-context/commit/7743423))
+- **request-report:** Measure Pi's <tools> and <rules> in Pi's tool order ([8edf8aa](https://github.com/edxeth/pi-context/commit/8edf8aa))
+- **skills:** Write Disabled where Pi reads it for each skill scope ([36bd2a3](https://github.com/edxeth/pi-context/commit/36bd2a3))
+- **skills:** List skills through Pi's resolver and keep Disabled writes exact ([1d57bfe](https://github.com/edxeth/pi-context/commit/1d57bfe))
+- **skills:** Write exact Disabled entries that name one skill folder ([f548938](https://github.com/edxeth/pi-context/commit/f548938))
 
 ### 💅 Refactors
 
-- ⚠️  Rename extension to pi-context ([36709a8](https://github.com/edxeth/pi-context/commit/36709a8))
+- ⚠️  Rename extension to pi-context ([c68ac46](https://github.com/edxeth/pi-context/commit/c68ac46))
 
 ### 📖 Documentation
 
-- Point links at edxeth/pi-context and keep history truthful ([b48b1bc](https://github.com/edxeth/pi-context/commit/b48b1bc))
-- Update banner for pi-context rename ([1409b3c](https://github.com/edxeth/pi-context/commit/1409b3c))
-- Add agent skills configuration ([8b8bc4e](https://github.com/edxeth/pi-context/commit/8b8bc4e))
-- Record TypeScript standards pilot evidence ([7a84901](https://github.com/edxeth/pi-context/commit/7a84901))
-- Remove per-test confirmation gate ([c9346c9](https://github.com/edxeth/pi-context/commit/c9346c9))
-- Simplify agent verification guidance ([82769a7](https://github.com/edxeth/pi-context/commit/82769a7))
-- Preserve Sandcastle runtime research ([97d0dd3](https://github.com/edxeth/pi-context/commit/97d0dd3))
-- Make Sandcastle evidence durable ([98759ff](https://github.com/edxeth/pi-context/commit/98759ff))
-- Pin GitHub permission evidence ([b525490](https://github.com/edxeth/pi-context/commit/b525490))
-- Archive GitHub permission sources ([565d86b](https://github.com/edxeth/pi-context/commit/565d86b))
-- Preserve combined taxonomy decisions ([c04ff1b](https://github.com/edxeth/pi-context/commit/c04ff1b))
-- **domain:** Rename CONTEXT.md to GLOSSARY.md ([3218fad](https://github.com/edxeth/pi-context/commit/3218fad))
-- **glossary:** Describe runtime Manual and the extension's settings file ([4e777e5](https://github.com/edxeth/pi-context/commit/4e777e5))
-- Describe the Request Snapshot and the Extensions row ([8dca2c4](https://github.com/edxeth/pi-context/commit/8dca2c4))
-- Describe the last-request conversation rule and the frozen Request Snapshot ([f95eaef](https://github.com/edxeth/pi-context/commit/f95eaef))
-- Describe Prompt updates as the patches Pi sends after the first prompt ([b8d46e6](https://github.com/edxeth/pi-context/commit/b8d46e6))
-- **glossary:** Disabled writes to the settings of the skill's own scope ([358c69f](https://github.com/edxeth/pi-context/commit/358c69f))
-- **glossary:** Disabled and Enabled follow Pi's resolver per skill scope ([dd1055a](https://github.com/edxeth/pi-context/commit/dd1055a))
+- Point links at edxeth/pi-context and keep history truthful ([2cb534c](https://github.com/edxeth/pi-context/commit/2cb534c))
+- Update banner for pi-context rename ([6408602](https://github.com/edxeth/pi-context/commit/6408602))
+- Add agent skills configuration ([3146d93](https://github.com/edxeth/pi-context/commit/3146d93))
+- Record TypeScript standards pilot evidence ([c77aba9](https://github.com/edxeth/pi-context/commit/c77aba9))
+- Remove per-test confirmation gate ([3a5da07](https://github.com/edxeth/pi-context/commit/3a5da07))
+- Simplify agent verification guidance ([b6dcb21](https://github.com/edxeth/pi-context/commit/b6dcb21))
+- Preserve Sandcastle runtime research ([dc6a6be](https://github.com/edxeth/pi-context/commit/dc6a6be))
+- Make Sandcastle evidence durable ([2c366a0](https://github.com/edxeth/pi-context/commit/2c366a0))
+- Pin GitHub permission evidence ([b4d58a9](https://github.com/edxeth/pi-context/commit/b4d58a9))
+- Archive GitHub permission sources ([9a984f2](https://github.com/edxeth/pi-context/commit/9a984f2))
+- Preserve combined taxonomy decisions ([30adbdb](https://github.com/edxeth/pi-context/commit/30adbdb))
+- **domain:** Rename CONTEXT.md to GLOSSARY.md ([1c7400f](https://github.com/edxeth/pi-context/commit/1c7400f))
+- **glossary:** Describe runtime Manual and the extension's settings file ([3df7986](https://github.com/edxeth/pi-context/commit/3df7986))
+- Describe the Request Snapshot and the Extensions row ([3d097a8](https://github.com/edxeth/pi-context/commit/3d097a8))
+- Describe the last-request conversation rule and the frozen Request Snapshot ([fe1b15b](https://github.com/edxeth/pi-context/commit/fe1b15b))
+- Describe Prompt updates as the patches Pi sends after the first prompt ([706aaed](https://github.com/edxeth/pi-context/commit/706aaed))
+- **glossary:** Disabled writes to the settings of the skill's own scope ([6b792d6](https://github.com/edxeth/pi-context/commit/6b792d6))
+- **glossary:** Disabled and Enabled follow Pi's resolver per skill scope ([4d2bae9](https://github.com/edxeth/pi-context/commit/4d2bae9))
 
 ### 🏡 Chore
 
-- Adopt TypeScript 7 coding standards ([473705f](https://github.com/edxeth/pi-context/commit/473705f))
-- Apply resolved standards feedback ([d5fca5d](https://github.com/edxeth/pi-context/commit/d5fca5d))
-- Add Sandcastle reports for issue 28 ([2e10fe6](https://github.com/edxeth/pi-context/commit/2e10fe6))
-- Use GPT-5.6 Sol for Sandcastle ([afa7781](https://github.com/edxeth/pi-context/commit/afa7781))
-- Set Sandcastle ZAI fallback ([28b3b05](https://github.com/edxeth/pi-context/commit/28b3b05))
-- Raise Sandcastle Sol thinking ([4a2c449](https://github.com/edxeth/pi-context/commit/4a2c449))
-- Remove the unused Sandcastle runner ([c4b5bea](https://github.com/edxeth/pi-context/commit/c4b5bea))
-- Drop references to the removed skills-persistence module ([367c843](https://github.com/edxeth/pi-context/commit/367c843))
+- Adopt TypeScript 7 coding standards ([fa3ffd8](https://github.com/edxeth/pi-context/commit/fa3ffd8))
+- Apply resolved standards feedback ([3041bdc](https://github.com/edxeth/pi-context/commit/3041bdc))
+- Add Sandcastle reports for issue 28 ([a2a8cd5](https://github.com/edxeth/pi-context/commit/a2a8cd5))
+- Use GPT-5.6 Sol for Sandcastle ([d8baf79](https://github.com/edxeth/pi-context/commit/d8baf79))
+- Set Sandcastle ZAI fallback ([6c2e9b4](https://github.com/edxeth/pi-context/commit/6c2e9b4))
+- Raise Sandcastle Sol thinking ([b4c2214](https://github.com/edxeth/pi-context/commit/b4c2214))
+- Remove the unused Sandcastle runner ([3a96c78](https://github.com/edxeth/pi-context/commit/3a96c78))
+- Drop references to the removed skills-persistence module ([f5f0808](https://github.com/edxeth/pi-context/commit/f5f0808))
 
 ### ✅ Tests
 
-- Replace SMOKE_PENDING with SMOKE_VERIFIED ([f294edf](https://github.com/edxeth/pi-context/commit/f294edf))
-- **tooling:** Give lint contract cases a 30 s budget ([f0a3c4e](https://github.com/edxeth/pi-context/commit/f0a3c4e))
+- Replace SMOKE_PENDING with SMOKE_VERIFIED ([ea7754b](https://github.com/edxeth/pi-context/commit/ea7754b))
+- **tooling:** Give lint contract cases a 30 s budget ([bae03bd](https://github.com/edxeth/pi-context/commit/bae03bd))
 
 #### ⚠️ Breaking Changes
 
-- ⚠️  Rename extension to pi-context ([36709a8](https://github.com/edxeth/pi-context/commit/36709a8))
+- ⚠️  Rename extension to pi-context ([c68ac46](https://github.com/edxeth/pi-context/commit/c68ac46))
 
 ### ❤️ Contributors
 

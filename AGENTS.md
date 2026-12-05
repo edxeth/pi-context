@@ -27,6 +27,6 @@ Get the user's approval before:
 - registering a tool that executes shell commands;
 - changing lint rules.
 
-Keep TypeScript free of `any`; model values with precise types, and check data at runtime boundaries with hand-written type guards, as `src/system-prompt-options.ts` does. Keep credentials outside the repository. Generate `CHANGELOG.md` through the package scripts.
+Keep TypeScript free of `any`; model values with precise types, and check data at runtime boundaries with hand-written type guards, as `src/system-prompt-options.ts` does. Keep credentials outside the repository. Write `CHANGELOG.md` entries by hand under `## [Unreleased]`, in the format of its newest section; sections below `## v0.7.0` are older generated history and stay as they are.
 
 When instructions conflict, requirements change, architecture shifts, or project documentation is inaccurate, surface the mismatch and propose the relevant rules or glossary update. Wait for confirmation before making that documentation change.
