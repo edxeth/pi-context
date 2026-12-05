@@ -17,7 +17,7 @@ When blocked, use **1-3-1**: state one problem, three options, and one recommend
 
 - **Domain language:** use the vocabulary in `GLOSSARY.md` when you name things or introduce terminology.
 - **Commands:** `pnpm run test:e2e` requires tmux and is not part of `pnpm run check`; run it after a change to the overlay.
-- **File names:** kebab-case under `src/`, with each test beside its source as `<name>.test.ts`.
+- **File names:** kebab-case under `src/`. A unit test sits beside its source as `<name>.test.ts`; a test that spans modules is named for the behavior it covers, as `src/disabled-skill-scope.test.ts` is.
 
 ## Change boundaries
 
@@ -27,6 +27,6 @@ Get the user's approval before:
 - registering a tool that executes shell commands;
 - changing lint rules.
 
-Keep TypeScript free of `any`; model values with precise types and TypeBox schemas at runtime boundaries. Keep credentials outside the repository. Generate `CHANGELOG.md` through the package scripts.
+Keep TypeScript free of `any`; model values with precise types, and check data at runtime boundaries with hand-written type guards, as `src/system-prompt-options.ts` does. Keep credentials outside the repository. Generate `CHANGELOG.md` through the package scripts.
 
 When instructions conflict, requirements change, architecture shifts, or project documentation is inaccurate, surface the mismatch and propose the relevant rules or glossary update. Wait for confirmation before making that documentation change.
