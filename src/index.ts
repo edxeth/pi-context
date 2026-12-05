@@ -694,8 +694,11 @@ const EXTENSION: ExtensionFactory = (pi) => {
         ...(snapshot && measured
           ? {
               measuredRequest: {
+                // Pi rebuilds its options on every setActiveTools, with the hidden set its
+                // prepareLoadout hooks return for the new loadout.
                 predictNext: nextRequestPredictor(snapshot, measured, () => ({
                   live: pi.getActiveTools(),
+                  hidden: getSystemPromptOptions(ctx)?.hiddenTools,
                   registered: allTools,
                 })),
               },
@@ -704,6 +707,7 @@ const EXTENSION: ExtensionFactory = (pi) => {
         ...(savedSkillCatalog ? { savedSkillCatalog } : {}),
         persistedDisabledTools: tokenBurdenSettings.settings.disabledTools,
         catalogSkills: savedOptions?.skills ?? promptOptions?.skills,
+        piSkills: savedOptions ? snapshot?.baseOptions?.skills : promptOptions && baseSkills,
         promptTools: basePromptOptions && {
           selectedTools: basePromptOptions.selectedTools,
           hiddenTools: basePromptOptions.hiddenTools,

@@ -396,6 +396,7 @@ describe('skill management session', () => {
         hasChanged: false,
         hasDuplicates: true,
         tokens: 12,
+        afterReload: false,
       },
     ]);
     expect(session.skillRows()).toStrictEqual([
@@ -406,6 +407,7 @@ describe('skill management session', () => {
         hasChanged: false,
         hasDuplicates: true,
         tokens: 12,
+        afterReload: false,
       },
       {
         skill: browserSkill,
@@ -414,6 +416,7 @@ describe('skill management session', () => {
         hasChanged: true,
         hasDuplicates: false,
         tokens: 30,
+        afterReload: false,
       },
     ]);
   });

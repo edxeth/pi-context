@@ -15,6 +15,12 @@
  * Text other extensions put in Pi's prompt is assumed to stay as measured. A section such an
  * extension changes whose Pi rendering changes too cannot be predicted, nor can a tool
  * change in a payload shape this module does not know: those parts are left out and named.
+ *
+ * Tools are declared as Pi declares them (`toToolDeclaration`, with fields such as
+ * `constrainedSampling` that `pi.getAllTools()` does not show): from the transcript's
+ * declarations, so a tool that stays is not redefined and a tool turned on again gets its
+ * earlier declaration. A tool the session never declared, and the declarations a
+ * `prepareLoadout` hook recomputes after a toggle, are named instead.
  */
 
 import {
@@ -33,11 +39,14 @@ import { estimateTokens } from './parser.js';
 import { renderPiSections } from './pi-prompt-sections.js';
 import { declaredName } from './readPayloadTexts.js';
 import type {
+  LiveTools,
   MeasuredRequestState,
   NextRequestChange,
   NextRequestPrediction,
+  PayloadTools,
   PromptSkill,
   RequestSnapshot,
+  SentToolEntry,
   SystemPromptOptions,
 } from './types.js';
 import { isRecord } from './utils.js';
@@ -212,10 +221,49 @@ function samplesOf(
   });
 }
 
+/** Every tool entry a payload's pieces send: lists, `additional_tools` items and `tool_addition` blocks. */
+function payloadToolEntries(pieces: readonly unknown[]): unknown[] {
+  return pieces.flatMap((piece): unknown[] => {
+    if (isList(piece)) {
+      return piece.filter((entry) => declaredName(entry) !== DEFERRED_PLACEHOLDER);
+    }
+    if (isRecord(piece) && piece.type === 'additional_tools' && isList(piece.tools)) {
+      return [...piece.tools];
+    }
+    return isRecord(piece) && piece.type === 'tool_addition' && isRecord(piece.tool)
+      ? [piece.tool.definition]
+      : [];
+  });
+}
+
+/**
+ * The tool entries a payload sent, each with the transcript declaration of its name; a later
+ * entry of a name (a redefinition) comes after an earlier one.
+ */
+export function sentToolEntries(
+  tools: PayloadTools | undefined,
+  messages: MeasuredRequestState['messages'],
+): SentToolEntry[] {
+  const current = new Map(getCurrentTools(messages).map((tool) => [tool.name, tool]));
+  return payloadToolEntries(tools?.pieces ?? []).flatMap((entry): SentToolEntry[] => {
+    const name = declaredName(entry);
+    const tool = name === undefined ? undefined : current.get(name);
+    return tool
+      ? [
+          {
+            name: tool.name,
+            declaration: JSON.stringify(toToolDeclaration(tool)),
+            entry: unmarked(entry),
+          },
+        ]
+      : [];
+  });
+}
+
 /**
  * How the payload writes a declaration to add: the entry it sent for the same declaration
- * before (APIs that keep declarations in place keep it in the payload), else an entry built
- * from a template; null when neither exists.
+ * before (APIs that keep declarations in place keep it in the payload, and earlier payloads
+ * of the session recorded it), else an entry built from a template; null when none exists.
  */
 function converterFor(
   entries: readonly unknown[],
@@ -230,6 +278,13 @@ function converterFor(
     const sent = entries.findLast((entry) => declaredName(entry) === tool.name);
     if (previous && sent !== undefined && declarationsEqual(previous, tool)) {
       return unmarked(sent);
+    }
+    const declaration = JSON.stringify(toToolDeclaration(tool));
+    const recorded = state.sentToolEntries?.find(
+      (entry) => entry.name === tool.name && entry.declaration === declaration,
+    );
+    if (recorded) {
+      return recorded.entry;
     }
     if (!templateRead) {
       template = templateFrom(samplesOf(entries, declared));
@@ -361,14 +416,7 @@ function anthropicDelta(
         : sum,
     0,
   );
-  const entries = pieces.flatMap((piece): unknown[] => {
-    if (isList(piece)) {
-      return piece.filter((entry) => declaredName(entry) !== DEFERRED_PLACEHOLDER);
-    }
-    return isRecord(piece) && piece.type === 'tool_addition' && isRecord(piece.tool)
-      ? [piece.tool.definition]
-      : [];
-  });
+  const entries = payloadToolEntries(pieces);
   const added = convertAll(changes.added, converterFor(entries, state, declared));
   if (!added) {
     return UNKNOWN_TOOL_FORMAT;
@@ -464,14 +512,16 @@ export function predictNextRequest(
 
   const hidden = new Set(state.hiddenTools);
   const declared = getCurrentTools(state.messages).filter((tool) => !hidden.has(tool.name));
-  const changes = getToolStateChanges(
-    declared,
-    change.declaredTools.filter((tool) => !hidden.has(tool.name)),
-  );
-  const tools = toolDelta(state, declared, {
-    added: changes.toolsAdded,
-    removed: changes.toolsRemoved.map((tool) => tool.name),
-  });
+  let tools: ToolDelta;
+  if (change.toolsNotPredicted === undefined) {
+    const changes = getToolStateChanges(declared, change.declaredTools);
+    tools = toolDelta(state, declared, {
+      added: changes.toolsAdded,
+      removed: changes.toolsRemoved.map((tool) => tool.name),
+    });
+  } else {
+    tools = { notPredicted: change.toolsNotPredicted };
+  }
   if ('notPredicted' in tools) {
     notPredicted.push(tools.notPredicted);
   }
@@ -493,17 +543,53 @@ export function predictNextRequest(
   return { delta: system + ('tokens' in tools ? tools.tokens : 0), notPredicted };
 }
 
-/** A tool as `pi.getAllTools()` lists it, as far as its declaration goes. */
-interface RegisteredTool {
-  readonly name: string;
-  readonly description: string;
-  readonly parameters: Tool['parameters'];
+const sameSet = (left: readonly string[], right: readonly string[]): boolean =>
+  left.length === new Set(right).size &&
+  new Set(left).size === left.length &&
+  left.every((name) => right.includes(name));
+
+/**
+ * Why the next request's declarations cannot be predicted when a `prepareLoadout` hook is
+ * active, or undefined when its result stays. Pi runs the hooks again on every toggle; their
+ * hidden set can be read back, their descriptions cannot. Codemode, the hook Pi ships, lists
+ * the tools scripts can call, which are the active `direct` tools and every `codemode` or
+ * `deferred` tool, so toggling a tool of another exposure keeps its result. The hook is seen
+ * by a declaration whose description differs from the registered one, or a hidden set.
+ */
+function loadoutRecomputed(
+  current: ReadonlyMap<string, Tool>,
+  measuredHidden: readonly string[],
+  next: LiveTools,
+  nextHidden: readonly string[],
+): string | undefined {
+  const registered = new Map(next.registered.map((tool) => [tool.name, tool]));
+  const owners = [...current.values()]
+    .filter((tool) => {
+      const own = registered.get(tool.name);
+      return own !== undefined && own.description !== tool.description;
+    })
+    .map((tool) => tool.name);
+  if (owners.length === 0 && measuredHidden.length === 0 && nextHidden.length === 0) {
+    return undefined;
+  }
+  const before = new Set([...current.keys(), ...measuredHidden]);
+  const after = new Set(next.live);
+  const toggled = [
+    ...[...before].filter((name) => !after.has(name)),
+    ...[...after].filter((name) => !before.has(name)),
+  ];
+  const direct = toggled.some((name) => (registered.get(name)?.exposure ?? 'direct') === 'direct');
+  if (!direct && sameSet(measuredHidden, nextHidden)) {
+    return undefined;
+  }
+  const by = owners.length > 0 ? owners.join(', ') : 'a prepareLoadout hook';
+  return `tool declarations (tool loadout is recomputed by ${by})`;
 }
 
 /**
  * The overlay's next-request estimate for a measured request: Pi's prompt rendered from the
- * request's options with Pi's live tools and the given skill list, and the live tools
- * declared as the request declared them (as registered when the request had none).
+ * request's options with Pi's live tools, hidden set and the given skill list, and the live
+ * tools declared as the session last declared them.
  */
 export function nextRequestPredictor(
   snapshot: RequestSnapshot,
@@ -512,7 +598,7 @@ export function nextRequestPredictor(
     readonly piSections: Readonly<Record<string, string>>;
     readonly hiddenTools: readonly string[];
   },
-  readTools: () => { live: readonly string[]; registered: readonly RegisteredTool[] },
+  readTools: () => LiveTools,
 ): (skills: readonly PromptSkill[]) => NextRequestPrediction {
   const state: MeasuredRequestState = {
     messages: snapshot.messages,
@@ -522,16 +608,35 @@ export function nextRequestPredictor(
     payloadTools: snapshot.payload?.tools,
     transcriptPayload: snapshot.payload?.texts?.transcript === true,
     hiddenTools: measured.hiddenTools,
+    sentToolEntries: snapshot.sentToolEntries ?? [],
   };
-  const declared = new Map(getCurrentTools(snapshot.messages).map((tool) => [tool.name, tool]));
+  const measuredHidden = new Set(measured.hiddenTools);
+  const current = new Map(
+    getCurrentTools(snapshot.messages)
+      .filter((tool) => !measuredHidden.has(tool.name))
+      .map((tool) => [tool.name, tool]),
+  );
+  // The latest declaration of each tool the session declared: Pi declares a tool turned on
+  // again as `toToolDeclaration` of the same definition.
+  const history = new Map(getDeclaredTools(snapshot.messages).map((tool) => [tool.name, tool]));
   return (skills) => {
-    const { live, registered } = readTools();
-    const declaredTools = live.flatMap((name): Tool[] => {
-      const tool = declared.get(name) ?? registered.find((candidate) => candidate.name === name);
-      return tool
-        ? [{ name: tool.name, description: tool.description, parameters: tool.parameters }]
-        : [];
-    });
+    const next = readTools();
+    const nextHidden = next.hidden ?? measured.hiddenTools;
+    const declaredTools: Tool[] = [];
+    const neverDeclared: string[] = [];
+    for (const name of next.live.filter((entry) => !nextHidden.includes(entry))) {
+      const tool = current.get(name) ?? history.get(name);
+      if (tool) {
+        declaredTools.push(tool);
+      } else {
+        neverDeclared.push(name);
+      }
+    }
+    const toolsNotPredicted =
+      loadoutRecomputed(current, measured.hiddenTools, next, nextHidden) ??
+      (neverDeclared.length > 0
+        ? `tool declarations (${neverDeclared.join(', ')} ${neverDeclared.length === 1 ? 'was' : 'were'} not declared before in this session)`
+        : undefined);
     const { options } = measured;
     return predictNextRequest(state, {
       piSections:
@@ -539,10 +644,11 @@ export function nextRequestPredictor(
         renderPiSections({
           ...options,
           skills: [...skills],
-          selectedTools: [...live],
-          hiddenTools: [...measured.hiddenTools],
+          selectedTools: [...next.live],
+          hiddenTools: [...nextHidden],
         }),
       declaredTools,
+      ...(toolsNotPredicted === undefined ? {} : { toolsNotPredicted }),
     });
   };
 }

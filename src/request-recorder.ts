@@ -31,11 +31,13 @@ import type {
   ContextWithSystemEvent,
 } from '@earendil-works/pi-coding-agent';
 
+import { sentToolEntries } from './next-request.js';
 import { readPayloadTexts, readPayloadTools } from './readPayloadTexts.js';
 import type {
   CapturedPayload,
   ReportedInput,
   RequestSnapshot,
+  SentToolEntry,
   SnapshotModel,
   SystemPromptOptions,
 } from './types.js';
@@ -108,6 +110,12 @@ export class RequestRecorder {
   private runSkillInvocation: ReadonlyMap<string, boolean> = new Map();
   private snapshot: RequestSnapshot | undefined;
   private awaitingResponse = false;
+  /**
+   * The latest payload entry of each tool name, for the model in `entriesModel`: how that
+   * model's payloads write a declaration the last payload may no longer hold.
+   */
+  private readonly sentEntries = new Map<string, SentToolEntry>();
+  private entriesModel: string | undefined;
   /** The last base options seen and their copy: Pi replaces the object when they change. */
   private baseCopy:
     | { readonly source: SystemPromptOptions; readonly copy: SystemPromptOptions }
@@ -137,6 +145,13 @@ export class RequestRecorder {
   ): void {
     const options = this.runOptions;
     const base = baseOptions && this.copyBase(baseOptions);
+    const model = isRecord(ctx.model)
+      ? JSON.stringify([ctx.model.api, ctx.model.provider, ctx.model.id])
+      : undefined;
+    if (model !== this.entriesModel) {
+      this.sentEntries.clear();
+      this.entriesModel = model;
+    }
     this.snapshot = {
       takenAt: Date.now(),
       messages: copyTranscript(messages),
@@ -159,7 +174,15 @@ export class RequestRecorder {
     if (!this.snapshot || !this.awaitingResponse) {
       return;
     }
-    this.snapshot = { ...this.snapshot, payload: capturePayload(payload) };
+    const captured = capturePayload(payload);
+    for (const entry of sentToolEntries(captured.tools, this.snapshot.messages)) {
+      this.sentEntries.set(entry.name, entry);
+    }
+    this.snapshot = {
+      ...this.snapshot,
+      payload: captured,
+      sentToolEntries: [...this.sentEntries.values()],
+    };
   }
 
   /** `message_end`: attach the provider's reported input from the request's response. */
@@ -192,6 +215,8 @@ export class RequestRecorder {
     this.snapshot = undefined;
     this.awaitingResponse = false;
     this.baseCopy = undefined;
+    this.sentEntries.clear();
+    this.entriesModel = undefined;
   }
 
   /** The last request, or undefined before the first one in this session. */

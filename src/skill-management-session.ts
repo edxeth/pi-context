@@ -59,6 +59,10 @@ export function reconcileSkillsWithPrompt(
 
   return discoveredSkills.map((skill) => {
     const promptSkill = promptByName.get(skill.name);
+    // A skill saved as Disabled stays in Pi's catalog until /reload: its mode is the saved one.
+    if (skill.mode === DisableMode.DISABLED) {
+      return { ...skill };
+    }
     if (!promptSkill) {
       return skill.mode === DisableMode.ENABLED
         ? { ...skill, mode: DisableMode.MANUAL }
@@ -381,13 +385,20 @@ export class SkillManagementSession {
 
   /** Pi's own skill list for the measured prompt, in Pi's order; undefined when not reported. */
   private readonly catalogSkills?: readonly PromptSkill[];
+  /** Pi's loaded skills as their SKILL.md files say, before pi-token-burden's map. */
+  private readonly piSkills?: readonly PromptSkill[];
+  /** Each skill's mode when the session started: a skill moved out of Disabled is not loaded yet. */
+  private readonly openedModes: ReadonlyMap<string, DisableMode>;
 
   constructor(
     skills: SkillInfo[],
     promptTools?: PromptToolSelection,
     catalogSkills?: readonly PromptSkill[],
+    piSkills?: readonly PromptSkill[],
   ) {
     this.catalogSkills = catalogSkills;
+    this.piSkills = piSkills;
+    this.openedModes = new Map(skills.map((skill) => [skill.name, skill.mode]));
     this.skillsList = skills;
     this.skillsByName = new Map(skills.map((skill) => [skill.name, skill]));
     this.promptTools = promptTools;
@@ -484,21 +495,67 @@ export class SkillManagementSession {
   }
 
   skillRows(query = ''): SkillManagementRow[] {
-    const rows = this.skillsList.map((skill) => ({
-      skill,
-      label: skill.name,
-      mode: this.effectiveMode(skill.name) ?? skill.mode,
-      hasChanged: this.pendingChanges.has(skill.name),
-      hasDuplicates: skill.hasDuplicates,
-      tokens: skill.tokens,
-    }));
+    const rows = this.skillsList.map((skill) => {
+      const mode = this.effectiveMode(skill.name) ?? skill.mode;
+      return {
+        skill,
+        label: skill.name,
+        mode,
+        hasChanged: this.pendingChanges.has(skill.name),
+        hasDuplicates: skill.hasDuplicates,
+        tokens: skill.tokens,
+        afterReload: this.waitsForReload(skill.name, mode),
+      };
+    });
 
     return fuzzyFilter(rows, query);
   }
 
-  /** Pi's skill list for the next request: its own list with the pending visibility states. */
+  /**
+   * Whether a skill's mode waits for /reload: Disabled while Pi still has the skill loaded,
+   * or moved out of Disabled while Pi has not loaded it.
+   */
+  private waitsForReload(name: string, mode: DisableMode): boolean {
+    if (!this.catalogSkills) {
+      return false;
+    }
+    const loaded = this.catalogSkills.some((skill) => skill.name === name);
+    return mode === DisableMode.DISABLED
+      ? loaded
+      : !loaded && this.openedModes.get(name) === DisableMode.DISABLED;
+  }
+
+  /** Whether a pending change moves a skill into or out of Disabled, which applies at /reload. */
+  changesDisabled(): boolean {
+    return [...this.pendingChanges].some(
+      ([name, mode]) =>
+        (mode === DisableMode.DISABLED) !==
+        (this.skillsByName.get(name)?.mode === DisableMode.DISABLED),
+    );
+  }
+
+  /**
+   * Pi's skill list for the next request: its loaded skills with the pending visibility
+   * states. Until /reload, Pi keeps the skills it loaded: a skill set to Disabled is listed as
+   * its SKILL.md says (Disabled has no entry in the map), a skill moved out of Disabled is not
+   * loaded yet.
+   */
   pendingPromptSkills(): PromptSkill[] {
-    return promptSkillsFor(this.effectiveSkills(), this.catalogSkills);
+    const { catalogSkills } = this;
+    if (!catalogSkills) {
+      return promptSkillsFor(this.effectiveSkills(), catalogSkills);
+    }
+    return catalogSkills.map((skill) => {
+      const mode = this.effectiveMode(skill.name);
+      if (mode === undefined) {
+        return skill;
+      }
+      if (mode === DisableMode.DISABLED) {
+        const own = this.piSkills?.find((entry) => entry.name === skill.name);
+        return own ? { ...skill, disableModelInvocation: own.disableModelInvocation } : skill;
+      }
+      return { ...skill, disableModelInvocation: mode !== DisableMode.ENABLED };
+    });
   }
 
   /** Token change of Pi's skills row from the saved state to the pending one. */

@@ -138,6 +138,15 @@ export interface CapturedPayload {
   readonly tools: PayloadTools | undefined;
 }
 
+/** A tool entry an earlier payload of the session sent, with the declaration it was made from. */
+export interface SentToolEntry {
+  readonly name: string;
+  /** `JSON.stringify(toToolDeclaration(tool))` of the declaration. */
+  readonly declaration: string;
+  /** The entry as sent, without a cache marker. */
+  readonly entry: unknown;
+}
+
 /** Tool declarations read from a provider request payload. */
 export interface PayloadTools {
   /** Names of the tools the payload declares anywhere, at the top level or in the conversation. */
@@ -204,6 +213,11 @@ export interface RequestSnapshot {
    * request (a retry calls it again), measured when it was sent.
    */
   readonly payload?: CapturedPayload;
+  /**
+   * The latest entry each tool got in this session's payloads for the same model, up to this
+   * request: how the payload writes a declaration that the last payload no longer holds.
+   */
+  readonly sentToolEntries?: readonly SentToolEntry[];
   /** What the provider reported for the request's input, once the response ended. */
   readonly reportedInput?: ReportedInput;
 }
@@ -311,6 +325,8 @@ export interface SkillManagementRow {
   hasChanged: boolean;
   hasDuplicates: boolean;
   tokens: number;
+  /** The mode applies only after /reload (moved into or out of Disabled). */
+  afterReload: boolean;
 }
 
 /** Pi settings fields used by skill discovery and visibility persistence. */
@@ -417,14 +433,40 @@ export interface MeasuredRequestState {
   readonly transcriptPayload: boolean;
   /** Tools whose declarations the request left out (`prepareLoadout`). */
   readonly hiddenTools: readonly string[];
+  /** See `RequestSnapshot.sentToolEntries`. */
+  readonly sentToolEntries?: readonly SentToolEntry[];
 }
 
 /** What the user's changes make of the next request on Pi's side. */
 export interface NextRequestChange {
   /** Pi's own sections for the next request; undefined when Pi's options are unknown. */
   readonly piSections: Readonly<Record<string, string>> | undefined;
-  /** The tools the next request declares, in Pi's order, hidden ones included. */
+  /** The tools the next request declares, in Pi's order, without hidden declarations. */
   readonly declaredTools: readonly Tool[];
+  /** Why the next request's tool declarations cannot be predicted; they are then left out. */
+  readonly toolsNotPredicted?: string;
+}
+
+/**
+ * A tool as `pi.getAllTools()` lists it: no `constrainedSampling`, and the registered
+ * description, which a `prepareLoadout` hook may rewrite in the declaration.
+ */
+interface RegisteredTool {
+  readonly name: string;
+  readonly description: string;
+  readonly exposure?: string;
+}
+
+/** Pi's tool state now, after the user's toggles. */
+export interface LiveTools {
+  /** `pi.getActiveTools()`: the active tools, hidden declarations included. */
+  readonly live: readonly string[];
+  /**
+   * The declarations Pi's loadout hides now (`hiddenTools` of Pi's base options, which Pi
+   * rebuilds on every `setActiveTools`); undefined when Pi's options cannot be read.
+   */
+  readonly hidden: readonly string[] | undefined;
+  readonly registered: readonly RegisteredTool[];
 }
 
 /** The next request against the measured one. */

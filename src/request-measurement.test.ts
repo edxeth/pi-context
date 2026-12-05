@@ -54,18 +54,29 @@ type Saved =
   | Message
   | { role: 'custom'; customType: string; content: string; display: boolean; timestamp: number };
 
+// Pi's built-in read and bash as Pi declares them: with json_schema constrained sampling
+// (pi-coding-agent dist/core/tools/*.js), which pi.getAllTools() does not show (review F4).
 const TOOLS: Tool[] = [
   {
     name: 'read',
     description: 'Read the contents of a file. '.repeat(8),
     parameters: { type: 'object', properties: { path: { type: 'string' } } },
+    constrainedSampling: { type: 'json_schema', strict: 'prefer' },
   },
   {
     name: 'bash',
     description: 'Execute a bash command.',
     parameters: { type: 'object', properties: { command: { type: 'string' } } },
+    constrainedSampling: { type: 'json_schema', strict: 'prefer' },
   },
 ];
+/** The tools as `pi.getAllTools()` lists them: Pi's ToolInfo has no constrained sampling. */
+const REGISTERED = TOOLS.map(({ name, description, parameters }) => ({
+  name,
+  description,
+  parameters,
+  exposure: 'direct',
+}));
 
 const BASE_INPUT: BuildSystemPromptOptions = {
   cwd: '/repo',
@@ -125,6 +136,8 @@ interface Harness {
   setBase(input: BuildSystemPromptOptions): void;
   /** The input Pi's base and each run's options are built from. */
   baseInput(): BuildSystemPromptOptions;
+  /** Declarations Pi's loadout hides now (`prepareLoadout`), as its base options say. */
+  readonly hiddenNow: string[];
   readonly live: string[];
   readonly setActiveTools: ReturnType<typeof vi.fn>;
   hook(name: string): (event: unknown) => Promise<unknown>;
@@ -166,7 +179,7 @@ async function mount(
     registerCommand: vi.fn((_name: string, options: { handler: Command }) => {
       command = options.handler;
     }),
-    getAllTools: vi.fn(() => TOOLS),
+    getAllTools: vi.fn(() => REGISTERED),
     getActiveTools: vi.fn(() => [...live]),
     setActiveTools,
     getSettings: vi.fn(() => settings),
@@ -177,9 +190,11 @@ async function mount(
   const session = SessionManager.inMemory('/repo');
   let currentInput = baseInput;
   let base = normalizeBuildSystemPromptOptions(baseInput);
+  // Pi rebuilds its base options with the loadout's hidden declarations (_rebuildSystemPrompt).
+  const hiddenNow: string[] = [];
   const ctx = {
-    getSystemPrompt: () => buildSystemPrompt(base),
-    getSystemPromptOptions: () => base,
+    getSystemPrompt: () => buildSystemPrompt({ ...base, hiddenTools: [...hiddenNow] }),
+    getSystemPromptOptions: () => ({ ...base, hiddenTools: [...hiddenNow] }),
     getContextUsage: () => null,
     hasUI: true,
     isIdle: () => true,
@@ -197,6 +212,7 @@ async function mount(
       base = normalizeBuildSystemPromptOptions(input);
     },
     baseInput: () => currentInput,
+    hiddenNow,
     live,
     setActiveTools,
     hook: (name) => {
@@ -252,6 +268,7 @@ async function request(harness: Harness, spec: RequestSpec = {}): Promise<Record
   // Pi applies the loadout to the run's options after before_agent_start.
   options.selectedTools = [...harness.live];
   options.hiddenTools = spec.hidden ?? [];
+  harness.hiddenNow.splice(0, harness.hiddenNow.length, ...options.hiddenTools);
   const state: SystemMessage = {
     role: 'system',
     content: '',
@@ -1438,5 +1455,61 @@ describe('In-place prompt updates', () => {
     ]);
     const tools = parsed.sections.find((entry) => entry.tools);
     expect(parsed.totalTokens - (tools?.tokens ?? 0)).toBe(sentSystemTokens(payload));
+  });
+
+  // Verifier finding (item 5): without a pending change no estimate shows, also when a tool
+  // was turned off and on again in the overlay, and on APIs that keep declarations in place.
+  it.each([
+    ['Chat Completions, prompt replayed', getModel('zai', 'glm-5.3-flash')],
+    ['OpenAI Responses, in place', getModel('openai', 'gpt-6-luna')],
+    ['Anthropic, in place', MODEL],
+  ])('shows no estimate without a pending change (%s)', async (_api, model) => {
+    const harness = await mount({}, BASE_INPUT, model);
+    const transcript: Saved[] = [];
+    await send(harness, transcript, 'one', { model });
+    const opened = await openOverlay(harness);
+    opened.handleInput('\u001B');
+    expect(screen(opened)).not.toMatch(/Next request/);
+    // bash off, then on again on the same row.
+    const toggled = await overlayAfter(harness, [...TOOLS_VIEW, '\u001B[B', '\r', '\r']);
+    expect(harness.setActiveTools).toHaveBeenCalledWith(['read']);
+    expect(harness.live).toStrictEqual(['read', 'bash']);
+    toggled.handleInput('\u001B');
+    expect(screen(toggled)).not.toMatch(/Next request/);
+  });
+
+  // Review F6: Disabled applies at /reload; until then Pi still has the skill and the next
+  // message lists it as its SKILL.md says. The estimate is that request and says so.
+  it('estimates a skill set to Disabled as the next request sends it, until /reload', async () => {
+    const harness = await mountThree();
+    const transcript: Message[] = [];
+    await send(harness, transcript, 'one');
+    const { parsed } = await harness.open();
+    const overlay = await overlayAfter(harness, [...toSkillView(parsed), '\r', '\r']); // alpha Disabled
+    overlay.handleInput('\u0013'); // ctrl+s saves
+    overlay.handleInput('\u001B');
+    const view = screen(overlay).replaceAll(/[│\s]+/g, ' ');
+    expect(view).toMatch(/Next request \(estimate\): [\d,]+ tokens \(\+0\)/);
+    expect(view).toContain('Disabled takes effect after /reload.');
+    const estimate = estimateOf(overlay, parsed.totalTokens);
+    await send(harness, transcript, 'two');
+    const next = await harness.open();
+    expect(estimate).toBe(next.parsed.totalTokens);
+  });
+
+  // Review F7: the skill list shows a skill saved as Disabled as Disabled before /reload, and
+  // says when that takes effect, instead of reading it back as Enabled from Pi's catalog.
+  it('shows a saved Disabled skill as Disabled until /reload when the overlay opens again', async () => {
+    const harness = await mountThree();
+    const transcript: Message[] = [];
+    await send(harness, transcript, 'one');
+    const { parsed } = await harness.open();
+    const overlay = await overlayAfter(harness, [...toSkillView(parsed), '\r', '\r']); // alpha Disabled
+    overlay.handleInput('\u0013'); // ctrl+s saves
+    const again = await overlayAfter(harness, toSkillView(parsed));
+    const alpha = screen(again)
+      .split('\n')
+      .find((line) => line.includes('alpha'));
+    expect(alpha).toMatch(/○ {2}alpha \(Disabled takes effect after \/reload\)/);
   });
 });

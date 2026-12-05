@@ -44,6 +44,11 @@ import { buildBarSegments, fuzzyFilter, getRequiredItem } from './utils.js';
 // ---------------------------------------------------------------------------
 
 const MAX_VISIBLE_ROWS = 8;
+/**
+ * Pi applies a Disabled `-path` entry only when it loads resources: until /reload or a
+ * restart, a skill set to Disabled stays loaded, and one moved out of Disabled stays out.
+ */
+const DISABLED_AFTER_RELOAD = 'Disabled takes effect after /reload';
 const OVERLAY_WIDTH = 80;
 
 /** ANSI SGR codes for section bar colors, by row kind. */
@@ -352,6 +357,8 @@ interface ShowReportOptions {
   promptTools?: PromptToolSelection;
   /** Pi's own skill list for the measured prompt, in Pi's order: predictions re-render it. */
   catalogSkills?: readonly PromptSkill[];
+  /** The skills of `catalogSkills` as their SKILL.md files say, before pi-token-burden's map. */
+  piSkills?: readonly PromptSkill[];
   /**
    * Set after a request: the rows and total are that request, as measured, and stay so.
    * Tool and skill changes show as an estimate of the next request instead: `predictNext`
@@ -407,10 +414,14 @@ class BudgetOverlay {
   private readonly onRunTrace?: () => Promise<BasePromptTraceResult>;
   private readonly persistedDisabledTools: ReadonlySet<string>;
   private activeToolNames: string[] = [];
+  /** Pi's live tools when the overlay opened: a toggle back to them is no pending change. */
+  private readonly openedToolNames: ReadonlySet<string>;
   /** Tools toggled in this overlay: the persisted list read at open is stale for them. */
   private readonly toggledTools = new Set<string>();
   /** Skill changes were saved in this overlay: the next request differs from the measured one. */
   private skillsSaved = false;
+  /** A saved change moved a skill into or out of Disabled, which applies at /reload. */
+  private disabledSaved = false;
   /** Tools whose declarations prepareLoadout hides: never listed, they stay selected. */
   private readonly hiddenPromptTools: readonly string[];
 
@@ -451,6 +462,7 @@ class BudgetOverlay {
       reconciledSkills,
       options.promptTools,
       options.catalogSkills,
+      options.piSkills,
     );
     this.tableItems = buildTableItems(parsedWithSkillManagement);
     this.done = done;
@@ -463,6 +475,7 @@ class BudgetOverlay {
       : (parsedWithSkillManagement.sections
           .find((section) => section.tools)
           ?.tools?.active.map((tool) => tool.name) ?? []);
+    this.openedToolNames = new Set(this.activeToolNames);
   }
 
   // -----------------------------------------------------------------------
@@ -917,26 +930,39 @@ class BudgetOverlay {
     this.invalidate();
   }
 
+  /** Whether Pi's live tools differ from those when the overlay opened. */
+  private toolsChanged(): boolean {
+    return (
+      this.activeToolNames.length !== this.openedToolNames.size ||
+      this.activeToolNames.some((name) => !this.openedToolNames.has(name))
+    );
+  }
+
   /**
    * The next request's estimated total after a measured request, or undefined while no
-   * tool or skill change was made: the measured total plus what the next request Pi sends
+   * tool or skill change is pending: the measured total plus what the next request Pi sends
    * changes, without the parts that cannot be predicted, which it names.
    */
   private nextRequestEstimate():
-    | { total: number; delta: number; notPredicted: readonly string[] }
+    | {
+        total: number;
+        delta: number;
+        notPredicted: readonly string[];
+        afterReload: boolean;
+      }
     | undefined {
     const measured = this.measuredRequest;
-    if (!measured) {
+    const changed = this.toolsChanged() || this.skillSession.pendingCount > 0 || this.skillsSaved;
+    if (!measured || !changed) {
       return undefined;
     }
     const { delta, notPredicted } = measured.predictNext(this.skillSession.pendingPromptSkills());
-    const changed =
-      delta !== 0 ||
-      notPredicted.length > 0 ||
-      this.toggledTools.size > 0 ||
-      this.skillSession.pendingCount > 0 ||
-      this.skillsSaved;
-    return changed ? { total: this.parsed.totalTokens + delta, delta, notPredicted } : undefined;
+    return {
+      total: this.parsed.totalTokens + delta,
+      delta,
+      notPredicted,
+      afterReload: this.disabledSaved || this.skillSession.changesDisabled(),
+    };
   }
 
   private saveSkillChanges(): void {
@@ -951,6 +977,7 @@ class BudgetOverlay {
       }) ?? true;
 
     if (success) {
+      this.disabledSaved ||= this.skillSession.changesDisabled();
       // Update the session to reflect the persisted state so the UI doesn't
       // snap back to stale modes after clearing pending changes.
       this.skillSession.commitPending();
@@ -1407,7 +1434,14 @@ class BudgetOverlay {
 
       const changedMarker = hasChanged ? sgr('33', '*') : ' ';
       const dupMarker = skillRow.hasDuplicates ? sgr('35', '²') : ' ';
-      const nameStr = isSelected ? bold(sgr('36', skill.name)) : skill.name;
+      const reload = skillRow.afterReload
+        ? dim(
+            mode === DisableMode.DISABLED
+              ? ` (${DISABLED_AFTER_RELOAD})`
+              : ' (takes effect after /reload)',
+          )
+        : '';
+      const nameStr = `${isSelected ? bold(sgr('36', skill.name)) : skill.name}${reload}`;
 
       const tokenStr = `${fmt(skillRow.tokens)} tok`;
       const suffixWidth = visibleWidth(tokenStr);
@@ -1564,7 +1598,8 @@ class BudgetOverlay {
         estimate.notPredicted.length > 0
           ? ` Not predicted: ${estimate.notPredicted.join('; ')}.`
           : '';
-      const text = `Next request (estimate): ${fmt(estimate.total)} tokens (${sign}${fmt(Math.abs(estimate.delta))}) after your tool and skill changes. The rows below stay as the last request was measured.${unknown}`;
+      const reload = estimate.afterReload ? ` ${DISABLED_AFTER_RELOAD}.` : '';
+      const text = `Next request (estimate): ${fmt(estimate.total)} tokens (${sign}${fmt(Math.abs(estimate.delta))}) after your tool and skill changes. The rows below stay as the last request was measured.${unknown}${reload}`;
       for (const line of wrapTextWithAnsi(text, innerW - 1)) {
         lines.push(row(sgr('33', line)));
       }
