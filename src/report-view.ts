@@ -189,10 +189,10 @@ function makeDivider(innerW: number): () => string {
 
 function makeCenterRow(innerW: number): (content: string) => string {
   return (content: string): string => {
-    const vis = visibleWidth(content);
-    const padding = Math.max(0, innerW - vis);
+    const fitted = truncateToWidth(content, innerW, '…');
+    const padding = Math.max(0, innerW - visibleWidth(fitted));
     const left = Math.floor(padding / 2);
-    return `${dim('│')}${' '.repeat(left)}${content}${' '.repeat(padding - left)}${dim('│')}`;
+    return `${dim('│')}${' '.repeat(left)}${fitted}${' '.repeat(padding - left)}${dim('│')}`;
   };
 }
 

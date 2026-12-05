@@ -2,7 +2,7 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { stripTerminalSequences } from '@earendil-works/pi-tui';
+import { stripTerminalSequences, visibleWidth } from '@earendil-works/pi-tui';
 import { fromPartial } from '@total-typescript/shoehorn';
 
 import { DisableMode, SettingsScope } from './enums.js';
@@ -1134,5 +1134,49 @@ describe('showReport — stacked bar legend', () => {
     expect(legendColor(six, 'Tools')).not.toBe(legendColor(six, 'Meta'));
     expect(legendColor(four, 'Tools')).toBe(legendColor(six, 'Tools'));
     expect(legendColor(four, 'Context')).toBe(legendColor(six, 'Context'));
+  });
+});
+
+describe('showReport — narrow terminals', () => {
+  // Pi's TUI rejects a rendered line wider than the terminal, so no line may pass the width given.
+  it('keeps every line within the given width', async () => {
+    const skill: SkillInfo = {
+      name: 'tdd',
+      description: 'Test first',
+      filePath: '/skills/tdd/SKILL.md',
+      locations: [
+        {
+          filePath: '/skills/tdd/SKILL.md',
+          enabled: true,
+          enabledWithoutExclusions: true,
+          exclusion: { kind: 'settings', scope: SettingsScope.USER, baseDir: '/' },
+        },
+      ],
+      mode: DisableMode.ENABLED,
+      tokens: 10,
+      hasDuplicates: false,
+    };
+    const parsed: ParsedPrompt = {
+      sections: [
+        { label: 'System prompt [SYSTEM.md]', chars: 100, tokens: 25 },
+        { label: 'Agent skills [1 total, 1 model-visible]', chars: 40, tokens: 10 },
+      ],
+      totalChars: 140,
+      totalTokens: 35,
+      skills: [],
+    };
+    const overlay = await mountOverlay(parsed, [skill]);
+
+    // First the section table, then the skills view, whose key hints are the longest.
+    for (const keys of [[], ['\u001B[B', '\r']]) {
+      for (const key of keys) {
+        overlay.handleInput(key);
+      }
+      for (const width of [40, 60]) {
+        overlay.invalidate();
+        const widths = overlay.render(width).map((line) => visibleWidth(line));
+        expect(Math.max(...widths)).toBeLessThanOrEqual(width);
+      }
+    }
   });
 });
