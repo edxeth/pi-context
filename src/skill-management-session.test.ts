@@ -8,7 +8,7 @@ import fc from 'fast-check';
 // exported from the package root, so this imports Pi's internal dist path,
 // as parser-tagged.test.ts does; a Pi bump that moves it fails loudly here.
 import { buildSystemPrompt } from '../node_modules/@earendil-works/pi-coding-agent/dist/core/system-prompt.js';
-import { DisableMode } from './enums.js';
+import { DisableMode, SettingsScope } from './enums.js';
 import { estimateTokens, parseSystemPrompt } from './parser.js';
 import {
   ensureSkillsSectionForManagement,
@@ -24,7 +24,12 @@ function skill(overrides: Partial<SkillInfo> & Pick<SkillInfo, 'name'>): SkillIn
     name: overrides.name,
     description: overrides.description ?? `${overrides.name} description`,
     filePath: overrides.filePath ?? `/skills/${overrides.name}/SKILL.md`,
-    allPaths: overrides.allPaths ?? [overrides.filePath ?? `/skills/${overrides.name}/SKILL.md`],
+    locations: overrides.locations ?? [
+      {
+        filePath: overrides.filePath ?? `/skills/${overrides.name}/SKILL.md`,
+        exclusion: { kind: 'settings', scope: SettingsScope.USER },
+      },
+    ],
     mode: overrides.mode ?? DisableMode.ENABLED,
     tokens: overrides.tokens ?? 10,
     hasDuplicates: overrides.hasDuplicates ?? false,
@@ -156,7 +161,10 @@ describe('skill management session', () => {
         mode: DisableMode.ENABLED,
         tokens: 30,
         filePath: '/first/github/SKILL.md',
-        allPaths: ['/first/github/SKILL.md', '/second/github/SKILL.md'],
+        locations: ['/first/github/SKILL.md', '/second/github/SKILL.md'].map((filePath) => ({
+          filePath,
+          exclusion: { kind: 'settings', scope: SettingsScope.USER },
+        })),
         hasDuplicates: true,
       }),
     ]);

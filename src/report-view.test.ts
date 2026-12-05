@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { stripTerminalSequences } from '@earendil-works/pi-tui';
 import { fromPartial } from '@total-typescript/shoehorn';
 
-import { DisableMode } from './enums.js';
+import { DisableMode, SettingsScope } from './enums.js';
 import { getEditor, isReadOnlySection, showReport } from './report-view.js';
 import type { ParsedPrompt, PromptSection, SkillInfo } from './types.js';
 
@@ -163,7 +163,12 @@ describe('showReport — rendering', () => {
       name: 'manual-skill',
       description: 'Manual skill',
       filePath: '/skills/manual-skill/SKILL.md',
-      allPaths: ['/skills/manual-skill/SKILL.md'],
+      locations: [
+        {
+          filePath: '/skills/manual-skill/SKILL.md',
+          exclusion: { kind: 'settings', scope: SettingsScope.USER },
+        },
+      ],
       mode: DisableMode.MANUAL,
       tokens: 10,
       hasDuplicates: false,
@@ -180,7 +185,12 @@ describe('showReport — rendering', () => {
       name: 'tdd',
       description: 'Test first',
       filePath: '/skills/tdd/SKILL.md',
-      allPaths: ['/skills/tdd/SKILL.md'],
+      locations: [
+        {
+          filePath: '/skills/tdd/SKILL.md',
+          exclusion: { kind: 'settings', scope: SettingsScope.USER },
+        },
+      ],
       mode: DisableMode.ENABLED,
       tokens: 10,
       hasDuplicates: false,
@@ -338,7 +348,9 @@ describe('showReport — editor targets', () => {
       name: 'tdd',
       description: 'Test first',
       filePath: sourcePath,
-      allPaths: [sourcePath],
+      locations: [
+        { filePath: sourcePath, exclusion: { kind: 'settings', scope: SettingsScope.USER } },
+      ],
       mode: DisableMode.ENABLED,
       tokens: 10,
       hasDuplicates: false,
@@ -932,7 +944,12 @@ describe('showReport — tool activation', () => {
       name: 'tdd',
       description: 'Test first',
       filePath: '/skills/tdd/SKILL.md',
-      allPaths: ['/skills/tdd/SKILL.md'],
+      locations: [
+        {
+          filePath: '/skills/tdd/SKILL.md',
+          exclusion: { kind: 'settings', scope: SettingsScope.USER },
+        },
+      ],
       mode: DisableMode.ENABLED,
       tokens: 10,
       hasDuplicates: false,

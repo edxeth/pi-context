@@ -200,7 +200,14 @@ Any change that moves a skill into or out of Disabled needs `/reload` or a
 restart, because Pi applies `-path` entries only when it loads resources. The
 `/token-burden` numbers and the overlay show the same state.
 
-Precedence, highest first: a Disabled `-path` entry in `settings.json`; a
+Disabled writes the `-path` entry where Pi reads it for that skill: a user
+skill's goes to `~/.pi/agent/settings.json`, a project skill's (`.pi/skills`,
+`.agents/skills`, or a path in the project's settings) to the project's
+`.pi/settings.json`, which Pi reads only in a trusted project, and a package
+skill's to the `skills` filter of that package's entry, as `pi config` does.
+Enabled or Manual removes that entry again.
+
+Precedence, highest first: a Disabled `-path` entry in Pi's settings; a
 pi-subagents helper agent's own annotation (`name=auto` or `name=manual` in
 `PI_SUBAGENT_SKILL_VISIBILITY`), only for the names it annotates; the map in
 `pi-token-burden.json`; the skill's `SKILL.md` frontmatter.

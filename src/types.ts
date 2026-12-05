@@ -1,7 +1,7 @@
 import type { SystemMessage, Tool } from '@earendil-works/pi-ai';
 import type { Skill } from '@earendil-works/pi-coding-agent';
 
-import type { DisableMode, ToolEnvelope } from './enums.js';
+import type { DisableMode, SettingsScope, ToolEnvelope } from './enums.js';
 
 /** One model-facing skill catalog entry parsed from the system prompt. */
 export interface SkillEntry {
@@ -313,12 +313,30 @@ export interface TableItem {
 // Skill toggle types
 // ---------------------------------------------------------------------------
 
+/**
+ * Where Pi reads an exact exclusion (`-path`) for one skill file, so that Disabled
+ * takes effect at /reload. Pi applies a scope's `skills` entries only to skills of
+ * that scope, and a package's skills only through that package's own entry.
+ */
+export type SkillExclusionTarget =
+  /** The top-level `skills` list of that scope's settings file. */
+  | { kind: 'settings'; scope: SettingsScope }
+  /** The `skills` filter of the `packages` entry whose `source` is `source`, paths relative to `packageRoot`. */
+  | { kind: 'package'; scope: SettingsScope; source: string; packageRoot: string };
+
+/** One file that provides a skill, and where Pi reads its exclusion. */
+interface SkillLocation {
+  filePath: string;
+  exclusion: SkillExclusionTarget;
+}
+
 /** Discovered skill metadata plus its current visibility and token cost. */
 export interface SkillInfo {
   name: string;
   description: string;
   filePath: string;
-  allPaths: string[];
+  /** Every file that provides this skill name, first one first. */
+  locations: SkillLocation[];
   mode: DisableMode;
   tokens: number;
   hasDuplicates: boolean;
@@ -411,6 +429,8 @@ export interface LoadSkillsOptions {
   overrideDirs?: string[];
   /** The extension's `disable-model-invocation` map. */
   skillInvocation?: ReadonlyMap<string, boolean>;
+  /** `<cwd>/.pi/settings.json`; Pi reads it only in a trusted project. */
+  projectSettings?: Settings;
 }
 
 /** The skill fields Pi's catalog renders. */

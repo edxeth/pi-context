@@ -588,13 +588,25 @@ const EXTENSION: ExtensionFactory = (pi) => {
         return;
       }
 
-      const visibilityStore = new SkillVisibilityStore(settingsPath, stateFilePath, agentDir);
+      // Pi applies a project's skill exclusions only from its own .pi/settings.json,
+      // and reads that file only in a trusted project.
+      const projectTrusted = ctx.isProjectTrusted();
+      const projectSettingsPath = projectTrusted
+        ? path.join(ctx.cwd, '.pi', 'settings.json')
+        : undefined;
+      const visibilityStore = new SkillVisibilityStore(
+        settingsPath,
+        stateFilePath,
+        agentDir,
+        projectSettingsPath,
+      );
       const settings = loadSettings(settingsPath);
       const { skills, byName } = loadAllSkills(settings, {
         agentDir,
         cwd: ctx.cwd,
-        projectTrusted: ctx.isProjectTrusted(),
+        projectTrusted,
         skillInvocation,
+        ...(projectSettingsPath ? { projectSettings: loadSettings(projectSettingsPath) } : {}),
       });
 
       // Source Trace reads only the running session: each live tool's recorded source and

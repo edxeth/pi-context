@@ -13,9 +13,9 @@ import * as path from 'node:path';
 
 import { parse as parseYaml } from 'yaml';
 
-import { DisableMode } from './enums.js';
+import { DisableMode, SettingsScope } from './enums.js';
 import { estimateTokens } from './parser.js';
-import type { LoadSkillsOptions, Settings, SkillInfo } from './types.js';
+import type { LoadSkillsOptions, Settings, SkillExclusionTarget, SkillInfo } from './types.js';
 import { getRequiredItem, isRecord } from './utils.js';
 
 // ---------------------------------------------------------------------------
@@ -93,12 +93,20 @@ interface ScopedSkillPatternRules extends SkillPatternRules {
 
 interface SkillDisableRules extends SkillPatternRules {
   exactPaths: Set<string>;
-  scoped: ScopedSkillPatternRules[];
 }
 
-interface ConfiguredSkillSources {
-  paths: string[];
-  scopedRules: ScopedSkillPatternRules[];
+/** One path to scan for skills, and where Pi reads the exclusions of what it finds. */
+interface SkillScanTarget {
+  path: string;
+  exclusion: SkillExclusionTarget;
+  /** The package entry's own `skills` filter, for package targets. */
+  packageRules?: ScopedSkillPatternRules;
+}
+
+interface LocatedSkill extends RawSkill {
+  exclusion: SkillExclusionTarget;
+  /** Pi's settings for this file's scope exclude it. */
+  excluded: boolean;
 }
 
 interface IgnoreRule {
@@ -430,7 +438,6 @@ function createSkillDisableRules(settings: Settings, settingsBaseDir: string): S
     excludes: [],
     forceIncludes: [],
     forceExcludes: [],
-    scoped: [],
   };
 
   for (const entry of settings.skills ?? []) {
@@ -525,11 +532,7 @@ function applyPatternRules(
   return nextDisabled;
 }
 
-function isUnderPath(filePath: string, baseDir: string): boolean {
-  const relativePath = path.relative(baseDir, filePath);
-  return Boolean(relativePath) && !relativePath.startsWith('..') && !path.isAbsolute(relativePath);
-}
-
+/** Whether one settings file's `skills` entries exclude a skill file of that scope. */
 function isSkillDisabled(
   filePath: string,
   skillName: string,
@@ -537,18 +540,12 @@ function isSkillDisabled(
   settingsBaseDir: string,
 ): boolean {
   const normalized = path.normalize(filePath);
-  const dir = path.dirname(filePath);
-  let disabled = rules.exactPaths.has(normalized) || rules.exactPaths.has(dir);
+  // Like Pi, an exact directory entry matches only the SKILL.md inside it.
+  const dirMatches =
+    path.basename(filePath) === 'SKILL.md' && rules.exactPaths.has(path.dirname(filePath));
+  const disabled = rules.exactPaths.has(normalized) || dirMatches;
 
-  disabled = applyPatternRules(disabled, filePath, skillName, settingsBaseDir, rules);
-
-  for (const scopedRules of rules.scoped) {
-    if (isUnderPath(filePath, scopedRules.baseDir)) {
-      disabled = applyPatternRules(disabled, filePath, skillName, scopedRules.baseDir, scopedRules);
-    }
-  }
-
-  return disabled;
+  return applyPatternRules(disabled, filePath, skillName, settingsBaseDir, rules);
 }
 
 function getPackageSource(entry: unknown): string | null {
@@ -760,12 +757,16 @@ function resolvePackageSkillPaths(packageRoot: string): string[] {
   return fs.existsSync(conventionalSkillsDir) ? [conventionalSkillsDir] : [];
 }
 
+/**
+ * The skill paths one settings file adds: plain `skills` entries (excluded by that
+ * file's own `skills` list) and packages (excluded by the package entry's filter).
+ */
 function collectConfiguredSkillSources(
   settings: Settings,
   settingsBaseDir: string,
-): ConfiguredSkillSources {
-  const configuredPaths: string[] = [];
-  const scopedRules: ScopedSkillPatternRules[] = [];
+  scope: SettingsScope,
+): SkillScanTarget[] {
+  const targets: SkillScanTarget[] = [];
 
   for (const entry of settings.skills ?? []) {
     if (typeof entry !== 'string') {
@@ -777,12 +778,13 @@ function collectConfiguredSkillSources(
       continue;
     }
 
-    configuredPaths.push(resolvePathFromBase(trimmed, settingsBaseDir));
+    targets.push({
+      path: resolvePathFromBase(trimmed, settingsBaseDir),
+      exclusion: { kind: 'settings', scope },
+    });
   }
 
-  const packageEntries = settings.packages ?? [];
-
-  for (const entry of packageEntries) {
+  for (const entry of settings.packages ?? []) {
     const source = getPackageSource(entry);
     if (!source) {
       continue;
@@ -793,28 +795,35 @@ function collectConfiguredSkillSources(
       continue;
     }
 
-    configuredPaths.push(...resolvePackageSkillPaths(packageRoot));
-
     const skillPatterns = getPackageSkillPatterns(entry);
-    if (skillPatterns.length > 0) {
-      scopedRules.push(createScopedSkillPatternRules(packageRoot, skillPatterns));
+    const packageRules =
+      skillPatterns.length > 0
+        ? createScopedSkillPatternRules(packageRoot, skillPatterns)
+        : undefined;
+    for (const skillPath of resolvePackageSkillPaths(packageRoot)) {
+      targets.push({
+        path: skillPath,
+        exclusion: { kind: 'package', scope, source, packageRoot },
+        ...(packageRules ? { packageRules } : {}),
+      });
     }
   }
 
-  return { paths: configuredPaths, scopedRules };
+  return targets;
 }
 
-function uniquePaths(paths: string[]): string[] {
+/** Drop repeated paths; the first target for a path wins. */
+function uniqueTargets(targets: SkillScanTarget[]): SkillScanTarget[] {
   const seen = new Set<string>();
-  const unique: string[] = [];
+  const unique: SkillScanTarget[] = [];
 
-  for (const p of paths) {
-    const normalized = path.normalize(p);
+  for (const target of targets) {
+    const normalized = path.normalize(target.path);
     if (seen.has(normalized)) {
       continue;
     }
     seen.add(normalized);
-    unique.push(p);
+    unique.push(target);
   }
 
   return unique;
@@ -866,8 +875,11 @@ function collectAncestorAgentsSkillDirs(startDir: string): string[] {
 /**
  * Discover all skills from the filesystem, matching pi scan order.
  *
- * Mode precedence: a Disabled `-path` entry, then `skillInvocation` (the
+ * Mode precedence: a Disabled exclusion, then `skillInvocation` (the
  * extension's `disable-model-invocation` map, true = Manual), then frontmatter.
+ * A file counts as excluded only by the settings Pi applies to its scope: the
+ * user settings for user skills, the project's `.pi/settings.json` for project
+ * skills, and the package entry's own `skills` filter for package skills.
  */
 export function loadAllSkills(
   settings: Settings,
@@ -875,71 +887,106 @@ export function loadAllSkills(
 ): { skills: SkillInfo[]; byName: Map<string, SkillInfo> } {
   const { agentDir, cwd, projectTrusted, overrideDirs } = options;
   const skillInvocation: ReadonlyMap<string, boolean> = options.skillInvocation ?? new Map();
-  const resolvedSettingsBaseDir = agentDir;
+  // Pi reads the project settings only in a trusted project.
+  const projectSettings: Settings = projectTrusted ? (options.projectSettings ?? {}) : {};
+  const baseDirs: Record<SettingsScope, string> = {
+    [SettingsScope.USER]: agentDir,
+    [SettingsScope.PROJECT]: path.join(cwd, '.pi'),
+  };
+  const disableRules: Record<SettingsScope, SkillDisableRules> = {
+    [SettingsScope.USER]: createSkillDisableRules(settings, baseDirs[SettingsScope.USER]),
+    [SettingsScope.PROJECT]: createSkillDisableRules(
+      projectSettings,
+      baseDirs[SettingsScope.PROJECT],
+    ),
+  };
+  const userTarget = (dir: string): SkillScanTarget => ({
+    path: dir,
+    exclusion: { kind: 'settings', scope: SettingsScope.USER },
+  });
+  const projectTarget = (dir: string): SkillScanTarget => ({
+    path: dir,
+    exclusion: { kind: 'settings', scope: SettingsScope.PROJECT },
+  });
 
-  const disableRules = createSkillDisableRules(settings, resolvedSettingsBaseDir);
-  const rawSkills: RawSkill[] = [];
-  const visitedRealPaths = new Set<string>();
-
-  const defaultScanDirs = [
+  const defaultScanTargets = [
     // Pi loads project skills only from a trusted project.
     ...(projectTrusted
-      ? [path.join(cwd, '.pi', 'skills'), ...collectAncestorAgentsSkillDirs(cwd)]
+      ? [path.join(cwd, '.pi', 'skills'), ...collectAncestorAgentsSkillDirs(cwd)].map(projectTarget)
       : []),
     // Pi's user skill roots: <agentDir>/skills and ~/.agents/skills.
-    path.join(agentDir, 'skills'),
-    path.join(os.homedir(), '.agents', 'skills'),
+    userTarget(path.join(agentDir, 'skills')),
+    userTarget(path.join(os.homedir(), '.agents', 'skills')),
   ];
 
-  const configuredSources = collectConfiguredSkillSources(settings, resolvedSettingsBaseDir);
-  disableRules.scoped.push(...configuredSources.scopedRules);
-
-  const scanTargets = uniquePaths([
-    ...(overrideDirs ?? defaultScanDirs),
-    ...configuredSources.paths,
+  const scanTargets = uniqueTargets([
+    ...(overrideDirs?.map(userTarget) ?? defaultScanTargets),
+    ...collectConfiguredSkillSources(
+      projectSettings,
+      baseDirs[SettingsScope.PROJECT],
+      SettingsScope.PROJECT,
+    ),
+    ...collectConfiguredSkillSources(settings, baseDirs[SettingsScope.USER], SettingsScope.USER),
   ]);
 
+  const located: LocatedSkill[] = [];
+  const visitedRealPaths = new Set<string>();
   for (const target of scanTargets) {
-    scanSkillPath(target, rawSkills, visitedRealPaths);
+    const found: RawSkill[] = [];
+    scanSkillPath(target.path, found, visitedRealPaths);
+    for (const raw of found) {
+      const filePath = path.resolve(raw.filePath);
+      const { exclusion } = target;
+      const excluded =
+        exclusion.kind === 'settings'
+          ? isSkillDisabled(
+              filePath,
+              raw.name,
+              disableRules[exclusion.scope],
+              baseDirs[exclusion.scope],
+            )
+          : target.packageRules !== undefined &&
+            applyPatternRules(
+              false,
+              filePath,
+              raw.name,
+              exclusion.packageRoot,
+              target.packageRules,
+            );
+      located.push({ ...raw, exclusion, excluded });
+    }
   }
 
   // Group by name — first occurrence wins.
   const byName = new Map<string, SkillInfo>();
-  const pathsByName = new Map<string, string[]>();
+  const locatedByName = new Map<string, LocatedSkill[]>();
 
-  for (const raw of rawSkills) {
-    if (!pathsByName.has(raw.name)) {
-      pathsByName.set(raw.name, []);
+  for (const raw of located) {
+    const sameName = locatedByName.get(raw.name);
+    if (sameName) {
+      sameName.push(raw);
+      continue;
     }
-    pathsByName.get(raw.name)?.push(raw.filePath);
-
-    if (!byName.has(raw.name)) {
-      byName.set(raw.name, {
-        name: raw.name,
-        description: raw.description,
-        filePath: raw.filePath,
-        allPaths: [],
-        mode: DisableMode.ENABLED,
-        tokens: estimateSkillPromptTokens(raw),
-        hasDuplicates: false,
-      });
-    }
+    locatedByName.set(raw.name, [raw]);
+    byName.set(raw.name, {
+      name: raw.name,
+      description: raw.description,
+      filePath: raw.filePath,
+      locations: [],
+      mode: DisableMode.ENABLED,
+      tokens: estimateSkillPromptTokens(raw),
+      hasDuplicates: false,
+    });
   }
 
-  // Fill in allPaths and compute mode.
+  // Fill in locations and compute mode.
   for (const [name, skill] of byName) {
-    const allPaths = pathsByName.get(name) ?? [skill.filePath];
-    skill.allPaths = allPaths;
-    skill.hasDuplicates = allPaths.length > 1;
+    const sameName = locatedByName.get(name) ?? [];
+    skill.locations = sameName.map((raw) => ({ filePath: raw.filePath, exclusion: raw.exclusion }));
+    skill.hasDuplicates = sameName.length > 1;
 
-    const allDisabled = allPaths.every((p) =>
-      isSkillDisabled(path.resolve(p), name, disableRules, resolvedSettingsBaseDir),
-    );
-
-    const hidden =
-      skillInvocation.get(name) ??
-      rawSkills.find((r) => r.name === name)?.disableModelInvocation ??
-      false;
+    const allDisabled = sameName.every((raw) => raw.excluded);
+    const hidden = skillInvocation.get(name) ?? sameName[0]?.disableModelInvocation ?? false;
     if (allDisabled) {
       skill.mode = DisableMode.DISABLED;
     } else if (hidden) {

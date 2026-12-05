@@ -15,7 +15,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
-import { DisableMode } from './enums.js';
+import { DisableMode, SettingsScope } from './enums.js';
 import { parseFrontmatter } from './skills.js';
 import { updateTokenBurdenSettingsWhileLocked } from './token-burden-settings.js';
 import type { Settings, SkillInfo, TokenBurdenSettings } from './types.js';
@@ -95,21 +95,6 @@ function resolvePathFromBase(input: string, baseDir: string): string {
   return path.resolve(baseDir, trimmed);
 }
 
-function getSkillRelativePath(skillFilePath: string, agentDir: string): string {
-  const skillDir = path.dirname(skillFilePath);
-
-  if (skillDir.startsWith(`${agentDir}${path.sep}`) || skillDir === agentDir) {
-    return path.relative(agentDir, skillDir);
-  }
-
-  // Fall back to absolute path.
-  return skillDir;
-}
-
-function normalizeChangePath(filePath: string): string {
-  return path.normalize(path.resolve(filePath));
-}
-
 /** Whether a skill's own SKILL.md ships `disable-model-invocation: true`. */
 function frontmatterHidesSkill(skill: SkillInfo): boolean {
   let content: string;
@@ -147,113 +132,289 @@ function nextSkillInvocation(
   return next;
 }
 
-/** Pi's `skills` settings entries after the changes: `-path` for Disabled, none otherwise. */
-function nextSkillEntries(
-  existingSkills: string[],
-  changes: Map<string, DisableMode>,
-  skillsByName: Map<string, SkillInfo>,
-  settingsBaseDir: string,
-  agentDir: string,
-): string[] {
-  const pathsToDisable = new Set<string>();
-  const pathsToUndisable = new Set<string>();
+// ---------------------------------------------------------------------------
+// Pi settings documents
+// ---------------------------------------------------------------------------
 
-  for (const [skillName, newMode] of changes) {
-    const skill = skillsByName.get(skillName);
-    if (!skill) {
-      continue;
-    }
-    const target = newMode === DisableMode.DISABLED ? pathsToDisable : pathsToUndisable;
-    for (const fp of skill.allPaths) {
-      target.add(normalizeChangePath(fp));
-    }
+/** One Pi settings file as read for an update; `original` is its text, if it existed. */
+interface SettingsDocument {
+  path: string;
+  original: string | undefined;
+  data: Record<string, unknown>;
+  changed: boolean;
+}
+
+/** Read a settings file for an update; fails rather than overwrite a file it cannot read. */
+function readSettingsDocument(settingsPath: string): SettingsDocument {
+  if (!fs.existsSync(settingsPath)) {
+    return { path: settingsPath, original: undefined, data: {}, changed: false };
   }
-
-  // Remove disable entries for skills set to Enabled or Manual.
-  const newSkills: string[] = [];
-  for (const entry of existingSkills) {
-    if (!entry.startsWith('-')) {
-      newSkills.push(entry);
-      continue;
-    }
-
-    const entryDir = resolvePathFromBase(entry.slice(1), settingsBaseDir);
-    const shouldRemove = [...pathsToUndisable].some((fp) => {
-      const skillDir = path.dirname(fp);
-      return entryDir === skillDir || entryDir === fp;
+  const original = fs.readFileSync(settingsPath, 'utf8');
+  let parsed: unknown;
+  try {
+    parsed = original.trim() === '' ? {} : JSON.parse(original);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`Cannot update ${settingsPath}: it is not valid JSON (${message})`, {
+      cause: error,
     });
-
-    if (!shouldRemove) {
-      newSkills.push(entry);
-    }
   }
-
-  // Add new disable entries.
-  const existingDisableDirs = new Set(
-    newSkills
-      .filter((s) => s.startsWith('-'))
-      .map((s) => resolvePathFromBase(s.slice(1), settingsBaseDir)),
-  );
-
-  for (const fp of pathsToDisable) {
-    const skillDir = path.dirname(fp);
-    if (existingDisableDirs.has(skillDir) || existingDisableDirs.has(fp)) {
-      continue;
-    }
-
-    const relPath = getSkillRelativePath(fp, agentDir);
-    newSkills.push(`-${relPath}`);
-    existingDisableDirs.add(skillDir);
+  if (!isRecord(parsed)) {
+    throw new Error(`Cannot update ${settingsPath}: it is not a JSON object`);
   }
+  return { path: settingsPath, original, data: parsed, changed: false };
+}
 
-  return newSkills;
+function stringList(value: unknown, what: string): string[] {
+  if (value === undefined) {
+    return [];
+  }
+  if (Array.isArray(value) && value.every((item) => typeof item === 'string')) {
+    return value;
+  }
+  throw new Error(`Cannot update ${what}: it is not a list of strings`);
+}
+
+function packageSourceOf(entry: unknown): string | undefined {
+  if (typeof entry === 'string') {
+    return entry;
+  }
+  return isRecord(entry) && typeof entry.source === 'string' ? entry.source : undefined;
+}
+
+// ---------------------------------------------------------------------------
+// Exclusion entries
+// ---------------------------------------------------------------------------
+
+/** What an exact Pi entry names for a skill file: its directory for SKILL.md, else the file. */
+function exclusionSubject(skillFilePath: string): string {
+  const resolved = path.normalize(path.resolve(skillFilePath));
+  return path.basename(resolved) === 'SKILL.md' ? path.dirname(resolved) : resolved;
+}
+
+/** The `-path` entry Pi matches for a skill file: relative to `baseDir` when inside it. */
+function exclusionEntry(skillFilePath: string, baseDir: string): string {
+  const subject = exclusionSubject(skillFilePath);
+  const relative = path.relative(baseDir, subject);
+  const inside = relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative);
+  return `-${inside ? relative : subject}`;
+}
+
+/** Whether an entry is a `-path` exclusion of this skill file (its directory or the file). */
+function excludesFile(entry: string, skillFilePath: string, baseDir: string): boolean {
+  if (!entry.startsWith('-')) {
+    return false;
+  }
+  const target = resolvePathFromBase(entry.slice(1), baseDir);
+  const file = path.normalize(path.resolve(skillFilePath));
+  return target === file || target === path.dirname(file);
+}
+
+/** Add the exclusion unless one already names the file; returns the new list. */
+function withExclusion(entries: string[], skillFilePath: string, baseDir: string): string[] {
+  return entries.some((entry) => excludesFile(entry, skillFilePath, baseDir))
+    ? entries
+    : [...entries, exclusionEntry(skillFilePath, baseDir)];
+}
+
+function withoutExclusion(entries: string[], skillFilePath: string, baseDir: string): string[] {
+  return entries.filter((entry) => !excludesFile(entry, skillFilePath, baseDir));
 }
 
 function sameEntries(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((entry, index) => entry === b[index]);
 }
 
-/** Persist Skill Visibility State changes to settings.json and pi-token-burden.json. */
+/** Change a settings file's top-level `skills` list. */
+function updateTopLevelSkills(
+  doc: SettingsDocument,
+  update: (entries: string[]) => string[],
+): void {
+  const current = stringList(doc.data.skills, `"skills" in ${doc.path}`);
+  const next = update(current);
+  if (sameEntries(current, next)) {
+    return;
+  }
+  // An empty top-level list means the same as none: leave no residue of this save.
+  if (next.length > 0) {
+    doc.data.skills = next;
+  } else {
+    delete doc.data.skills;
+  }
+  doc.changed = true;
+}
+
+/**
+ * Change the `skills` filter of the package entry whose source is `source`, as
+ * Pi's `pi config` does: a string entry becomes `{ source }` to hold a filter, and
+ * goes back to the string when only `source` is left. An empty `skills` list would
+ * unload every skill of the package, so an emptied list is removed.
+ */
+function updatePackageSkills(
+  doc: SettingsDocument,
+  source: string,
+  skillName: string,
+  update: (entries: string[]) => string[],
+): void {
+  const listed = doc.data.packages;
+  if (!Array.isArray(listed)) {
+    throw new Error(
+      `Cannot change skill "${skillName}": ${doc.path} has no "packages" list with ${source}`,
+    );
+  }
+  const packages: readonly unknown[] = listed;
+  const index = packages.findIndex((entry) => packageSourceOf(entry) === source);
+  if (index === -1) {
+    throw new Error(`Cannot change skill "${skillName}": package ${source} is not in ${doc.path}`);
+  }
+  const entry: unknown = packages[index];
+  const filter: Record<string, unknown> = isRecord(entry) ? { ...entry } : { source };
+  const current = stringList(filter.skills, `the "skills" filter of ${source} in ${doc.path}`);
+  const next = update(current);
+  if (sameEntries(current, next)) {
+    return;
+  }
+  if (next.length > 0) {
+    filter.skills = next;
+  } else {
+    delete filter.skills;
+  }
+  const onlySource = Object.keys(filter).length === 1 && 'source' in filter;
+  const nextPackages = [...packages];
+  nextPackages[index] = onlySource ? source : filter;
+  doc.data.packages = nextPackages;
+  doc.changed = true;
+}
+
+function writeSettingsDocument(doc: SettingsDocument): void {
+  fs.mkdirSync(path.dirname(doc.path), { recursive: true });
+  fs.writeFileSync(doc.path, JSON.stringify(doc.data, null, 2));
+}
+
+/** Put a settings file back as it was before this save. */
+function restoreSettingsDocument(doc: SettingsDocument): void {
+  if (doc.original === undefined) {
+    fs.rmSync(doc.path, { force: true });
+  } else {
+    fs.writeFileSync(doc.path, doc.original);
+  }
+}
+
+/** Persist Skill Visibility State changes to Pi's settings files and pi-token-burden.json. */
 export class SkillVisibilityStore {
   private readonly settingsPath: string;
   private readonly stateFilePath: string;
   private readonly agentDir: string;
+  private readonly projectSettingsPath: string | undefined;
 
-  constructor(settingsPath: string, stateFilePath: string, agentDir: string) {
+  /**
+   * @param settingsPath Pi's user settings, `<agentDir>/settings.json`.
+   * @param projectSettingsPath The project's `.pi/settings.json`; undefined when the
+   *   project is not trusted, since Pi then neither reads it nor loads project skills.
+   */
+  constructor(
+    settingsPath: string,
+    stateFilePath: string,
+    agentDir: string,
+    projectSettingsPath?: string,
+  ) {
     this.settingsPath = settingsPath;
     this.stateFilePath = stateFilePath;
     this.agentDir = agentDir;
+    this.projectSettingsPath = projectSettingsPath;
   }
 
   /**
-   * Apply the changes as one transaction: both locks are held for the whole
-   * save, always in the order pi-token-burden.json, then settings.json (the
-   * migration uses the same order). Fresh reads, the computation, both writes
-   * and any rollback happen inside them, so a concurrent save can neither
-   * interleave nor be undone by this one's rollback. Never writes a SKILL.md.
+   * Apply the changes as one transaction: the locks are held for the whole save,
+   * always in the order pi-token-burden.json, settings.json, then the project's
+   * .pi/settings.json when a change needs it (the migration uses the same order
+   * for the first two). Fresh reads, the computation, the writes and any rollback
+   * happen inside them, so a concurrent save can neither interleave nor be undone
+   * by this one's rollback. Never writes a SKILL.md.
    */
   applyChanges(changes: Map<string, DisableMode>, skillsByName: Map<string, SkillInfo>): void {
+    const projectSettingsPath = this.projectSettingsPathFor(changes, skillsByName);
     withFileLock(this.stateFilePath, () => {
       withFileLock(this.settingsPath, () => {
-        this.applyWhileLocked(changes, skillsByName, this.agentDir);
+        if (projectSettingsPath === undefined) {
+          this.applyWhileLocked(changes, skillsByName, undefined);
+          return;
+        }
+        withFileLock(projectSettingsPath, () => {
+          this.applyWhileLocked(changes, skillsByName, projectSettingsPath);
+        });
       });
     });
+  }
+
+  /** The project settings path when a change has a project-scope location; fails when untrusted. */
+  private projectSettingsPathFor(
+    changes: Map<string, DisableMode>,
+    skillsByName: Map<string, SkillInfo>,
+  ): string | undefined {
+    for (const skillName of changes.keys()) {
+      const skill = skillsByName.get(skillName);
+      if (
+        !skill?.locations.some((location) => location.exclusion.scope === SettingsScope.PROJECT)
+      ) {
+        continue;
+      }
+      if (this.projectSettingsPath === undefined) {
+        throw new Error(
+          `Cannot change skill "${skillName}": it comes from the project, whose .pi/settings.json Pi reads only in a trusted project`,
+        );
+      }
+      return this.projectSettingsPath;
+    }
+    return undefined;
   }
 
   private applyWhileLocked(
     changes: Map<string, DisableMode>,
     skillsByName: Map<string, SkillInfo>,
-    agentDir: string,
+    projectSettingsPath: string | undefined,
   ): void {
-    const settings = loadSettings(this.settingsPath);
-    const existingSkills = settings.skills ?? [];
-    const newSkills = nextSkillEntries(
-      existingSkills,
-      changes,
-      skillsByName,
-      path.dirname(this.settingsPath),
-      agentDir,
-    );
+    const userDoc = readSettingsDocument(this.settingsPath);
+    const projectDoc =
+      projectSettingsPath === undefined ? undefined : readSettingsDocument(projectSettingsPath);
+    const docFor = (scope: SettingsScope): SettingsDocument => {
+      if (scope === SettingsScope.USER) {
+        return userDoc;
+      }
+      if (!projectDoc) {
+        throw new Error('Project settings are needed but were not opened');
+      }
+      return projectDoc;
+    };
+
+    for (const [skillName, newMode] of changes) {
+      const skill = skillsByName.get(skillName);
+      if (!skill) {
+        continue;
+      }
+      const disable = newMode === DisableMode.DISABLED;
+      for (const { filePath, exclusion } of skill.locations) {
+        const doc = docFor(exclusion.scope);
+        const update = (entries: string[], baseDir: string): string[] =>
+          disable
+            ? withExclusion(entries, filePath, baseDir)
+            : withoutExclusion(entries, filePath, baseDir);
+        if (exclusion.kind === 'package') {
+          updatePackageSkills(doc, exclusion.source, skillName, (entries) =>
+            update(entries, exclusion.packageRoot),
+          );
+        } else {
+          updateTopLevelSkills(doc, (entries) => update(entries, path.dirname(doc.path)));
+        }
+        if (!disable) {
+          // Earlier versions wrote every -path into the user settings, where Pi
+          // ignores it for project and package skills; drop those too.
+          updateTopLevelSkills(userDoc, (entries) =>
+            withoutExclusion(entries, filePath, this.agentDir),
+          );
+        }
+      }
+    }
 
     const before = new Map<string, boolean | undefined>();
     updateTokenBurdenSettingsWhileLocked(this.stateFilePath, (current): TokenBurdenSettings => {
@@ -266,14 +427,19 @@ export class SkillVisibilityStore {
       };
     });
 
-    if (sameEntries(existingSkills, newSkills)) {
-      return;
-    }
+    const written: SettingsDocument[] = [];
     try {
-      settings.skills = newSkills;
-      saveSettings(settings, this.settingsPath);
+      for (const doc of [userDoc, projectDoc]) {
+        if (doc?.changed) {
+          writeSettingsDocument(doc);
+          written.push(doc);
+        }
+      }
     } catch (error) {
-      // Still under both locks: only this save's entries are put back.
+      // Still under every lock: only this save's changes are put back.
+      for (const doc of written) {
+        restoreSettingsDocument(doc);
+      }
       updateTokenBurdenSettingsWhileLocked(this.stateFilePath, (current): TokenBurdenSettings => {
         const skillInvocation = new Map(current.skillInvocation);
         for (const [name, value] of before) {

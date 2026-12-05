@@ -5,6 +5,12 @@ export enum DisableMode {
   DISABLED = 'disabled',
 }
 
+/** Which Pi settings file a resource entry belongs to: the agent dir's or the project's `.pi/`. */
+export enum SettingsScope {
+  USER = 'user',
+  PROJECT = 'project',
+}
+
 /** Provider-specific shapes used to estimate tool-definition tokens. */
 export enum ToolEnvelope {
   COMPACT = 'compact',

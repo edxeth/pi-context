@@ -457,7 +457,7 @@ describe('loadAllSkills()', () => {
       const dupe = byName.get('dupe-skill');
       expect(dupe).toBeDefined();
       expect(dupe?.description).toBe('First copy');
-      expect(dupe?.allPaths).toHaveLength(2);
+      expect(dupe?.locations).toHaveLength(2);
       expect(dupe?.hasDuplicates).toBeTruthy();
 
       expect(skills.filter((s) => s.name === 'dupe-skill')).toHaveLength(1);

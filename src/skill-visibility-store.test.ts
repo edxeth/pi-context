@@ -5,7 +5,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
-import { DisableMode } from './enums.js';
+import { DisableMode, SettingsScope } from './enums.js';
 import { loadSettings, saveSettings, SkillVisibilityStore } from './skill-visibility-store.js';
 import { readTokenBurdenSettings } from './token-burden-settings.js';
 import type { Settings, SkillInfo } from './types.js';
@@ -15,7 +15,10 @@ function makeSkill(name: string, filePath: string, allPaths?: string[]): SkillIn
     name,
     description: `${name} description`,
     filePath,
-    allPaths: allPaths ?? [filePath],
+    locations: (allPaths ?? [filePath]).map((p) => ({
+      filePath: p,
+      exclusion: { kind: 'settings', scope: SettingsScope.USER },
+    })),
     mode: DisableMode.ENABLED,
     tokens: 100,
     hasDuplicates: (allPaths?.length ?? 1) > 1,
@@ -111,7 +114,8 @@ describe('skill visibility store: Disabled', () => {
     expect(loadSettings(f.settingsPath).skills?.filter(isDisableEntry)).toHaveLength(2);
 
     f.store.applyChanges(new Map([['dupe', DisableMode.ENABLED]]), byName);
-    expect(loadSettings(f.settingsPath).skills).toStrictEqual([]);
+    // Re-enabling leaves no residue: an emptied `skills` list is removed.
+    expect(loadSettings(f.settingsPath)).toStrictEqual({});
   });
 
   it('removes relative -path entries based on the settings file directory', () => {
@@ -309,5 +313,71 @@ describe('skill visibility store: Manual and Enabled', () => {
     }).toThrow(/has an error/);
     expect(fs.readFileSync(f.stateFilePath, 'utf8')).toBe('{ broken');
     expect(fs.existsSync(f.settingsPath)).toBeFalsy();
+  });
+});
+
+describe('skill visibility store: scope files', () => {
+  function projectSkill(f: Fixture, name: string): SkillInfo {
+    const skillPath = writeSkill(f, path.join('project', '.pi', 'skills', name));
+    return {
+      ...makeSkill(name, skillPath),
+      locations: [
+        { filePath: skillPath, exclusion: { kind: 'settings', scope: SettingsScope.PROJECT } },
+      ],
+    };
+  }
+
+  // Pi reads .pi/settings.json only in a trusted project: never write it otherwise.
+  it('refuses a project skill without a trusted project settings file and writes nothing', () => {
+    const f = fixture();
+    const skill = projectSkill(f, 'proj');
+
+    expect(() => {
+      f.store.applyChanges(new Map([['proj', DisableMode.DISABLED]]), new Map([['proj', skill]]));
+    }).toThrow(/trusted project/);
+    expect(fs.existsSync(f.settingsPath)).toBeFalsy();
+    expect(fs.existsSync(path.join(f.tmpDir, 'project', '.pi', 'settings.json'))).toBeFalsy();
+  });
+
+  // A settings file Pi cannot parse is never replaced by a save.
+  it('fails without overwriting a settings file that is not valid JSON', () => {
+    const f = fixture();
+    fs.writeFileSync(f.settingsPath, '{ "theme": "dark", ');
+    const skillPath = writeSkill(f, 'my-skill');
+
+    expect(() => {
+      f.store.applyChanges(
+        new Map([['my-skill', DisableMode.DISABLED]]),
+        new Map([['my-skill', makeSkill('my-skill', skillPath)]]),
+      );
+    }).toThrow(/not valid JSON/);
+    expect(fs.readFileSync(f.settingsPath, 'utf8')).toBe('{ "theme": "dark", ');
+  });
+
+  // One save, two files: when the project file cannot be written, the user file is put back.
+  it('restores the user settings when writing the project settings fails', () => {
+    const f = fixture();
+    const skill = projectSkill(f, 'proj');
+    const projectSettingsPath = path.join(f.tmpDir, 'project', '.pi', 'settings.json');
+    const legacy = `-${path.dirname(skill.filePath)}`;
+    saveSettings({ skills: [legacy, 'keep/this'] }, f.settingsPath);
+    const userBefore = fs.readFileSync(f.settingsPath, 'utf8');
+    fs.writeFileSync(projectSettingsPath, JSON.stringify({ skills: [legacy] }));
+    fs.chmodSync(projectSettingsPath, 0o444);
+    const store = new SkillVisibilityStore(
+      f.settingsPath,
+      f.stateFilePath,
+      f.tmpDir,
+      projectSettingsPath,
+    );
+
+    try {
+      expect(() => {
+        store.applyChanges(new Map([['proj', DisableMode.ENABLED]]), new Map([['proj', skill]]));
+      }).toThrow(/Failed to save settings/);
+    } finally {
+      fs.chmodSync(projectSettingsPath, 0o644);
+    }
+    expect(fs.readFileSync(f.settingsPath, 'utf8')).toBe(userBefore);
   });
 });
