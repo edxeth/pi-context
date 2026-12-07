@@ -284,6 +284,23 @@ function selectionMarker(isSelected: boolean): string {
  * A list row's content: the lead, the name cut to the space left, and the dimmed suffix at the
  * right edge. `leadWidth` and `reserve` are the columns kept for the lead and the margins.
  */
+/** Columns a list row's name keeps before its status tail is cut. */
+const MIN_NAME_WIDTH = 12;
+
+/** Whether a row's name, status tail and suffix fit without cutting the name. */
+function rowFits(
+  leadWidth: number,
+  name: string,
+  suffix: string,
+  innerW: number,
+  reserve: number,
+  tail: string,
+): boolean {
+  return (
+    visibleWidth(name) + visibleWidth(tail) + visibleWidth(suffix) <= innerW - leadWidth - reserve
+  );
+}
+
 function alignRow(
   lead: string,
   leadWidth: number,
@@ -291,12 +308,18 @@ function alignRow(
   suffix: string,
   innerW: number,
   reserve: number,
-  /** Status text after the name that is kept whole: the name is cut to make room for it. */
+  /**
+   * Status text after the name. The name keeps at least `MIN_NAME_WIDTH` columns (or all of
+   * itself when shorter), the tail gets the room left, and the name gets the rest.
+   */
   tail = '',
 ): string {
   const suffixWidth = visibleWidth(suffix);
-  const nameWidth = Math.max(1, innerW - leadWidth - suffixWidth - reserve - visibleWidth(tail));
-  const truncatedName = truncateToWidth(name, nameWidth, '…') + tail;
+  const room = Math.max(1, innerW - leadWidth - suffixWidth - reserve);
+  const minName = Math.min(visibleWidth(name), MIN_NAME_WIDTH, room);
+  const shownTail = truncateToWidth(tail, Math.max(0, room - minName), '…');
+  const nameWidth = Math.max(minName, room - visibleWidth(shownTail));
+  const truncatedName = truncateToWidth(name, nameWidth, '…') + shownTail;
   const gap = Math.max(1, innerW - leadWidth - visibleWidth(truncatedName) - suffixWidth - 3);
   return `${lead}${truncatedName}${' '.repeat(gap)}${dim(suffix)}`;
 }
@@ -350,8 +373,10 @@ interface ToolGroupRow {
   kind: 'group';
   group: ToolGroup;
   label: string;
-  /** Right-aligned token total; empty when the label carries it. */
-  suffix: string;
+  /** Token total of the group's tools; the Inactive header carries it in its label. */
+  tokens: number;
+  /** The group's tools are inactive: its tokens are an if-enabled cost. */
+  inactive: boolean;
   depth: number;
   /** A tool in the group is persisted-disabled but active anyway. */
   reasserted: boolean;
@@ -385,6 +410,11 @@ function sumToolTokens(tools: readonly ToolEntry[]): number {
 
 function toolTokenSuffix(tokens: number, inactive: boolean): string {
   return inactive ? `+${fmt(tokens)} tok if enabled` : `${fmt(tokens)} tok`;
+}
+
+/** The token suffix for a narrow overlay: the Inactive group already says "if enabled". */
+function shortToolTokenSuffix(tokens: number, inactive: boolean): string {
+  return inactive ? `+${fmt(tokens)} tok` : `${fmt(tokens)} tok`;
 }
 
 interface ShowReportOptions {
@@ -867,7 +897,8 @@ class BudgetOverlay {
         kind: 'group',
         group: 'inactive',
         label: `Inactive (${String(inactive.length)}, +${fmt(sumToolTokens(inactive))} tok if enabled)`,
-        suffix: '',
+        tokens: sumToolTokens(inactive),
+        inactive: true,
         depth: 0,
         reasserted: false,
         pendingCount: 0,
@@ -900,7 +931,8 @@ class BudgetOverlay {
       kind: 'group',
       group: mcpGroup,
       label: `MCP tools (${String(mcpTools.length)})`,
-      suffix: toolTokenSuffix(sumToolTokens(mcpTools), inactive),
+      tokens: sumToolTokens(mcpTools),
+      inactive,
       depth: 0,
       reasserted: mcpRows.some((row) => row.reasserted),
       pendingCount: mcpRows.filter((row) => row.pending).length,
@@ -1524,18 +1556,28 @@ class BudgetOverlay {
       const indent = '  '.repeat(tool.depth);
       const reasserted = tool.reasserted ? ` ${sgr('33', '↻')}` : '';
       let pending = '';
+      let shortPending = '';
       if (tool.kind === 'tool' && tool.pending) {
         pending = ` ${dim(`(${tool.pending} from next message)`)}`;
+        shortPending = ` ${dim(`(${tool.pending} next msg)`)}`;
       } else if (tool.kind === 'group' && tool.pendingCount > 0) {
         pending = ` ${dim(`(${String(tool.pendingCount)} pending)`)}`;
+        shortPending = ` ${dim(`(${String(tool.pendingCount)} pend.)`)}`;
       }
       const nameStr = isSelected ? bold(sgr('36', tool.label)) : tool.label;
-      const tokenStr =
-        tool.kind === 'group' ? tool.suffix : toolTokenSuffix(tool.tokens, tool.inactive);
+      const { tokens } = tool;
       const lead = `${indent}${prefix} `;
-      lines.push(
-        row(alignRow(lead, indent.length + 2, nameStr, tokenStr, innerW, 4, reasserted + pending)),
-      );
+      const leadWidth = indent.length + 2;
+      // On a narrow overlay, shorten the token suffix and then the status before the name.
+      const layouts: [string, string][] = [
+        [toolTokenSuffix(tokens, tool.inactive), reasserted + pending],
+        [shortToolTokenSuffix(tokens, tool.inactive), reasserted + pending],
+        [shortToolTokenSuffix(tokens, tool.inactive), reasserted + shortPending],
+      ];
+      const [suffix, tail] =
+        layouts.find(([s, t]) => rowFits(leadWidth, tool.label, s, innerW, 4, t)) ??
+        getRequiredItem(layouts, layouts.length - 1);
+      lines.push(row(alignRow(lead, leadWidth, nameStr, suffix, innerW, 4, tail)));
     }
 
     lines.push(emptyRow());

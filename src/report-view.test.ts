@@ -1147,7 +1147,41 @@ describe('showReport — MCP tools group', () => {
   // Review F3: the group's status stays readable on a narrow terminal; the label is cut instead.
   it('keeps the pending count of a collapsed group at 40 columns', async () => {
     const text = await mountLive(40);
-    expect(text).toContain('(1 pending)');
+    expect(text).toMatch(/MCP tools \(1\) ↻ \(1 pend\.\)/);
+  });
+
+  // Review F6: at 40 columns every selectable MCP tool still shows its whole name and status.
+  it('keeps the names of pending MCP tools apart at 40 columns', async () => {
+    let component: OverlayComponent | undefined;
+    const ctx = {
+      ui: {
+        custom: vi.fn(async (factory: OverlayFactory) => {
+          component = factory(
+            { requestRender: vi.fn(), stop: vi.fn(), start: vi.fn() },
+            undefined,
+            undefined,
+            vi.fn(),
+          );
+        }),
+      },
+    };
+    await showReport(
+      parsedWith([], [tool('mcp__x__a', 10), tool('mcp__x__b', 10)]),
+      fromPartial(ctx),
+      { activeTools: ['mcp__x__a', 'mcp__x__b'] },
+    );
+    if (!component) {
+      throw new Error('Overlay component was not created');
+    }
+    component.handleInput('\r'); // Tools view
+    component.handleInput('\r'); // expand Inactive
+    component.handleInput(DOWN); // MCP tools group
+    component.handleInput('\r'); // expand
+
+    const text = stripTerminalSequences(component.render(40).join('\n'));
+    expect(text).toMatch(/MCP tools \(2\) \(2 pending\)\s+\+20 tok/);
+    expect(text).toMatch(/mcp__x__a \(on next msg\)\s+\+10 tok/);
+    expect(text).toMatch(/mcp__x__b \(on next msg\)\s+\+10 tok/);
   });
 });
 
