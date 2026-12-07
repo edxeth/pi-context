@@ -525,6 +525,8 @@ const EXTENSION: ExtensionFactory = (pi) => {
           : live.filter((name) => !toolNames.includes(name));
         pi.setActiveTools(next);
         const actual = pi.getActiveTools();
+        // The overlay lists no tools whose declarations prepareLoadout hides, as at open.
+        const hidden = new Set(getSystemPromptOptions(ctx)?.hiddenTools ?? hiddenTools);
         const applied = toolNames.filter((name) => actual.includes(name) === active);
         const refused = toolNames.filter((name) => !applied.includes(name));
         if (refused.length > 0) {
@@ -546,7 +548,7 @@ const EXTENSION: ExtensionFactory = (pi) => {
           }
         }
         const section = finishToolSection(liveToolsEstimate(actual));
-        return section && { section, applied };
+        return section && { section, active: actual.filter((name) => !hidden.has(name)) };
       };
 
       if (!ctx.hasUI) {

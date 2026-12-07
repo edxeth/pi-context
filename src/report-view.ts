@@ -463,8 +463,11 @@ function shortToolTokenSuffix(tokens: number, inactive: boolean): string {
 export interface ToolToggleResult {
   /** The rebuilt Tools Budget Section for Pi's live tools. */
   section: PromptSection;
-  /** The requested tools Pi turned on or off; Pi ignores tools it cannot activate. */
-  applied: readonly string[];
+  /**
+   * Pi's live tools after the change, as the overlay lists them. Pi ignores tools it cannot
+   * activate, and other code may have changed tools while the overlay was open.
+   */
+  active: readonly string[];
 }
 
 interface ShowReportOptions {
@@ -916,11 +919,12 @@ class BudgetOverlay {
     if (!result) {
       return;
     }
-    for (const name of result.applied) {
-      this.toggledTools.add(name);
+    for (const name of names) {
+      if (result.active.includes(name) === enable) {
+        this.toggledTools.add(name);
+      }
     }
-    const others = this.activeToolNames.filter((name) => !result.applied.includes(name));
-    const nextActiveNames = enable ? [...others, ...result.applied] : others;
+    const nextActiveNames = [...result.active];
     this.activeToolNames = nextActiveNames;
     const nextSection = result.section;
     this.skillSession.setSelectedTools([

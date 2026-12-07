@@ -41,15 +41,11 @@ type PerToolToggle = (toolName: string, active: boolean) => PromptSection | null
 function perToolToggle(toggle: PerToolToggle) {
   return (toolNames: readonly string[], active: boolean) => {
     let section: PromptSection | null = null;
-    const applied: string[] = [];
     for (const name of toolNames) {
-      const next = toggle(name, active);
-      if (next) {
-        section = next;
-        applied.push(name);
-      }
+      section = toggle(name, active) ?? section;
     }
-    return section && { section, applied };
+    // The rebuilt section stands for Pi's live tools.
+    return section && { section, active: section.tools?.active.map((entry) => entry.name) ?? [] };
   };
 }
 
@@ -1197,10 +1193,14 @@ describe('showReport — MCP tools group', () => {
     expect(renderText(overlay)).toMatch(/· search\s+\+30 tok if enabled/);
   });
 
-  /** Open Inactive, the MCP row and the docs server row, after a measured request. */
+  /**
+   * Open Inactive, the MCP row and the docs server row, after a measured request. `live` is
+   * Pi's active set, which Pi keeps: it ignores tools in `refuse`.
+   */
   async function measuredDocs(
     calls: [readonly string[], boolean][],
     refuse: readonly string[] = [],
+    live = new Set(['mcp__docs__a']),
   ): Promise<OverlayComponent> {
     const a = tool('mcp__docs__a', 20);
     const b = tool('mcp__docs__b', 10);
@@ -1211,11 +1211,18 @@ describe('showReport — MCP tools group', () => {
       measuredRequest: { predictNext: () => ({ delta: 0, notPredicted: [] }) },
       onToolToggle: (names, active) => {
         calls.push([names, active]);
+        for (const name of names.filter((candidate) => !refuse.includes(candidate))) {
+          if (active) {
+            live.add(name);
+          } else {
+            live.delete(name);
+          }
+        }
         const section = parsedWith([], [a, b]).sections[0];
         if (!section) {
           throw new Error('missing Tools section');
         }
-        return { section, applied: names.filter((name) => !refuse.includes(name)) };
+        return { section, active: [...live] };
       },
     });
     overlay.handleInput('\r'); // Tools view
@@ -1258,6 +1265,21 @@ describe('showReport — MCP tools group', () => {
     const text = renderText(overlay);
     expect(text).toMatch(/docs \(2\) \(1 pending\)/);
     expect(text).toContain('space enable all');
+  });
+
+  // Review 2 closure F2: a tool Pi withdrew while the overlay was open is not counted as on.
+  it('follows Pi when a tool was withdrawn while the overlay was open', async () => {
+    const calls: [readonly string[], boolean][] = [];
+    const live = new Set(['mcp__docs__a']);
+    const overlay = await measuredDocs(calls, ['mcp__docs__a'], live);
+    live.delete('mcp__docs__a'); // the server withdrew a; Pi keeps it hidden
+    overlay.handleInput(' ');
+
+    const text = renderText(overlay);
+    expect(text).toMatch(/docs \(2\) \(1 pending\)/);
+    expect(text).toContain('space enable all');
+    overlay.handleInput(' ');
+    expect(calls.at(-1)?.[1]).toBe(true);
   });
 
   // Review 2 F5: a narrow footer still shows the server action.

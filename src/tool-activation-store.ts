@@ -22,7 +22,7 @@ export class ToolActivationStore {
 
   /** Record tools as disabled, in one write. */
   disable(toolNames: readonly string[]): void {
-    this.write((tools) => [...tools, ...toolNames.filter((name) => !tools.includes(name))]);
+    this.write((tools) => [...new Set([...tools, ...toolNames])]);
   }
 
   /** Remove tools from the disabled list, in one write. Unknown names are a no-op. */

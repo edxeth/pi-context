@@ -2,6 +2,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
+import fc from 'fast-check';
+
 import { readContextSettings } from './context-settings.js';
 import { ToolActivationStore } from './tool-activation-store.js';
 
@@ -109,5 +111,56 @@ describe('ToolActivationStore', () => {
     });
 
     cleanup(stateFilePath);
+  });
+});
+
+describe('ToolActivationStore — batch changes', () => {
+  // Requirement: after any sequence of batch enables and disables, the saved list holds each
+  // disabled tool once, in the order it was first disabled, and other settings stay as they were.
+  it('keeps the saved list equal to a set model', () => {
+    const names = fc.constantFrom<string>(
+      'read',
+      'bash',
+      'mcp__docs__a',
+      'mcp__docs__b',
+      'mcp__web__c',
+    );
+    const change = fc.record({
+      disable: fc.boolean(),
+      tools: fc.array(names, { maxLength: 4 }),
+    });
+    fc.assert(
+      fc.property(fc.array(change, { maxLength: 12 }), (changes) => {
+        const stateFilePath = createStateFile({
+          skills: { 'disable-model-invocation': { 'pen-design': true } },
+        });
+        try {
+          const store = new ToolActivationStore(stateFilePath);
+          let model: string[] = [];
+          for (const { disable, tools } of changes) {
+            if (disable) {
+              store.disable(tools);
+              model = [
+                ...model,
+                ...tools.filter((name, i) => !model.includes(name) && tools.indexOf(name) === i),
+              ];
+            } else {
+              store.enable(tools);
+              model = model.filter((name) => !tools.includes(name));
+            }
+            expect(loadDisabledTools(stateFilePath)).toEqual(model);
+            expect(JSON.parse(readFileSync(stateFilePath, 'utf8'))).toMatchObject({
+              tools: model.map((name) => `-${name}`),
+            });
+          }
+          expect(JSON.parse(readFileSync(stateFilePath, 'utf8'))).toMatchObject({
+            skills: { 'disable-model-invocation': { 'pen-design': true } },
+          });
+        } finally {
+          cleanup(stateFilePath);
+        }
+      }),
+      { numRuns: 100 },
+    );
   });
 });

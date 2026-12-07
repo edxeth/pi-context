@@ -52,7 +52,7 @@ interface ReportViewModule {
       onToolToggle?: (
         toolNames: readonly string[],
         active: boolean,
-      ) => { section: PromptSection; applied: readonly string[] } | null;
+      ) => { section: PromptSection; active: readonly string[] } | null;
       activeTools?: readonly string[];
       persistedDisabledTools?: readonly string[];
       onRunTrace?: () => Promise<BasePromptTraceResult>;
@@ -362,7 +362,7 @@ describe('extension', () => {
       expect(onToolToggle).toBeTypeOf('function');
 
       // Disabling bash removes it from the active set and persists the denylist entry.
-      expect(onToolToggle?.(['bash'], false)?.applied).toEqual(['bash']);
+      expect(onToolToggle?.(['bash'], false)?.active).toEqual(['read']);
       expect(setActiveTools).toHaveBeenCalledWith(['read']);
       expect(JSON.parse(readFileSync(stateFilePath, 'utf8'))).toMatchObject({
         tools: ['-bash'],
@@ -381,7 +381,7 @@ describe('extension', () => {
       expect(JSON.parse(readFileSync(stateFilePath, 'utf8'))).toMatchObject({
         tools: ['-read', '-bash'],
       });
-      expect(onToolToggle?.(['hidden_tool', 'bash'], true)?.applied).toEqual(['bash']);
+      expect(onToolToggle?.(['hidden_tool', 'bash'], true)?.active).toEqual(['bash']);
       expect(notify).toHaveBeenCalledWith('Pi did not turn on: hidden_tool', 'warning');
       expect(JSON.parse(readFileSync(stateFilePath, 'utf8'))).toMatchObject({
         tools: ['-read'],
