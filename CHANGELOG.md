@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-07
+
 ### Changed
 
 - Changed the **Tools** view to group MCP server tools (`mcp__*`) in one collapsed `MCP tools (N)` row under **Active** and under **Inactive**, with their total tokens, and inside it one collapsed row per server. Press `Enter` on a row to open it, and `Space` on a server row to turn all of that server's tools off (in **Active**) or on (in **Inactive**).
