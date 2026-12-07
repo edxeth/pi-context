@@ -1,0 +1,3 @@
+[install]
+# .npmrc omits dev dependencies for npm installs of the package (pi install); development needs them.
+dev = true

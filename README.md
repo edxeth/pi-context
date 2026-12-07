@@ -158,16 +158,16 @@ After a request, a note compares the provider's reported input tokens with this 
 ```bash
 git clone https://github.com/edxeth/pi-context.git
 cd pi-context
-pnpm install
-pnpm run test     # unit tests
-pnpm run test:e2e # end-to-end tests (requires tmux)
-pnpm run check    # lint, typecheck, format, dead code, duplicates, unit tests
-pnpm run fix      # apply lint fixes and format
+bun install
+bun run test     # unit tests
+bun run test:e2e # end-to-end tests (requires tmux)
+bun run check    # lint, typecheck, format, dead code, duplicates, unit tests
+bun run fix      # apply lint fixes and format
 ```
 
 Linting is [oxlint](https://oxc.rs/docs/guide/usage/linter), formatting is
 [oxfmt](https://oxc.rs/docs/guide/usage/formatter), and dead-code and duplicate
-detection is [fallow](https://fallow.tools). `pnpm run health` prints fallow's
+detection is [fallow](https://fallow.tools). `bun run health` prints fallow's
 complexity report; it is not part of `check`.
 
 Test locally: `pi -e ./src/index.ts`, then type `/context`.

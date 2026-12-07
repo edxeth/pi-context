@@ -35,8 +35,8 @@
     "deadcode": "fallow dead-code",
     "duplicates": "fallow dupes --fail-on-issues",
     "health": "fallow health",
-    "check": "pnpm run lint && pnpm run typecheck && pnpm run format:check && pnpm run deadcode && pnpm run duplicates && pnpm run test",
-    "fix": "pnpm run lint:fix && pnpm run format"
+    "check": "bun run lint && bun run typecheck && bun run format:check && bun run deadcode && bun run duplicates && bun run test",
+    "fix": "bun run lint:fix && bun run format"
   },
   "dependencies": {
     "gpt-tokenizer": "^4.1.2",
@@ -62,12 +62,7 @@
     "@earendil-works/pi-coding-agent": "^1.6.0",
     "@earendil-works/pi-tui": "^1.6.0"
   },
-  "packageManager": "pnpm@10.3.0",
-  "pnpm": {
-    "onlyBuiltDependencies": [
-      "esbuild"
-    ]
-  },
+  "packageManager": "bun@1.4.5",
   "pi": {
     "extensions": [
       "./src/index.ts"

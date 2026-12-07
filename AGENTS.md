@@ -5,7 +5,7 @@ A pi extension that measures model-facing prompt and tool-schema tokens and pres
 ## Verification
 
 - Inspect the nearest tests before changing behavior and add or adjust coverage appropriate to the change.
-- Run focused checks while working, then run `pnpm run check` before committing.
+- Run focused checks while working, then run `bun run check` before committing.
 - For user-visible extension changes, also run `pi -e ./src/index.ts` and exercise the changed flow.
 - For documentation-only changes, verify every path, command, and claim against the repository.
 
@@ -16,7 +16,7 @@ When blocked, use **1-3-1**: state one problem, three options, and one recommend
 ## Context pointers
 
 - **Domain language:** use the vocabulary in `GLOSSARY.md` when you name things or introduce terminology.
-- **Commands:** `pnpm run test:e2e` requires tmux and is not part of `pnpm run check`; run it after a change to the overlay.
+- **Commands:** `bun run test:e2e` requires tmux and is not part of `bun run check`; run it after a change to the overlay.
 - **File names:** kebab-case under `src/`. A unit test sits beside its source as `<name>.test.ts`; a test that spans modules is named for the behavior it covers, as `src/disabled-skill-scope.test.ts` is.
 
 ## Change boundaries
