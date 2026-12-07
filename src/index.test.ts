@@ -49,7 +49,10 @@ interface ReportViewModule {
     parsed: ParsedPrompt,
     ctx: unknown,
     options?: {
-      onToolToggle?: (toolName: string, active: boolean) => PromptSection | null;
+      onToolToggle?: (
+        toolNames: readonly string[],
+        active: boolean,
+      ) => { section: PromptSection; applied: readonly string[] } | null;
       activeTools?: readonly string[];
       persistedDisabledTools?: readonly string[];
       onRunTrace?: () => Promise<BasePromptTraceResult>;
@@ -316,7 +319,12 @@ describe('extension', () => {
       });
       SHOW_REPORT_MOCK.mockResolvedValue(undefined);
 
-      const setActiveTools = vi.fn();
+      // Pi's active set, as Pi keeps it: setActiveTools ignores tools it cannot activate.
+      let active = ['read', 'bash'];
+      const setActiveTools = vi.fn((names: string[]) => {
+        active = names.filter((name) => name !== 'hidden_tool');
+      });
+      const notify = vi.fn();
       let registeredCommand: { handler: CommandHandler } | undefined;
       const pi = {
         on: vi.fn(),
@@ -326,8 +334,9 @@ describe('extension', () => {
         getAllTools: vi.fn(() => [
           { name: 'read', description: 'Read files', parameters: {} },
           { name: 'bash', description: 'Run commands', parameters: {} },
+          { name: 'hidden_tool', description: 'Hidden', parameters: {} },
         ]),
-        getActiveTools: vi.fn(() => ['read', 'bash']),
+        getActiveTools: vi.fn(() => [...active]),
         setActiveTools,
       };
 
@@ -345,6 +354,7 @@ describe('extension', () => {
           isIdle: () => true,
           cwd: NO_PROJECT_DIR,
           isProjectTrusted: () => true,
+          ui: { notify },
         }),
       );
 
@@ -352,17 +362,29 @@ describe('extension', () => {
       expect(onToolToggle).toBeTypeOf('function');
 
       // Disabling bash removes it from the active set and persists the denylist entry.
-      onToolToggle?.('bash', false);
+      expect(onToolToggle?.(['bash'], false)?.applied).toEqual(['bash']);
       expect(setActiveTools).toHaveBeenCalledWith(['read']);
       expect(JSON.parse(readFileSync(stateFilePath, 'utf8'))).toMatchObject({
         tools: ['-bash'],
       });
 
       // Re-enabling bash removes the denylist entry.
-      onToolToggle?.('bash', true);
+      onToolToggle?.(['bash'], true);
       expect(setActiveTools).toHaveBeenCalledWith(['read', 'bash']);
       expect(JSON.parse(readFileSync(stateFilePath, 'utf8'))).toMatchObject({
         tools: [],
+      });
+
+      // Several tools change in one call; a tool Pi refuses is reported, not applied or saved.
+      onToolToggle?.(['read', 'bash'], false);
+      expect(setActiveTools).toHaveBeenCalledTimes(3);
+      expect(JSON.parse(readFileSync(stateFilePath, 'utf8'))).toMatchObject({
+        tools: ['-read', '-bash'],
+      });
+      expect(onToolToggle?.(['hidden_tool', 'bash'], true)?.applied).toEqual(['bash']);
+      expect(notify).toHaveBeenCalledWith('Pi did not turn on: hidden_tool', 'warning');
+      expect(JSON.parse(readFileSync(stateFilePath, 'utf8'))).toMatchObject({
+        tools: ['-read'],
       });
     } finally {
       process.env.PI_CODING_AGENT_DIR = savedAgentDir;

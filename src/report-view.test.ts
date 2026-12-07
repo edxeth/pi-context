@@ -34,11 +34,30 @@ type OverlayFactory = (
   done: (value: null) => void,
 ) => OverlayComponent;
 
+/** A per-tool toggle: a section when the tool changed, null when it did not. */
+type PerToolToggle = (toolName: string, active: boolean) => PromptSection | null;
+
+/** The overlay's toggle handler from a per-tool one, called once per requested tool. */
+function perToolToggle(toggle: PerToolToggle) {
+  return (toolNames: readonly string[], active: boolean) => {
+    let section: PromptSection | null = null;
+    const applied: string[] = [];
+    for (const name of toolNames) {
+      const next = toggle(name, active);
+      if (next) {
+        section = next;
+        applied.push(name);
+      }
+    }
+    return section && { section, applied };
+  };
+}
+
 async function mountOverlayWithTui(
   parsed: ParsedPrompt,
   discoveredSkills: SkillInfo[] = [],
   contextWindow?: number,
-  onToolToggle?: (toolName: string, active: boolean) => PromptSection | null,
+  onToolToggle?: PerToolToggle,
   persistedDisabledTools?: readonly string[],
 ): Promise<MountedOverlay> {
   let component: OverlayComponent | undefined;
@@ -60,7 +79,7 @@ async function mountOverlayWithTui(
   await showReport(parsed, fromPartial(ctx), {
     contextWindow,
     discoveredSkills,
-    onToolToggle,
+    ...(onToolToggle ? { onToolToggle: perToolToggle(onToolToggle) } : {}),
     persistedDisabledTools,
   });
 
@@ -79,7 +98,7 @@ async function mountOverlay(
   parsed: ParsedPrompt,
   discoveredSkills: SkillInfo[] = [],
   contextWindow?: number,
-  onToolToggle?: (toolName: string, active: boolean) => PromptSection | null,
+  onToolToggle?: PerToolToggle,
   persistedDisabledTools?: readonly string[],
 ): Promise<OverlayComponent> {
   const { overlay } = await mountOverlayWithTui(
@@ -1176,6 +1195,76 @@ describe('showReport — MCP tools group', () => {
     overlay.handleInput(DOWN); // docs
     overlay.handleInput('\r'); // expand
     expect(renderText(overlay)).toMatch(/· search\s+\+30 tok if enabled/);
+  });
+
+  /** Open Inactive, the MCP row and the docs server row, after a measured request. */
+  async function measuredDocs(
+    calls: [readonly string[], boolean][],
+    refuse: readonly string[] = [],
+  ): Promise<OverlayComponent> {
+    const a = tool('mcp__docs__a', 20);
+    const b = tool('mcp__docs__b', 10);
+    const overlay = await mountWithOptions(parsedWith([], [a, b]), {
+      // Another extension turned a back on although the user's settings have it off.
+      activeTools: ['mcp__docs__a'],
+      persistedDisabledTools: ['mcp__docs__a'],
+      measuredRequest: { predictNext: () => ({ delta: 0, notPredicted: [] }) },
+      onToolToggle: (names, active) => {
+        calls.push([names, active]);
+        const section = parsedWith([], [a, b]).sections[0];
+        if (!section) {
+          throw new Error('missing Tools section');
+        }
+        return { section, applied: names.filter((name) => !refuse.includes(name)) };
+      },
+    });
+    overlay.handleInput('\r'); // Tools view
+    overlay.handleInput('\r'); // expand Inactive
+    overlay.handleInput(DOWN); // MCP tools
+    overlay.handleInput('\r'); // expand
+    overlay.handleInput(DOWN); // docs
+    return overlay;
+  }
+
+  // Review 2 F1, F4: Space sends every tool of the server in one call, also a tool another
+  // extension already turned on, so the saved settings follow the whole server.
+  it('turns a whole server on in one call, including tools already live', async () => {
+    const calls: [readonly string[], boolean][] = [];
+    const overlay = await measuredDocs(calls);
+    overlay.handleInput(' ');
+
+    expect(calls).toEqual([[['mcp__docs__a', 'mcp__docs__b'], true]]);
+    expect(renderText(overlay)).not.toContain('↻');
+  });
+
+  // Review 2 F3: the footer names what the next Space does, also once all tools changed.
+  it('offers to turn a fully changed server back in the footer', async () => {
+    const calls: [readonly string[], boolean][] = [];
+    const overlay = await measuredDocs(calls);
+    expect(renderText(overlay)).toContain('space enable all');
+    overlay.handleInput(' ');
+
+    expect(renderText(overlay)).toContain('space disable all');
+    overlay.handleInput(' ');
+    expect(calls.at(-1)).toEqual([['mcp__docs__a', 'mcp__docs__b'], false]);
+  });
+
+  // Review 2 F2: a tool Pi refuses to turn on stays off in the overlay.
+  it('keeps a tool that Pi refused off', async () => {
+    const calls: [readonly string[], boolean][] = [];
+    const overlay = await measuredDocs(calls, ['mcp__docs__b']);
+    overlay.handleInput(' ');
+
+    const text = renderText(overlay);
+    expect(text).toMatch(/docs \(2\) \(1 pending\)/);
+    expect(text).toContain('space enable all');
+  });
+
+  // Review 2 F5: a narrow footer still shows the server action.
+  it('shows the server action in a 40-column footer', async () => {
+    const overlay = await measuredDocs([]);
+    const text = stripTerminalSequences(overlay.render(40).join('\n'));
+    expect(text).toContain('space enable all');
   });
 
   // Review F1: turning off the last active MCP tool removes its group; a row stays selected.

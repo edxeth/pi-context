@@ -21,6 +21,7 @@ import {
 import { matchesPiRendering, renderPiSections } from './pi-prompt-sections.js';
 import { reportSnapshot } from './report-snapshot.js';
 import { mcpServersOf, showReport } from './report-view.js';
+import type { ToolToggleResult } from './report-view.js';
 import { RequestRecorder } from './request-recorder.js';
 import { addExtensionsRow } from './request-report.js';
 import { saveSkillToggleResult } from './save-skill-toggle-result.js';
@@ -509,26 +510,43 @@ const EXTENSION: ExtensionFactory = (pi) => {
 
       const settingsPath = path.join(agentDir, 'settings.json');
       const toolActivationStore = new ToolActivationStore(stateFilePath);
-      // A toggle changes one tool in Pi's live tools, which may differ from the measured
+      // A toggle changes tools in Pi's live tools, which may differ from the measured
       // request's: earlier toggles and loadout changes stay. Tools whose declarations
-      // prepareLoadout hides stay active; the overlay never lists them.
-      const onToolToggle = (toolName: string, active: boolean): PromptSection | null => {
+      // prepareLoadout hides stay active; the overlay never lists them. Pi ignores tools it
+      // cannot activate (hidden ones, or ones outside a --tools allowlist): only the tools Pi
+      // changed count and are saved.
+      const onToolToggle = (
+        toolNames: readonly string[],
+        active: boolean,
+      ): ToolToggleResult | null => {
         const live = pi.getActiveTools();
         const next = active
-          ? [...live.filter((name) => name !== toolName), toolName]
-          : live.filter((name) => name !== toolName);
+          ? [...live.filter((name) => !toolNames.includes(name)), ...toolNames]
+          : live.filter((name) => !toolNames.includes(name));
         pi.setActiveTools(next);
-        try {
-          if (active) {
-            toolActivationStore.enable(toolName);
-          } else {
-            toolActivationStore.disable(toolName);
-          }
-        } catch (error) {
-          const message = error instanceof Error ? error.message : String(error);
-          ctx.ui.notify(`Tool change applies to this session only: ${message}`, 'error');
+        const actual = pi.getActiveTools();
+        const applied = toolNames.filter((name) => actual.includes(name) === active);
+        const refused = toolNames.filter((name) => !applied.includes(name));
+        if (refused.length > 0) {
+          ctx.ui.notify(
+            `Pi did not turn ${active ? 'on' : 'off'}: ${refused.join(', ')}`,
+            'warning',
+          );
         }
-        return finishToolSection(liveToolsEstimate(next));
+        if (applied.length > 0) {
+          try {
+            if (active) {
+              toolActivationStore.enable(applied);
+            } else {
+              toolActivationStore.disable(applied);
+            }
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            ctx.ui.notify(`Tool change applies to this session only: ${message}`, 'error');
+          }
+        }
+        const section = finishToolSection(liveToolsEstimate(actual));
+        return section && { section, applied };
       };
 
       if (!ctx.hasUI) {

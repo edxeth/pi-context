@@ -51,7 +51,7 @@ describe('ToolActivationStore', () => {
     const stateFilePath = join(root, 'nested', 'pi-context.json');
     const store = new ToolActivationStore(stateFilePath);
 
-    store.disable('bash');
+    store.disable(['bash']);
 
     expect(loadDisabledTools(stateFilePath)).toEqual(['bash']);
     expect(JSON.parse(readFileSync(stateFilePath, 'utf8'))).toEqual({
@@ -66,7 +66,7 @@ describe('ToolActivationStore', () => {
     const stateFilePath = createStateFile({ tools: ['-bash', '-edit'] });
     const store = new ToolActivationStore(stateFilePath);
 
-    store.enable('bash');
+    store.enable(['bash']);
 
     expect(loadDisabledTools(stateFilePath)).toEqual(['edit']);
 
@@ -77,7 +77,7 @@ describe('ToolActivationStore', () => {
     const stateFilePath = createStateFile({ tools: ['-bash'] });
     const store = new ToolActivationStore(stateFilePath);
 
-    store.enable('grep');
+    store.enable(['grep']);
 
     expect(loadDisabledTools(stateFilePath)).toEqual(['bash']);
 
@@ -88,7 +88,7 @@ describe('ToolActivationStore', () => {
     const stateFilePath = createStateFile({ tools: ['-bash'] });
     const store = new ToolActivationStore(stateFilePath);
 
-    store.disable('bash');
+    store.disable(['bash']);
 
     expect(loadDisabledTools(stateFilePath)).toEqual(['bash']);
 
@@ -101,7 +101,7 @@ describe('ToolActivationStore', () => {
     });
     const store = new ToolActivationStore(stateFilePath);
 
-    store.disable('read');
+    store.disable(['read']);
 
     expect(JSON.parse(readFileSync(stateFilePath, 'utf8'))).toStrictEqual({
       skills: { 'disable-model-invocation': { 'pen-design': true } },

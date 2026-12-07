@@ -459,6 +459,14 @@ function shortToolTokenSuffix(tokens: number, inactive: boolean): string {
   return inactive ? `+${fmt(tokens)} tok` : `${fmt(tokens)} tok`;
 }
 
+/** What a tool toggle changed. */
+export interface ToolToggleResult {
+  /** The rebuilt Tools Budget Section for Pi's live tools. */
+  section: PromptSection;
+  /** The requested tools Pi turned on or off; Pi ignores tools it cannot activate. */
+  applied: readonly string[];
+}
+
 interface ShowReportOptions {
   contextWindow?: number;
   /** Lines shown under the title: what the report measured and when. */
@@ -467,10 +475,11 @@ interface ShowReportOptions {
   onToggleResult?: (result: SkillToggleResult) => boolean;
   onRunTrace?: () => Promise<BasePromptTraceResult>;
   /**
-   * Turn one tool on (`active` true) or off in Pi's live tools and return the rebuilt
-   * Tools Budget Section. Return null to leave the overlay unchanged.
+   * Turn tools on (`active` true) or off in Pi's live tools, as one change, and return the
+   * rebuilt Tools Budget Section with the tools Pi changed. Return null to leave the overlay
+   * unchanged.
    */
-  onToolToggle?: (toolName: string, active: boolean) => PromptSection | null;
+  onToolToggle?: (toolNames: readonly string[], active: boolean) => ToolToggleResult | null;
   /**
    * Pi's live declared tools when the report opens. After a request the Tools row is the
    * request's, which earlier toggles may have changed since; toggles start from these.
@@ -549,7 +558,10 @@ class BudgetOverlay {
   private readonly tui: TUI;
   private readonly done: (value: null) => void;
   private readonly onToggleResult?: (result: SkillToggleResult) => boolean;
-  private readonly onToolToggle?: (toolName: string, active: boolean) => PromptSection | null;
+  private readonly onToolToggle?: (
+    toolNames: readonly string[],
+    active: boolean,
+  ) => ToolToggleResult | null;
   private readonly traceCache = new SourceTraceReportCache();
   private readonly onRunTrace?: () => Promise<BasePromptTraceResult>;
   private readonly persistedDisabledTools: ReadonlySet<string>;
@@ -884,36 +896,33 @@ class BudgetOverlay {
    * all of them already changed (pending after a request), turn them back.
    */
   private toggleServer(row: ToolGroupRow, names: readonly string[]): void {
-    const enable = row.inactive;
-    const allDone = names.every((name) => this.activeToolNames.includes(name) === enable);
-    this.toggleTools(
-      allDone ? names : names.filter((name) => this.activeToolNames.includes(name) !== enable),
-      allDone ? !enable : enable,
-    );
+    // All of the server's tools in the section, also those already live that way, so that the
+    // saved settings follow the whole server.
+    this.toggleTools(names, this.serverEnables(row, names));
   }
 
-  /** Turn tools on (`enable`) or off in Pi's live tools, one handler call per tool. */
+  /**
+   * Whether Space on a server row turns its tools on: on in Inactive, off in Active, and back
+   * when all of them already changed (pending after a request).
+   */
+  private serverEnables(row: ToolGroupRow, names: readonly string[]): boolean {
+    const allDone = names.every((name) => this.activeToolNames.includes(name) === row.inactive);
+    return allDone ? !row.inactive : row.inactive;
+  }
+
+  /** Turn tools on (`enable`) or off in Pi's live tools, as one change. */
   private toggleTools(names: readonly string[], enable: boolean): void {
-    if (!this.onToolToggle) {
+    const result = this.onToolToggle?.(names, enable);
+    if (!result) {
       return;
     }
-    let nextSection: PromptSection | null = null;
-    let nextActiveNames = this.activeToolNames;
-    for (const name of names) {
-      const section = this.onToolToggle(name, enable);
-      if (!section) {
-        continue;
-      }
-      nextSection = section;
+    for (const name of result.applied) {
       this.toggledTools.add(name);
-      nextActiveNames = enable
-        ? [...nextActiveNames.filter((active) => active !== name), name]
-        : nextActiveNames.filter((active) => active !== name);
     }
-    if (!nextSection) {
-      return;
-    }
+    const others = this.activeToolNames.filter((name) => !result.applied.includes(name));
+    const nextActiveNames = enable ? [...others, ...result.applied] : others;
     this.activeToolNames = nextActiveNames;
+    const nextSection = result.section;
     this.skillSession.setSelectedTools([
       ...nextActiveNames,
       ...this.hiddenPromptTools.filter((name) => !nextActiveNames.includes(name)),
@@ -1780,7 +1789,9 @@ class BudgetOverlay {
           ? `  ${italic('enter')} expand/collapse`
           : `  ${italic('enter')} enable/disable`;
       if (selectedTool?.kind === 'group' && selectedTool.serverTools && this.onToolToggle) {
-        enterHint += `  ${italic('space')} ${selectedTool.inactive ? 'enable' : 'disable'} all`;
+        // The server action first: a narrow footer is cut from the end.
+        const enables = this.serverEnables(selectedTool, selectedTool.serverTools);
+        enterHint = `  ${italic('space')} ${enables ? 'enable' : 'disable'} all${enterHint}`;
       }
       hints = `${italic('↑↓')} navigate${enterHint}${viewHint}  ${italic('esc')} back`;
     } else if (this.state.mode === 'trace') {

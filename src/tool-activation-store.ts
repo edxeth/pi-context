@@ -20,14 +20,14 @@ export class ToolActivationStore {
     this.stateFilePath = stateFilePath;
   }
 
-  /** Record a tool as disabled. */
-  disable(toolName: string): void {
-    this.write((tools) => (tools.includes(toolName) ? tools : [...tools, toolName]));
+  /** Record tools as disabled, in one write. */
+  disable(toolNames: readonly string[]): void {
+    this.write((tools) => [...tools, ...toolNames.filter((name) => !tools.includes(name))]);
   }
 
-  /** Remove a tool from the disabled list. Unknown names are a no-op. */
-  enable(toolName: string): void {
-    this.write((tools) => tools.filter((name) => name !== toolName));
+  /** Remove tools from the disabled list, in one write. Unknown names are a no-op. */
+  enable(toolNames: readonly string[]): void {
+    this.write((tools) => tools.filter((name) => !toolNames.includes(name)));
   }
 
   private write(change: (tools: readonly string[]) => readonly string[]): void {
