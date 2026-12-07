@@ -5,6 +5,13 @@
 ### Changed
 
 - Changed the **Tools** view to group MCP server tools (`mcp__*`) in one collapsed `MCP tools (N)` row under **Active** and under **Inactive**, with their total tokens, and inside it one collapsed row per server. Press `Enter` on a row to open it, and `Space` on a server row to turn all of that server's tools off (in **Active**) or on (in **Inactive**).
+- Changed **Tools** view rows on a narrow terminal to shorten the token cost (`+182 tok`) and the status (`(on next msg)`) before they cut the tool's name.
+
+### Fixed
+
+- Fixed the bottom of the `/context` overlay, key hints included, being cut off on a terminal too short for it. Lists now show fewer rows, down to 3, and keep the selected row on screen.
+- Fixed a tool that Pi refuses to turn on, such as a hidden tool, showing as on in the **Tools** view. The view now follows Pi's live tools after each toggle, and pi-context names the refused tools in a warning.
+- Fixed the `↻` mark missing on an **Inactive** tool that another extension turned back on after you switched it off.
 
 ## [0.8.0] - 2026-12-05
 
