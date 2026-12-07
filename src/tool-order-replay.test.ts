@@ -174,7 +174,7 @@ async function mountSession(inPlace: boolean): Promise<{
     uiContext: fromPartial({
       custom: (factory: (...args: unknown[]) => Overlay) => {
         overlay = factory(
-          { requestRender() {}, stop() {}, start() {} },
+          { requestRender() {}, terminal: { rows: 200 }, stop() {}, start() {} },
           undefined,
           undefined,
           () => {},

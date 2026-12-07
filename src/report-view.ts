@@ -44,6 +44,8 @@ import { buildBarSegments, fuzzyFilter, getRequiredItem } from './utils.js';
 // ---------------------------------------------------------------------------
 
 const MAX_VISIBLE_ROWS = 8;
+/** List rows kept when the overlay shrinks to fit a short terminal. */
+const MIN_VISIBLE_ROWS = 3;
 /**
  * Pi applies a Disabled `-path` entry only when it loads resources: until /reload or a
  * restart, a skill set to Disabled stays loaded, and one moved out of Disabled stays out.
@@ -582,6 +584,9 @@ class BudgetOverlay {
   private readonly hiddenPromptTools: readonly string[];
 
   private cachedWidth?: number;
+  private cachedRows?: number;
+  /** List rows shown: fewer than `MAX_VISIBLE_ROWS` when the terminal is too short. */
+  private visibleRows = MAX_VISIBLE_ROWS;
   private cachedLines?: string[];
 
   constructor(
@@ -787,8 +792,8 @@ class BudgetOverlay {
     this.state.selectedIndex = index;
     if (index < this.state.scrollOffset) {
       this.state.scrollOffset = index;
-    } else if (index >= this.state.scrollOffset + MAX_VISIBLE_ROWS) {
-      this.state.scrollOffset = index - MAX_VISIBLE_ROWS + 1;
+    } else if (index >= this.state.scrollOffset + this.visibleRows) {
+      this.state.scrollOffset = index - this.visibleRows + 1;
     }
   }
 
@@ -962,7 +967,7 @@ class BudgetOverlay {
       const rowCount = this.getToolsRows().length;
       this.state.scrollOffset = Math.min(
         this.state.scrollOffset,
-        Math.max(0, rowCount - MAX_VISIBLE_ROWS),
+        Math.max(0, rowCount - this.visibleRows),
       );
       this.selectIndex(Math.max(0, Math.min(this.state.selectedIndex, rowCount - 1)));
     }
@@ -1474,7 +1479,7 @@ class BudgetOverlay {
     }
 
     const startIdx = this.state.scrollOffset;
-    const endIdx = Math.min(startIdx + MAX_VISIBLE_ROWS, buckets.length);
+    const endIdx = Math.min(startIdx + this.visibleRows, buckets.length);
 
     for (let i = startIdx; i < endIdx; i++) {
       const bucket = getRequiredItem(buckets, i);
@@ -1512,7 +1517,7 @@ class BudgetOverlay {
     }
 
     const startIdx = this.state.scrollOffset;
-    const endIdx = Math.min(startIdx + MAX_VISIBLE_ROWS, evidence.length);
+    const endIdx = Math.min(startIdx + this.visibleRows, evidence.length);
 
     for (let i = startIdx; i < endIdx; i++) {
       const e = getRequiredItem(evidence, i);
@@ -1574,7 +1579,7 @@ class BudgetOverlay {
     }
 
     const startIdx = this.state.scrollOffset;
-    const endIdx = Math.min(startIdx + MAX_VISIBLE_ROWS, skillRows.length);
+    const endIdx = Math.min(startIdx + this.visibleRows, skillRows.length);
 
     for (let i = startIdx; i < endIdx; i++) {
       const skillRow = getRequiredItem(skillRows, i);
@@ -1662,7 +1667,7 @@ class BudgetOverlay {
     }
 
     const startIdx = this.state.scrollOffset;
-    const endIdx = Math.min(startIdx + MAX_VISIBLE_ROWS, rows.length);
+    const endIdx = Math.min(startIdx + this.visibleRows, rows.length);
 
     for (let i = startIdx; i < endIdx; i++) {
       const tool = getRequiredItem(rows, i);
@@ -1711,10 +1716,30 @@ class BudgetOverlay {
   // -----------------------------------------------------------------------
 
   render(width: number): string[] {
-    if (this.cachedLines && this.cachedWidth === width) {
+    const terminalRows = this.tui.terminal.rows;
+    if (this.cachedLines && this.cachedWidth === width && this.cachedRows === terminalRows) {
       return this.cachedLines;
     }
 
+    // Pi cuts an overlay taller than the terminal at the bottom, footer included: show fewer
+    // list rows until the overlay fits, down to MIN_VISIBLE_ROWS.
+    this.visibleRows = MAX_VISIBLE_ROWS;
+    let lines = this.renderFrame(width);
+    while (lines.length > terminalRows && this.visibleRows > MIN_VISIBLE_ROWS) {
+      this.visibleRows = Math.max(
+        MIN_VISIBLE_ROWS,
+        this.visibleRows - (lines.length - terminalRows),
+      );
+      this.selectIndex(this.state.selectedIndex);
+      lines = this.renderFrame(width);
+    }
+    this.cachedLines = lines;
+    this.cachedWidth = width;
+    this.cachedRows = terminalRows;
+    return lines;
+  }
+
+  private renderFrame(width: number): string[] {
     const w = Math.min(width, OVERLAY_WIDTH);
     const innerW = w - 2;
     const row = makeRow(innerW);
@@ -1821,9 +1846,6 @@ class BudgetOverlay {
 
     // Bottom border
     lines.push(dim(`╰${'─'.repeat(innerW)}╯`));
-
-    this.cachedLines = lines;
-    this.cachedWidth = width;
     return lines;
   }
 
@@ -1851,7 +1873,7 @@ class BudgetOverlay {
       lines.push(emptyRow());
     } else {
       const startIdx = this.state.scrollOffset;
-      const endIdx = Math.min(startIdx + MAX_VISIBLE_ROWS, items.length);
+      const endIdx = Math.min(startIdx + this.visibleRows, items.length);
 
       for (let i = startIdx; i < endIdx; i++) {
         const item = getRequiredItem(items, i);
@@ -1888,7 +1910,7 @@ class BudgetOverlay {
     emptyRow: () => string,
     total: number,
   ): void {
-    if (total <= MAX_VISIBLE_ROWS) {
+    if (total <= this.visibleRows) {
       return;
     }
     const position = this.state.selectedIndex + 1;

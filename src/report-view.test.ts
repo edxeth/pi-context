@@ -18,6 +18,7 @@ interface OverlayComponent {
 
 interface MockTui {
   requestRender: ReturnType<typeof vi.fn>;
+  terminal: { rows: number };
   stop: ReturnType<typeof vi.fn>;
   start: ReturnType<typeof vi.fn>;
 }
@@ -64,6 +65,7 @@ async function mountOverlayWithTui(
       custom: vi.fn(async (factory: OverlayFactory) => {
         tui = {
           requestRender: vi.fn(),
+          terminal: { rows: 200 },
           stop: vi.fn(),
           start: vi.fn(),
         };
@@ -117,7 +119,7 @@ describe('showReport — rendering', () => {
       ui: {
         custom: vi.fn(async (factory: OverlayFactory) => {
           component = factory(
-            { requestRender: vi.fn(), stop: vi.fn(), start: vi.fn() },
+            { requestRender: vi.fn(), terminal: { rows: 200 }, stop: vi.fn(), start: vi.fn() },
             undefined,
             undefined,
             vi.fn(),
@@ -1030,13 +1032,14 @@ describe('showReport — MCP tools group', () => {
   async function mountWithOptions(
     parsed: ParsedPrompt,
     options: Parameters<typeof showReport>[2],
+    terminal = { rows: 200 },
   ): Promise<OverlayComponent> {
     let component: OverlayComponent | undefined;
     const ctx = {
       ui: {
         custom: vi.fn(async (factory: OverlayFactory) => {
           component = factory(
-            { requestRender: vi.fn(), stop: vi.fn(), start: vi.fn() },
+            { requestRender: vi.fn(), terminal, stop: vi.fn(), start: vi.fn() },
             undefined,
             undefined,
             vi.fn(),
@@ -1280,6 +1283,37 @@ describe('showReport — MCP tools group', () => {
     expect(text).toContain('space enable all');
     overlay.handleInput(' ');
     expect(calls.at(-1)?.[1]).toBe(true);
+  });
+
+  // Reported bug: on a short terminal Pi cut the overlay's bottom, footer included. The overlay
+  // shows fewer list rows instead, keeps the selection on screen, and follows a resize.
+  it('fits a short terminal by showing fewer list rows', async () => {
+    const terminal = { rows: 200 };
+    const many = Array.from({ length: 12 }, (_, i) => tool(`mcp__docs__t${String(i)}`, 10 + i));
+    const overlay = await mountWithOptions(parsedWith([tool('read', 10)], many), {}, terminal);
+    overlay.handleInput('\r'); // Tools view
+    overlay.handleInput(DOWN); // Inactive
+    overlay.handleInput('\r'); // expand
+    overlay.handleInput(DOWN); // MCP tools
+    overlay.handleInput('\r'); // expand
+    overlay.handleInput(DOWN); // docs
+    overlay.handleInput('\r'); // expand
+    for (let i = 0; i < 8; i++) {
+      overlay.handleInput(DOWN); // down into the docs tools
+    }
+    const fullHeight = overlay.render(120).length;
+    const listRows = (lines: string[]) => lines.filter((line) => /tok if enabled/.test(line));
+    expect(listRows(overlay.render(120))).toHaveLength(8);
+
+    terminal.rows = fullHeight - 4;
+    const short = overlay.render(120);
+    expect(short.length).toBeLessThanOrEqual(terminal.rows);
+    expect(short.join('\n')).toContain('navigate');
+    expect(short.filter((line) => line.includes('▸'))).toHaveLength(1);
+    expect(listRows(short)).toHaveLength(4);
+
+    terminal.rows = 200;
+    expect(listRows(overlay.render(120))).toHaveLength(8);
   });
 
   // Review 2 F5: a narrow footer still shows the server action.

@@ -317,7 +317,7 @@ async function openOverlay(harness: Harness): Promise<Overlay> {
   let overlay: Overlay | undefined;
   const custom = (factory: (...args: unknown[]) => Overlay): Promise<void> => {
     overlay = factory(
-      { requestRender() {}, stop() {}, start() {} },
+      { requestRender() {}, terminal: { rows: 200 }, stop() {}, start() {} },
       undefined,
       undefined,
       () => {},
