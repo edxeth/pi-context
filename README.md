@@ -67,8 +67,8 @@ and `/` to fuzzy-search items.
 | `/`       | Sections/skills   | Fuzzy search                                   |
 | `e`       | Sections          | Open the selected section in `$EDITOR`         |
 | `e`       | Context drilldown | Open the context file in `$EDITOR`             |
-| `Enter`   | Tools view        | Enable/disable tool; expand/collapse Inactive  |
-| `Space`   | Tools view        | Enable/disable tool; expand/collapse Inactive  |
+| `Enter`   | Tools view        | Enable/disable tool; expand/collapse a group   |
+| `Space`   | Tools view        | Enable/disable tool; expand/collapse a group   |
 | `e`       | Tools view        | Open tool JSON definition in `$EDITOR`         |
 | `t`       | Sections          | Trace System prompt sources (attribution view) |
 | `Enter`   | Skill-toggle      | Cycle skill state (on → manual → disabled)     |
@@ -111,13 +111,14 @@ Tool definitions are the function schemas sent to the LLM alongside the system p
 - Selecting the Tools row opens a dedicated Tools view.
 - The `Active (N)` group is always expanded. Active rows show plain token costs such as `182 tok`, sorted by token cost descending.
 - `Inactive` is collapsed by default. Inactive tools remain visible as counterfactual costs such as `+182 tok if enabled`, but they do not affect the stacked bar, section totals, or percentages.
+- MCP server tools (Pi names them `mcp__<server>__<tool>`) sit in one collapsed `MCP tools (N)` row at the end of `Active` and of `Inactive`, with their total tokens. Expand it to see and toggle each MCP tool.
 - Press `e` on any tool row to see its full JSON definition in your editor.
 - Press `Enter` (or `Space`) on a tool row to enable or disable it. Changes
   apply immediately via Pi's active-tool set and persist across sessions in
   `pi-context.json` (`"tools": ["-name"]`, see
   [Settings file](#settings-file)) wherever this extension is loaded.
   Launching Pi with an explicit `--tools` list ignores the persisted state for
-  that session, and persisted tools that no longer exist are ignored. `Enter` on the `Inactive` header still expands or collapses the
+  that session, and persisted tools that no longer exist are ignored. `Enter` on the `Inactive` or `MCP tools` header expands or collapses the
   group.
 - After a request, the rows stay as that request declared its tools: a toggled
   tool is marked `(on from next message)` or `(off from next message)`.

@@ -981,6 +981,108 @@ describe('showReport — tool activation', () => {
   });
 });
 
+describe('showReport — MCP tools group', () => {
+  const DOWN = '\u001B[B';
+  const tool = (name: string, tokens: number) => ({
+    name,
+    chars: tokens * 4,
+    tokens,
+    content: JSON.stringify({ name }),
+  });
+
+  function parsedWith(
+    active: ReturnType<typeof tool>[],
+    inactive: ReturnType<typeof tool>[],
+  ): ParsedPrompt {
+    const tokens = active.reduce((sum, entry) => sum + entry.tokens, 0);
+    return {
+      sections: [
+        {
+          label: `Tools [${String(active.length + inactive.length)} total, ${String(active.length)} active]`,
+          chars: tokens * 4,
+          tokens,
+          children: [],
+          tools: { active, inactive },
+        },
+      ],
+      totalChars: tokens * 4,
+      totalTokens: tokens,
+      skills: [],
+    };
+  }
+
+  function renderText(overlay: OverlayComponent): string {
+    return stripTerminalSequences(overlay.render(120).join('\n'));
+  }
+
+  // Requirement: Pi's mcp__* tools sit in one collapsed group that shows their total tokens.
+  it('collapses active MCP tools into one group row with their total tokens', async () => {
+    const overlay = await mountOverlay(
+      parsedWith([tool('read', 10), tool('mcp__docs__search', 20), tool('mcp__docs__get', 5)], []),
+    );
+    overlay.handleInput('\r'); // Tools view
+
+    const text = renderText(overlay);
+    expect(text).toContain('Active (3)');
+    expect(text).toContain('read');
+    expect(text).toMatch(/MCP tools \(2\)\s+25 tok/);
+    expect(text).not.toContain('mcp__docs__search');
+  });
+
+  // Requirement: the user can expand the group and toggle a tool inside it.
+  it('expands the active MCP group and toggles a tool inside it', async () => {
+    const calls: [string, boolean][] = [];
+    const overlay = await mountOverlay(
+      parsedWith([tool('read', 10), tool('mcp__docs__search', 20), tool('mcp__docs__get', 5)], []),
+      [],
+      undefined,
+      (name, active) => {
+        calls.push([name, active]);
+        return null;
+      },
+    );
+    overlay.handleInput('\r'); // Tools view
+    overlay.handleInput(DOWN); // MCP tools group
+    overlay.handleInput('\r'); // expand, no toggle
+
+    expect(calls).toEqual([]);
+    const expanded = renderText(overlay);
+    expect(expanded).toMatch(/mcp__docs__search\s+20 tok/);
+    expect(expanded).toMatch(/mcp__docs__get\s+5 tok/);
+
+    overlay.handleInput(DOWN); // mcp__docs__search (largest first)
+    overlay.handleInput('\r');
+    expect(calls).toEqual([['mcp__docs__search', false]]);
+  });
+
+  // Requirement: inactive MCP tools get their own collapsed group inside Inactive.
+  it('groups inactive MCP tools inside the expanded Inactive group', async () => {
+    const overlay = await mountOverlay(
+      parsedWith(
+        [tool('read', 10)],
+        [tool('bash', 12), tool('mcp__docs__search', 30), tool('mcp__web__fetch', 8)],
+      ),
+    );
+    overlay.handleInput('\r'); // Tools view
+    overlay.handleInput(DOWN); // Inactive header
+    overlay.handleInput('\r'); // expand Inactive
+
+    const inactive = renderText(overlay);
+    expect(inactive).toContain('Inactive (3, +50 tok if enabled)');
+    expect(inactive).toMatch(/bash\s+\+12 tok if enabled/);
+    expect(inactive).toMatch(/MCP tools \(2\)\s+\+38 tok if enabled/);
+    expect(inactive).not.toContain('mcp__docs__search');
+
+    overlay.handleInput(DOWN); // bash
+    overlay.handleInput(DOWN); // MCP tools group
+    overlay.handleInput('\r'); // expand
+
+    const expanded = renderText(overlay);
+    expect(expanded).toMatch(/mcp__docs__search\s+\+30 tok if enabled/);
+    expect(expanded).toMatch(/mcp__web__fetch\s+\+8 tok if enabled/);
+  });
+});
+
 describe('showReport — re-enabled marker', () => {
   // F11 (closure review): a persisted-disabled tool the user turns back on in this
   // overlay was not re-enabled by another extension.

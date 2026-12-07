@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+
+- Changed the **Tools** view to group MCP server tools (`mcp__*`) in one collapsed `MCP tools (N)` row under **Active** and under **Inactive**, with their total tokens. Press `Enter` on the row to show each MCP tool.
+
 ## [0.8.0] - 2026-12-05
 
 ### Changed

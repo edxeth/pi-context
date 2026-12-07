@@ -329,22 +329,59 @@ interface OverlayState {
   searchQuery: string;
   drilldownSection: TableItem | null;
   toolsSection: TableItem | null;
-  toolsInactiveExpanded: boolean;
+  /** Collapsible groups of the Tools view that are open. */
+  toolsExpanded: Set<ToolGroup>;
   confirmingDiscard: boolean;
   traceReport: SourceTraceReport | null;
   traceLoading: boolean;
   traceDrilldownBucket: TraceBucket | null;
 }
 
-interface ToolsRow {
-  kind: 'active-tool' | 'inactive-header' | 'inactive-tool';
+/** Pi names every MCP server tool `mcp__<server>__<tool>`. */
+const MCP_TOOL_PREFIX = 'mcp__';
+
+/** A collapsible group of the Tools view: Inactive, and Pi's MCP tools in Active and in Inactive. */
+type ToolGroup = 'inactive' | 'active-mcp' | 'inactive-mcp';
+
+interface ToolGroupRow {
+  kind: 'group';
+  group: ToolGroup;
   label: string;
-  tokens?: number;
+  /** Right-aligned token total; empty when the label carries it. */
+  suffix: string;
+  depth: number;
+  /** A tool in the group is persisted-disabled but active anyway. */
+  reasserted: boolean;
+  /** Tools in the group that turn on or off from the next message. */
+  pendingCount: number;
+}
+
+interface ToolRow {
+  kind: 'tool';
+  /** The tool is in the measured row's inactive list: its tokens are an if-enabled cost. */
+  inactive: boolean;
+  label: string;
+  tokens: number;
   content?: string;
+  depth: number;
   /** True when the tool is persisted-disabled but currently active anyway. */
-  reasserted?: boolean;
+  reasserted: boolean;
   /** Pi's live tools differ from the measured row: the tool is on or off from the next message. */
   pending?: 'on' | 'off';
+}
+
+type ToolsRow = ToolGroupRow | ToolRow;
+
+function isMcpTool(tool: ToolEntry): boolean {
+  return tool.name.startsWith(MCP_TOOL_PREFIX);
+}
+
+function sumToolTokens(tools: readonly ToolEntry[]): number {
+  return tools.reduce((sum, tool) => sum + tool.tokens, 0);
+}
+
+function toolTokenSuffix(tokens: number, inactive: boolean): string {
+  return inactive ? `+${fmt(tokens)} tok if enabled` : `${fmt(tokens)} tok`;
 }
 
 interface ShowReportOptions {
@@ -410,7 +447,7 @@ class BudgetOverlay {
     searchQuery: '',
     drilldownSection: null,
     toolsSection: null,
-    toolsInactiveExpanded: false,
+    toolsExpanded: new Set(),
     confirmingDiscard: false,
     traceReport: null,
     traceLoading: false,
@@ -679,7 +716,7 @@ class BudgetOverlay {
     if (selected.tools) {
       this.state.mode = 'tools';
       this.state.toolsSection = selected;
-      this.state.toolsInactiveExpanded = false;
+      this.state.toolsExpanded = new Set();
       this.state.selectedIndex = 0;
       this.state.scrollOffset = 0;
       this.state.searchActive = false;
@@ -714,7 +751,7 @@ class BudgetOverlay {
     if (matchesKey(data, 'escape')) {
       this.state.mode = 'sections';
       this.state.toolsSection = null;
-      this.state.toolsInactiveExpanded = false;
+      this.state.toolsExpanded = new Set();
       this.resetSelection();
       return;
     }
@@ -728,8 +765,11 @@ class BudgetOverlay {
       if (!row) {
         return;
       }
-      if (row.kind === 'inactive-header') {
-        this.state.toolsInactiveExpanded = !this.state.toolsInactiveExpanded;
+      if (row.kind === 'group') {
+        const expanded = this.state.toolsExpanded;
+        if (!expanded.delete(row.group)) {
+          expanded.add(row.group);
+        }
         this.invalidate();
         return;
       }
@@ -756,7 +796,7 @@ class BudgetOverlay {
   private toggleSelectedTool(): void {
     const rows = this.getToolsRows();
     const row = rows[this.state.selectedIndex];
-    if (!row || row.kind === 'inactive-header' || !this.onToolToggle) {
+    if (row?.kind !== 'tool' || !this.onToolToggle) {
       return;
     }
 
@@ -805,41 +845,76 @@ class BudgetOverlay {
   }
 
   private getToolsRows(): ToolsRow[] {
-    const rows: ToolsRow[] = this.getVisibleTools().map((tool) => ({
-      kind: 'active-tool',
-      label: tool.name,
-      tokens: tool.tokens,
-      content: tool.content,
-      // Re-enabled by something else: persisted off, yet live, and not turned on here.
-      reasserted:
-        this.persistedDisabledTools.has(tool.name) &&
-        this.activeToolNames.includes(tool.name) &&
-        !this.toggledTools.has(tool.name),
-      ...(this.activeToolNames.includes(tool.name) ? {} : { pending: 'off' as const }),
-    }));
+    const rows: ToolsRow[] = [];
+    this.pushToolRows(rows, this.getVisibleTools(), false, 'active-mcp');
 
     const inactive = this.getInactiveTools();
     if (inactive.length > 0) {
-      const inactiveTokens = inactive.reduce((sum, tool) => sum + tool.tokens, 0);
       rows.push({
-        kind: 'inactive-header',
-        label: `Inactive (${String(inactive.length)}, +${fmt(inactiveTokens)} tok if enabled)`,
+        kind: 'group',
+        group: 'inactive',
+        label: `Inactive (${String(inactive.length)}, +${fmt(sumToolTokens(inactive))} tok if enabled)`,
+        suffix: '',
+        depth: 0,
+        reasserted: false,
+        pendingCount: 0,
       });
-
-      if (this.state.toolsInactiveExpanded) {
-        rows.push(
-          ...inactive.map((tool) => ({
-            kind: 'inactive-tool' as const,
-            label: tool.name,
-            tokens: tool.tokens,
-            content: tool.content,
-            ...(this.activeToolNames.includes(tool.name) ? { pending: 'on' as const } : {}),
-          })),
-        );
+      if (this.state.toolsExpanded.has('inactive')) {
+        this.pushToolRows(rows, inactive, true, 'inactive-mcp');
       }
     }
 
     return rows;
+  }
+
+  /** One row per tool, then Pi's `mcp__*` tools as one collapsible group with their total. */
+  private pushToolRows(
+    rows: ToolsRow[],
+    tools: readonly ToolEntry[],
+    inactive: boolean,
+    mcpGroup: ToolGroup,
+  ): void {
+    rows.push(
+      ...tools.filter((tool) => !isMcpTool(tool)).map((tool) => this.toolRow(tool, inactive, 0)),
+    );
+
+    const mcpTools = tools.filter(isMcpTool);
+    if (mcpTools.length === 0) {
+      return;
+    }
+    const mcpRows = mcpTools.map((tool) => this.toolRow(tool, inactive, 1));
+    rows.push({
+      kind: 'group',
+      group: mcpGroup,
+      label: `MCP tools (${String(mcpTools.length)})`,
+      suffix: toolTokenSuffix(sumToolTokens(mcpTools), inactive),
+      depth: 0,
+      reasserted: mcpRows.some((row) => row.reasserted),
+      pendingCount: mcpRows.filter((row) => row.pending).length,
+    });
+    if (this.state.toolsExpanded.has(mcpGroup)) {
+      rows.push(...mcpRows);
+    }
+  }
+
+  private toolRow(tool: ToolEntry, inactive: boolean, depth: number): ToolRow {
+    const live = this.activeToolNames.includes(tool.name);
+    const pending = inactive ? (live ? 'on' : undefined) : live ? undefined : 'off';
+    return {
+      kind: 'tool',
+      inactive,
+      label: tool.name,
+      tokens: tool.tokens,
+      content: tool.content,
+      depth,
+      // Re-enabled by something else: persisted off, yet live, and not turned on here.
+      reasserted:
+        !inactive &&
+        this.persistedDisabledTools.has(tool.name) &&
+        live &&
+        !this.toggledTools.has(tool.name),
+      ...(pending ? { pending } : {}),
+    };
   }
 
   // -----------------------------------------------------------------------
@@ -1033,7 +1108,7 @@ class BudgetOverlay {
 
   private openSelectedToolInEditor(): void {
     const tool = this.getToolsRows()[this.state.selectedIndex];
-    if (!tool?.content) {
+    if (tool?.kind !== 'tool' || !tool.content) {
       return;
     }
 
@@ -1412,7 +1487,7 @@ class BudgetOverlay {
     const rows = this.getToolsRows();
 
     lines.push(row(bold(`Active (${String(activeTools.length)})`)));
-    if (rows.some((row) => row.kind === 'active-tool' && row.reasserted)) {
+    if (rows.some((row) => row.reasserted)) {
       lines.push(row(`${sgr('33', '↻')} ${dim('re-enabled by another extension')}`));
     }
     lines.push(emptyRow());
@@ -1429,24 +1504,30 @@ class BudgetOverlay {
     for (let i = startIdx; i < endIdx; i++) {
       const tool = getRequiredItem(rows, i);
       const isSelected = i === this.state.selectedIndex;
-      if (tool.kind === 'inactive-header') {
-        const prefix = selectionMarker(isSelected);
+      const prefix = selectionMarker(isSelected);
+      if (tool.kind === 'group' && tool.group === 'inactive') {
         const label = isSelected ? bold(sgr('36', tool.label)) : dim(tool.label);
         lines.push(row(`${prefix} ${label}`));
         continue;
       }
 
-      const prefix = selectionMarker(isSelected);
-      const reasserted = tool.kind === 'active-tool' && tool.reasserted ? ` ${sgr('33', '↻')}` : '';
-      const pending = tool.pending ? ` ${dim(`(${tool.pending} from next message)`)}` : '';
-      const marker = reasserted + pending;
-      const nameStr = (isSelected ? bold(sgr('36', tool.label)) : tool.label) + marker;
+      const indent = '  '.repeat(tool.depth);
+      const reasserted = tool.reasserted ? ` ${sgr('33', '↻')}` : '';
+      let pending = '';
+      if (tool.kind === 'tool' && tool.pending) {
+        pending = ` ${dim(`(${tool.pending} from next message)`)}`;
+      } else if (tool.kind === 'group' && tool.pendingCount > 0) {
+        const changes = tool.pendingCount === 1 ? 'change' : 'changes';
+        pending = ` ${dim(`(${String(tool.pendingCount)} ${changes} from next message)`)}`;
+      }
+      const nameStr =
+        (isSelected ? bold(sgr('36', tool.label)) : tool.label) + reasserted + pending;
       const tokenStr =
-        tool.kind === 'inactive-tool'
-          ? `+${fmt(tool.tokens ?? 0)} tok if enabled`
-          : `${fmt(tool.tokens ?? 0)} tok`;
+        tool.kind === 'group' ? tool.suffix : toolTokenSuffix(tool.tokens, tool.inactive);
 
-      lines.push(row(alignRow(`${prefix} `, 2, nameStr, tokenStr, innerW, 4)));
+      lines.push(
+        row(alignRow(`${indent}${prefix} `, indent.length + 2, nameStr, tokenStr, innerW, 4)),
+      );
     }
 
     lines.push(emptyRow());
@@ -1534,9 +1615,10 @@ class BudgetOverlay {
       hints = `${italic('↑↓')} navigate  ${italic('enter')} cycle state  ${italic('e')} edit  ${italic('/')} search  ${italic('ctrl+s')} save  ${italic('esc')} back`;
     } else if (this.state.mode === 'tools') {
       const selectedTool = this.getToolsRows()[this.state.selectedIndex];
-      const viewHint = selectedTool?.content ? `  ${italic('e')} view` : '';
+      const viewHint =
+        selectedTool?.kind === 'tool' && selectedTool.content ? `  ${italic('e')} view` : '';
       const enterHint =
-        selectedTool?.kind === 'inactive-header' || !this.onToolToggle
+        selectedTool?.kind === 'group' || !this.onToolToggle
           ? `  ${italic('enter')} expand/collapse`
           : `  ${italic('enter')} enable/disable`;
       hints = `${italic('↑↓')} navigate${enterHint}${viewHint}  ${italic('esc')} back`;
