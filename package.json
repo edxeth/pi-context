@@ -14,11 +14,7 @@
   },
   "files": [
     "src/",
-    "banner.png",
-    "screenshot.png",
-    "screenshot-drilldown-agents.png",
-    "screenshot-drilldown-tools.png",
-    "screenshot-trace.png",
+    "assets/",
     "CHANGELOG.md",
     "LICENSE",
     "README.md"

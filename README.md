@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/edxeth/pi-context/main/banner.png" alt="pi-context banner" width="720" />
+  <img src="https://raw.githubusercontent.com/edxeth/pi-context/main/assets/banner.png" alt="pi-context banner" width="720" />
 </p>
 
 # pi-context
@@ -34,7 +34,7 @@ Type `/context` in any pi session. An overlay appears with a stacked bar
 and a drill-down table:
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/edxeth/pi-context/main/screenshot.png" alt="pi-context main view" width="720" />
+  <img src="https://raw.githubusercontent.com/edxeth/pi-context/main/assets/screenshot.png" alt="pi-context main view" width="720" />
 </p>
 
 The table lists sections in the order the model receives them. Use arrow keys to navigate,
@@ -44,17 +44,17 @@ and `/` to fuzzy-search items.
 **Drill-down views:**
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/edxeth/pi-context/main/screenshot-drilldown-agents.png" alt="Context files drilldown" width="720" />
+  <img src="https://raw.githubusercontent.com/edxeth/pi-context/main/assets/screenshot-drilldown-agents.png" alt="Context files drilldown" width="720" />
   <br/><em>Context files with per-file token counts</em>
 </p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/edxeth/pi-context/main/screenshot-drilldown-tools.png" alt="Tool definitions drilldown" width="720" />
+  <img src="https://raw.githubusercontent.com/edxeth/pi-context/main/assets/screenshot-drilldown-tools.png" alt="Tool definitions drilldown" width="720" />
   <br/><em>Tools view with per-tool token costs and the collapsed Inactive group</em>
 </p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/edxeth/pi-context/main/screenshot-trace.png" alt="System prompt trace view" width="720" />
+  <img src="https://raw.githubusercontent.com/edxeth/pi-context/main/assets/screenshot-trace.png" alt="System prompt trace view" width="720" />
   <br/><em>System prompt source attribution (press <code>t</code> on the System prompt row)</em>
 </p>
 
