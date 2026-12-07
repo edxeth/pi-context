@@ -291,9 +291,12 @@ function alignRow(
   suffix: string,
   innerW: number,
   reserve: number,
+  /** Status text after the name that is kept whole: the name is cut to make room for it. */
+  tail = '',
 ): string {
   const suffixWidth = visibleWidth(suffix);
-  const truncatedName = truncateToWidth(name, innerW - leadWidth - suffixWidth - reserve, '…');
+  const nameWidth = Math.max(1, innerW - leadWidth - suffixWidth - reserve - visibleWidth(tail));
+  const truncatedName = truncateToWidth(name, nameWidth, '…') + tail;
   const gap = Math.max(1, innerW - leadWidth - visibleWidth(truncatedName) - suffixWidth - 3);
   return `${lead}${truncatedName}${' '.repeat(gap)}${dim(suffix)}`;
 }
@@ -681,16 +684,18 @@ class BudgetOverlay {
     if (next >= itemCount) {
       next = 0;
     }
-    this.state.selectedIndex = next;
-
-    // Adjust scroll offset to keep selection visible
-    if (next < this.state.scrollOffset) {
-      this.state.scrollOffset = next;
-    } else if (next >= this.state.scrollOffset + MAX_VISIBLE_ROWS) {
-      this.state.scrollOffset = next - MAX_VISIBLE_ROWS + 1;
-    }
-
+    this.selectIndex(next);
     this.invalidate();
+  }
+
+  /** Select a row and scroll so that it is visible. */
+  private selectIndex(index: number): void {
+    this.state.selectedIndex = index;
+    if (index < this.state.scrollOffset) {
+      this.state.scrollOffset = index;
+    } else if (index >= this.state.scrollOffset + MAX_VISIBLE_ROWS) {
+      this.state.scrollOffset = index - MAX_VISIBLE_ROWS + 1;
+    }
   }
 
   private drillIn(): void {
@@ -841,6 +846,14 @@ class BudgetOverlay {
     this.recalculateTokens();
     if (this.state.mode === 'tools') {
       this.state.toolsSection = this.tableItems.find((item) => item.tools) ?? null;
+      // The toggled tool moved between Active and Inactive, and a group may have gone:
+      // keep the row position, within the rebuilt list.
+      const rowCount = this.getToolsRows().length;
+      this.state.scrollOffset = Math.min(
+        this.state.scrollOffset,
+        Math.max(0, rowCount - MAX_VISIBLE_ROWS),
+      );
+      this.selectIndex(Math.max(0, Math.min(this.state.selectedIndex, rowCount - 1)));
     }
   }
 
@@ -909,10 +922,7 @@ class BudgetOverlay {
       depth,
       // Re-enabled by something else: persisted off, yet live, and not turned on here.
       reasserted:
-        !inactive &&
-        this.persistedDisabledTools.has(tool.name) &&
-        live &&
-        !this.toggledTools.has(tool.name),
+        this.persistedDisabledTools.has(tool.name) && live && !this.toggledTools.has(tool.name),
       ...(pending ? { pending } : {}),
     };
   }
@@ -1517,16 +1527,14 @@ class BudgetOverlay {
       if (tool.kind === 'tool' && tool.pending) {
         pending = ` ${dim(`(${tool.pending} from next message)`)}`;
       } else if (tool.kind === 'group' && tool.pendingCount > 0) {
-        const changes = tool.pendingCount === 1 ? 'change' : 'changes';
-        pending = ` ${dim(`(${String(tool.pendingCount)} ${changes} from next message)`)}`;
+        pending = ` ${dim(`(${String(tool.pendingCount)} pending)`)}`;
       }
-      const nameStr =
-        (isSelected ? bold(sgr('36', tool.label)) : tool.label) + reasserted + pending;
+      const nameStr = isSelected ? bold(sgr('36', tool.label)) : tool.label;
       const tokenStr =
         tool.kind === 'group' ? tool.suffix : toolTokenSuffix(tool.tokens, tool.inactive);
-
+      const lead = `${indent}${prefix} `;
       lines.push(
-        row(alignRow(`${indent}${prefix} `, indent.length + 2, nameStr, tokenStr, innerW, 4)),
+        row(alignRow(lead, indent.length + 2, nameStr, tokenStr, innerW, 4, reasserted + pending)),
       );
     }
 

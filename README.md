@@ -109,7 +109,7 @@ Tool definitions are the function schemas sent to the LLM alongside the system p
 
 - The top-level Tools row shows total/active inventory, for example ` Tools [11 total, 4 active]`; its tokens are described above.
 - Selecting the Tools row opens a dedicated Tools view.
-- The `Active (N)` group is always expanded. Active rows show plain token costs such as `182 tok`, sorted by token cost descending.
+- The `Active (N)` group is always expanded. Active rows show plain token costs such as `182 tok`, sorted by token cost descending, with the MCP tools row last (its tools are sorted the same way inside it).
 - `Inactive` is collapsed by default. Inactive tools remain visible as counterfactual costs such as `+182 tok if enabled`, but they do not affect the stacked bar, section totals, or percentages.
 - MCP server tools (Pi names them `mcp__<server>__<tool>`) sit in one collapsed `MCP tools (N)` row at the end of `Active` and of `Inactive`, with their total tokens. Expand it to see and toggle each MCP tool.
 - Press `e` on any tool row to see its full JSON definition in your editor.

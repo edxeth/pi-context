@@ -4,6 +4,7 @@ import { join } from 'node:path';
 
 import { stripTerminalSequences, visibleWidth } from '@earendil-works/pi-tui';
 import { fromPartial } from '@total-typescript/shoehorn';
+import fc from 'fast-check';
 
 import { DisableMode, SettingsScope } from './enums.js';
 import { getEditor, isReadOnlySection, showReport } from './report-view.js';
@@ -1080,6 +1081,185 @@ describe('showReport — MCP tools group', () => {
     const expanded = renderText(overlay);
     expect(expanded).toMatch(/mcp__docs__search\s+\+30 tok if enabled/);
     expect(expanded).toMatch(/mcp__web__fetch\s+\+8 tok if enabled/);
+  });
+
+  // Review F1: turning off the last active MCP tool removes its group; a row stays selected.
+  it('keeps a row selected when a toggle removes the MCP group', async () => {
+    const read = tool('read', 10);
+    const search = tool('mcp__docs__search', 20);
+    const overlay = await mountOverlay(parsedWith([read, search], []), [], undefined, () => {
+      const section = parsedWith([read], [search]).sections[0];
+      if (!section) {
+        throw new Error('missing Tools section');
+      }
+      return section;
+    });
+    overlay.handleInput('\r'); // Tools view
+    overlay.handleInput(DOWN); // MCP tools group
+    overlay.handleInput('\r'); // expand
+    overlay.handleInput(DOWN); // mcp__docs__search
+    overlay.handleInput('\r'); // turn it off
+
+    const selected = overlay.render(120).filter((line) => line.includes('▸'));
+    expect(selected).toHaveLength(1);
+  });
+
+  async function mountLive(width: number): Promise<string> {
+    // Pi has the MCP tool live although the measured row lists it inactive, and the
+    // user's settings have it off: another extension turned it back on.
+    let component: OverlayComponent | undefined;
+    const ctx = {
+      ui: {
+        custom: vi.fn(async (factory: OverlayFactory) => {
+          component = factory(
+            { requestRender: vi.fn(), stop: vi.fn(), start: vi.fn() },
+            undefined,
+            undefined,
+            vi.fn(),
+          );
+        }),
+      },
+    };
+    await showReport(
+      parsedWith([tool('read', 10)], [tool('mcp__docs__search', 10)]),
+      fromPartial(ctx),
+      {
+        activeTools: ['read', 'mcp__docs__search'],
+        persistedDisabledTools: ['mcp__docs__search'],
+      },
+    );
+    if (!component) {
+      throw new Error('Overlay component was not created');
+    }
+    component.handleInput('\r'); // Tools view
+    component.handleInput(DOWN); // Inactive header
+    component.handleInput('\r'); // expand
+    return stripTerminalSequences(component.render(width).join('\n'));
+  }
+
+  // Review F2: a collapsed group still shows that another extension re-enabled a tool in it.
+  it('marks a collapsed inactive MCP group whose tool another extension re-enabled', async () => {
+    const text = await mountLive(120);
+    expect(text).toMatch(/MCP tools \(1\) ↻ \(1 pending\)/);
+    expect(text).toContain('re-enabled by another extension');
+  });
+
+  // Review F3: the group's status stays readable on a narrow terminal; the label is cut instead.
+  it('keeps the pending count of a collapsed group at 40 columns', async () => {
+    const text = await mountLive(40);
+    expect(text).toContain('(1 pending)');
+  });
+});
+
+describe('showReport — MCP tools group invariants', () => {
+  interface ToolSpec {
+    name: string;
+    tokens: number;
+    active: boolean;
+  }
+
+  const toolSpecs = fc
+    .uniqueArray(
+      fc.record({
+        mcp: fc.boolean(),
+        id: fc.integer({ min: 0, max: 30 }),
+        tokens: fc.integer({ min: 1, max: 100 }),
+        active: fc.boolean(),
+      }),
+      { minLength: 1, maxLength: 8, selector: (spec) => `${String(spec.mcp)}${String(spec.id)}` },
+    )
+    .map((specs) =>
+      specs.map((spec): ToolSpec => ({
+        name: spec.mcp ? `mcp__srv__t${String(spec.id)}` : `tool${String(spec.id)}`,
+        tokens: spec.tokens,
+        active: spec.active,
+      })),
+    );
+
+  function sectionFor(model: readonly ToolSpec[]): PromptSection {
+    const entry = (spec: ToolSpec) => ({
+      name: spec.name,
+      chars: spec.tokens * 4,
+      tokens: spec.tokens,
+      content: JSON.stringify({ name: spec.name }),
+    });
+    const active = model.filter((spec) => spec.active);
+    const tokens = active.reduce((sum, spec) => sum + spec.tokens, 0);
+    return {
+      label: `Tools [${String(model.length)} total, ${String(active.length)} active]`,
+      chars: tokens * 4,
+      tokens,
+      children: [],
+      tools: {
+        active: active.map(entry),
+        inactive: model.filter((spec) => !spec.active).map(entry),
+      },
+    };
+  }
+
+  function summary(model: readonly ToolSpec[], active: boolean, mcp: boolean) {
+    const tools = model.filter(
+      (spec) => spec.active === active && spec.name.startsWith('mcp__') === mcp,
+    );
+    return { count: tools.length, tokens: tools.reduce((sum, spec) => sum + spec.tokens, 0) };
+  }
+
+  // Requirement: after any sequence of moves, expands, collapses and toggles, exactly one row
+  // is selected and every visible group row shows the count and token sum of its tools.
+  it('keeps group totals and the selection consistent', async () => {
+    await fc.assert(
+      fc.asyncProperty(
+        toolSpecs,
+        fc.array(fc.constantFrom('\u001B[B', '\u001B[A', '\r'), { maxLength: 40 }),
+        async (initial, keys) => {
+          const model = initial.map((spec) => ({ ...spec }));
+          const section = sectionFor(model);
+          const overlay = await mountOverlay(
+            {
+              sections: [section],
+              totalChars: section.chars,
+              totalTokens: section.tokens,
+              skills: [],
+            },
+            [],
+            undefined,
+            (name, active) => {
+              const spec = model.find((candidate) => candidate.name === name);
+              if (!spec) {
+                throw new Error(`toggle of unknown tool ${name}`);
+              }
+              spec.active = active;
+              return sectionFor(model);
+            },
+          );
+          overlay.handleInput('\r'); // Tools view
+
+          for (const key of keys) {
+            overlay.handleInput(key);
+            const lines = overlay.render(120).map((line) => stripTerminalSequences(line));
+            expect(lines.filter((line) => line.includes('▸'))).toHaveLength(1);
+
+            const inactive = model.filter((spec) => !spec.active);
+            for (const line of lines) {
+              const group = /MCP tools \((\d+)\)\s+(\+?)(\d+) tok/.exec(line);
+              if (group) {
+                const expected = summary(model, group[2] !== '+', true);
+                expect([Number(group[1]), Number(group[3])]).toEqual([
+                  expected.count,
+                  expected.tokens,
+                ]);
+              }
+              const header = /Inactive \((\d+), \+(\d+) tok if enabled\)/.exec(line);
+              if (header) {
+                const tokens = inactive.reduce((sum, spec) => sum + spec.tokens, 0);
+                expect([Number(header[1]), Number(header[2])]).toEqual([inactive.length, tokens]);
+              }
+            }
+          }
+        },
+      ),
+      { numRuns: 200 },
+    );
   });
 });
 
