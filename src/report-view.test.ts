@@ -7,7 +7,7 @@ import { fromPartial } from '@total-typescript/shoehorn';
 import fc from 'fast-check';
 
 import { DisableMode, SettingsScope } from './enums.js';
-import { getEditor, isReadOnlySection, showReport } from './report-view.js';
+import { getEditor, isReadOnlySection, mcpServersOf, showReport } from './report-view.js';
 import type { ParsedPrompt, PromptSection, SkillInfo } from './types.js';
 
 interface OverlayComponent {
@@ -1012,6 +1012,30 @@ describe('showReport — MCP tools group', () => {
     };
   }
 
+  async function mountWithOptions(
+    parsed: ParsedPrompt,
+    options: Parameters<typeof showReport>[2],
+  ): Promise<OverlayComponent> {
+    let component: OverlayComponent | undefined;
+    const ctx = {
+      ui: {
+        custom: vi.fn(async (factory: OverlayFactory) => {
+          component = factory(
+            { requestRender: vi.fn(), stop: vi.fn(), start: vi.fn() },
+            undefined,
+            undefined,
+            vi.fn(),
+          );
+        }),
+      },
+    };
+    await showReport(parsed, fromPartial(ctx), options);
+    if (!component) {
+      throw new Error('Overlay component was not created');
+    }
+    return component;
+  }
+
   function renderText(overlay: OverlayComponent): string {
     return stripTerminalSequences(overlay.render(120).join('\n'));
   }
@@ -1030,11 +1054,20 @@ describe('showReport — MCP tools group', () => {
     expect(text).not.toContain('mcp__docs__search');
   });
 
-  // Requirement: the user can expand the group and toggle a tool inside it.
-  it('expands the active MCP group and toggles a tool inside it', async () => {
+  // Requirement: the MCP group holds one group per server; the user can open a server and
+  // toggle one of its tools.
+  it('nests MCP tools under their server and toggles a single tool', async () => {
     const calls: [string, boolean][] = [];
     const overlay = await mountOverlay(
-      parsedWith([tool('read', 10), tool('mcp__docs__search', 20), tool('mcp__docs__get', 5)], []),
+      parsedWith(
+        [
+          tool('read', 10),
+          tool('mcp__docs__search', 20),
+          tool('mcp__docs__get', 5),
+          tool('mcp__web__fetch', 40),
+        ],
+        [],
+      ),
       [],
       undefined,
       (name, active) => {
@@ -1047,13 +1080,71 @@ describe('showReport — MCP tools group', () => {
     overlay.handleInput('\r'); // expand, no toggle
 
     expect(calls).toEqual([]);
-    const expanded = renderText(overlay);
-    expect(expanded).toMatch(/mcp__docs__search\s+20 tok/);
-    expect(expanded).toMatch(/mcp__docs__get\s+5 tok/);
+    const servers = renderText(overlay);
+    expect(servers).toMatch(/MCP tools \(3\)\s+65 tok/);
+    expect(servers).toMatch(/web \(1\)\s+40 tok/);
+    expect(servers).toMatch(/docs \(2\)\s+25 tok/);
+    expect(servers).not.toContain('search');
 
-    overlay.handleInput(DOWN); // mcp__docs__search (largest first)
+    overlay.handleInput(DOWN); // web (largest first)
+    overlay.handleInput(DOWN); // docs
+    overlay.handleInput('\r'); // expand docs, no toggle
+    expect(calls).toEqual([]);
+    const tools = renderText(overlay);
+    expect(tools).toMatch(/· search\s+20 tok/);
+    expect(tools).toMatch(/· get\s+5 tok/);
+
+    overlay.handleInput(DOWN); // search (largest first)
     overlay.handleInput('\r');
     expect(calls).toEqual([['mcp__docs__search', false]]);
+  });
+
+  // Requirement: a server row shows the server's name from Pi's tool namespace.
+  it("labels a server group with Pi's namespace name", async () => {
+    const server = { key: 'mcp__chrome_devtools', label: 'chrome-devtools' };
+    const component = await mountWithOptions(
+      parsedWith([tool('mcp__chrome_devtools__click', 10)], []),
+      { mcpServers: new Map([['mcp__chrome_devtools__click', server]]) },
+    );
+    component.handleInput('\r'); // Tools view
+    component.handleInput('\r'); // expand MCP tools
+    component.handleInput(DOWN); // chrome-devtools
+    component.handleInput('\r'); // expand
+
+    const text = stripTerminalSequences(component.render(120).join('\n'));
+    expect(text).toMatch(/chrome-devtools \(1\)\s+10 tok/);
+    expect(text).toMatch(/· click\s+10 tok/);
+  });
+
+  // Requirement: Space on a server row turns all its tools in that section to the other side.
+  it.each([
+    ['Inactive', true],
+    ['Active', false],
+  ])('turns a whole server over with Space in %s', async (_section, inactive) => {
+    const docs = [tool('mcp__docs__search', 20), tool('mcp__docs__get', 5)];
+    const calls: [string, boolean][] = [];
+    const overlay = await mountOverlay(
+      parsedWith(inactive ? [] : docs, inactive ? docs : []),
+      [],
+      undefined,
+      (name, active) => {
+        calls.push([name, active]);
+        return null;
+      },
+    );
+    overlay.handleInput('\r'); // Tools view
+    if (inactive) {
+      overlay.handleInput('\r'); // expand Inactive
+      overlay.handleInput(DOWN); // MCP tools
+    }
+    overlay.handleInput('\r'); // expand MCP tools
+    overlay.handleInput(DOWN); // docs
+    overlay.handleInput(' ');
+
+    expect(calls).toEqual([
+      ['mcp__docs__search', inactive],
+      ['mcp__docs__get', inactive],
+    ]);
   });
 
   // Requirement: inactive MCP tools get their own collapsed group inside Inactive.
@@ -1078,9 +1169,13 @@ describe('showReport — MCP tools group', () => {
     overlay.handleInput(DOWN); // MCP tools group
     overlay.handleInput('\r'); // expand
 
-    const expanded = renderText(overlay);
-    expect(expanded).toMatch(/mcp__docs__search\s+\+30 tok if enabled/);
-    expect(expanded).toMatch(/mcp__web__fetch\s+\+8 tok if enabled/);
+    const servers = renderText(overlay);
+    expect(servers).toMatch(/docs \(1\)\s+\+30 tok if enabled/);
+    expect(servers).toMatch(/web \(1\)\s+\+8 tok if enabled/);
+
+    overlay.handleInput(DOWN); // docs
+    overlay.handleInput('\r'); // expand
+    expect(renderText(overlay)).toMatch(/· search\s+\+30 tok if enabled/);
   });
 
   // Review F1: turning off the last active MCP tool removes its group; a row stays selected.
@@ -1097,7 +1192,9 @@ describe('showReport — MCP tools group', () => {
     overlay.handleInput('\r'); // Tools view
     overlay.handleInput(DOWN); // MCP tools group
     overlay.handleInput('\r'); // expand
-    overlay.handleInput(DOWN); // mcp__docs__search
+    overlay.handleInput(DOWN); // docs
+    overlay.handleInput('\r'); // expand
+    overlay.handleInput(DOWN); // search
     overlay.handleInput('\r'); // turn it off
 
     const selected = overlay.render(120).filter((line) => line.includes('▸'));
@@ -1107,30 +1204,13 @@ describe('showReport — MCP tools group', () => {
   async function mountLive(width: number): Promise<string> {
     // Pi has the MCP tool live although the measured row lists it inactive, and the
     // user's settings have it off: another extension turned it back on.
-    let component: OverlayComponent | undefined;
-    const ctx = {
-      ui: {
-        custom: vi.fn(async (factory: OverlayFactory) => {
-          component = factory(
-            { requestRender: vi.fn(), stop: vi.fn(), start: vi.fn() },
-            undefined,
-            undefined,
-            vi.fn(),
-          );
-        }),
-      },
-    };
-    await showReport(
+    const component = await mountWithOptions(
       parsedWith([tool('read', 10)], [tool('mcp__docs__search', 10)]),
-      fromPartial(ctx),
       {
         activeTools: ['read', 'mcp__docs__search'],
         persistedDisabledTools: ['mcp__docs__search'],
       },
     );
-    if (!component) {
-      throw new Error('Overlay component was not created');
-    }
     component.handleInput('\r'); // Tools view
     component.handleInput(DOWN); // Inactive header
     component.handleInput('\r'); // expand
@@ -1152,36 +1232,41 @@ describe('showReport — MCP tools group', () => {
 
   // Review F6: at 40 columns every selectable MCP tool still shows its whole name and status.
   it('keeps the names of pending MCP tools apart at 40 columns', async () => {
-    let component: OverlayComponent | undefined;
-    const ctx = {
-      ui: {
-        custom: vi.fn(async (factory: OverlayFactory) => {
-          component = factory(
-            { requestRender: vi.fn(), stop: vi.fn(), start: vi.fn() },
-            undefined,
-            undefined,
-            vi.fn(),
-          );
-        }),
-      },
-    };
-    await showReport(
-      parsedWith([], [tool('mcp__x__a', 10), tool('mcp__x__b', 10)]),
-      fromPartial(ctx),
-      { activeTools: ['mcp__x__a', 'mcp__x__b'] },
+    const component = await mountWithOptions(
+      parsedWith([], [tool('mcp__x__find_a', 10), tool('mcp__x__find_b', 10)]),
+      { activeTools: ['mcp__x__find_a', 'mcp__x__find_b'] },
     );
-    if (!component) {
-      throw new Error('Overlay component was not created');
-    }
     component.handleInput('\r'); // Tools view
     component.handleInput('\r'); // expand Inactive
     component.handleInput(DOWN); // MCP tools group
     component.handleInput('\r'); // expand
+    component.handleInput(DOWN); // server x
+    component.handleInput('\r'); // expand
 
     const text = stripTerminalSequences(component.render(40).join('\n'));
     expect(text).toMatch(/MCP tools \(2\) \(2 pending\)\s+\+20 tok/);
-    expect(text).toMatch(/mcp__x__a \(on next msg\)\s+\+10 tok/);
-    expect(text).toMatch(/mcp__x__b \(on next msg\)\s+\+10 tok/);
+    expect(text).toMatch(/x \(2\) \(2 pending\)\s+\+20 tok/);
+    expect(text).toMatch(/find_a \(on next msg\)\s+\+10 tok/);
+    expect(text).toMatch(/find_b \(on next msg\)\s+\+10 tok/);
+  });
+});
+
+describe('mcpServersOf', () => {
+  // Requirement: server rows use the server's own name, which Pi gives as the namespace alias.
+  it("maps each MCP tool to its namespace and the server's own name", () => {
+    const servers = mcpServersOf([
+      {
+        name: 'mcp__chrome_devtools__click',
+        namespace: { name: 'mcp__chrome_devtools', aliases: ['chrome-devtools'] },
+      },
+      { name: 'mcp__docs__get', namespace: { name: 'mcp__docs' } },
+      { name: 'read' },
+    ]);
+
+    expect([...servers]).toEqual([
+      ['mcp__chrome_devtools__click', { key: 'mcp__chrome_devtools', label: 'chrome-devtools' }],
+      ['mcp__docs__get', { key: 'mcp__docs', label: 'docs' }],
+    ]);
   });
 });
 
@@ -1192,19 +1277,21 @@ describe('showReport — MCP tools group invariants', () => {
     active: boolean;
   }
 
+  const SERVERS = ['s0', 's1', 's2'];
+
   const toolSpecs = fc
     .uniqueArray(
       fc.record({
-        mcp: fc.boolean(),
+        server: fc.option(fc.constantFrom(...SERVERS), { nil: undefined }),
         id: fc.integer({ min: 0, max: 30 }),
         tokens: fc.integer({ min: 1, max: 100 }),
         active: fc.boolean(),
       }),
-      { minLength: 1, maxLength: 8, selector: (spec) => `${String(spec.mcp)}${String(spec.id)}` },
+      { minLength: 1, maxLength: 8, selector: (spec) => spec.id },
     )
     .map((specs) =>
       specs.map((spec): ToolSpec => ({
-        name: spec.mcp ? `mcp__srv__t${String(spec.id)}` : `tool${String(spec.id)}`,
+        name: spec.server ? `mcp__${spec.server}__t${String(spec.id)}` : `tool${String(spec.id)}`,
         tokens: spec.tokens,
         active: spec.active,
       })),
@@ -1231,20 +1318,20 @@ describe('showReport — MCP tools group invariants', () => {
     };
   }
 
-  function summary(model: readonly ToolSpec[], active: boolean, mcp: boolean) {
-    const tools = model.filter(
-      (spec) => spec.active === active && spec.name.startsWith('mcp__') === mcp,
-    );
-    return { count: tools.length, tokens: tools.reduce((sum, spec) => sum + spec.tokens, 0) };
+  /** Count and token sum of the tools in one section whose names start with `prefix`. */
+  function summary(model: readonly ToolSpec[], active: boolean, prefix: string): number[] {
+    const tools = model.filter((spec) => spec.active === active && spec.name.startsWith(prefix));
+    return [tools.length, tools.reduce((sum, spec) => sum + spec.tokens, 0)];
   }
 
-  // Requirement: after any sequence of moves, expands, collapses and toggles, exactly one row
-  // is selected and every visible group row shows the count and token sum of its tools.
+  // Requirement: after any sequence of moves, expands, collapses, tool toggles and server
+  // toggles, exactly one row is selected and every visible group row (the MCP row, each server
+  // row and the Inactive header) shows the count and token sum of its tools.
   it('keeps group totals and the selection consistent', async () => {
     await fc.assert(
       fc.asyncProperty(
         toolSpecs,
-        fc.array(fc.constantFrom('\u001B[B', '\u001B[A', '\r'), { maxLength: 40 }),
+        fc.array(fc.constantFrom('\u001B[B', '\u001B[A', '\r', ' '), { maxLength: 40 }),
         async (initial, keys) => {
           const model = initial.map((spec) => ({ ...spec }));
           const section = sectionFor(model);
@@ -1273,26 +1360,28 @@ describe('showReport — MCP tools group invariants', () => {
             const lines = overlay.render(120).map((line) => stripTerminalSequences(line));
             expect(lines.filter((line) => line.includes('▸'))).toHaveLength(1);
 
-            const inactive = model.filter((spec) => !spec.active);
             for (const line of lines) {
-              const group = /MCP tools \((\d+)\)\s+(\+?)(\d+) tok/.exec(line);
-              if (group) {
-                const expected = summary(model, group[2] !== '+', true);
-                expect([Number(group[1]), Number(group[3])]).toEqual([
-                  expected.count,
-                  expected.tokens,
-                ]);
+              const mcp = /MCP tools \((\d+)\)\s+(\+?)(\d+) tok/.exec(line);
+              if (mcp) {
+                const shown = [Number(mcp[1]), Number(mcp[3])];
+                expect(shown).toEqual(summary(model, mcp[2] !== '+', 'mcp__'));
+              }
+              const server = /[·▸] (s\d) \((\d+)\)\s+(\+?)(\d+) tok/.exec(line);
+              if (server) {
+                const shown = [Number(server[2]), Number(server[4])];
+                const prefix = `mcp__${String(server[1])}__`;
+                expect(shown).toEqual(summary(model, server[3] !== '+', prefix));
               }
               const header = /Inactive \((\d+), \+(\d+) tok if enabled\)/.exec(line);
               if (header) {
-                const tokens = inactive.reduce((sum, spec) => sum + spec.tokens, 0);
-                expect([Number(header[1]), Number(header[2])]).toEqual([inactive.length, tokens]);
+                const shown = [Number(header[1]), Number(header[2])];
+                expect(shown).toEqual(summary(model, false, ''));
               }
             }
           }
         },
       ),
-      { numRuns: 200 },
+      { numRuns: 300 },
     );
   });
 });

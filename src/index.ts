@@ -20,7 +20,7 @@ import {
 } from './parser.js';
 import { matchesPiRendering, renderPiSections } from './pi-prompt-sections.js';
 import { reportSnapshot } from './report-snapshot.js';
-import { showReport } from './report-view.js';
+import { mcpServersOf, showReport } from './report-view.js';
 import { RequestRecorder } from './request-recorder.js';
 import { addExtensionsRow } from './request-report.js';
 import { saveSkillToggleResult } from './save-skill-toggle-result.js';
@@ -653,6 +653,7 @@ const EXTENSION: ExtensionFactory = (pi) => {
         },
         onRunTrace,
         onToolToggle,
+        mcpServers: mcpServersOf(allTools),
         // After a request the rows are that request: toggles show a next-request estimate.
         ...(snapshot && measured
           ? {

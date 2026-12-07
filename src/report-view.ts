@@ -366,13 +366,28 @@ interface OverlayState {
 /** Pi names every MCP server tool `mcp__<server>__<tool>`. */
 const MCP_TOOL_PREFIX = 'mcp__';
 
-/** A collapsible group of the Tools view: Inactive, and Pi's MCP tools in Active and in Inactive. */
-type ToolGroup = 'inactive' | 'active-mcp' | 'inactive-mcp';
+/** The MCP server a tool belongs to, as Pi's tool namespace names it. */
+interface McpServer {
+  /** The namespace, for example `mcp__chrome_devtools`: tool names start with it and `__`. */
+  key: string;
+  /** The server's name in `mcp.json`, for example `chrome-devtools`. */
+  label: string;
+}
+
+type McpGroup = 'active-mcp' | 'inactive-mcp';
+
+/**
+ * A collapsible group of the Tools view: Inactive, Pi's MCP tools in Active and in Inactive, and
+ * one group per MCP server inside them (`<MCP group>:<server key>`).
+ */
+type ToolGroup = 'inactive' | McpGroup | `${McpGroup}:${string}`;
 
 interface ToolGroupRow {
   kind: 'group';
   group: ToolGroup;
   label: string;
+  /** For a server group: its tools in this section, which Space turns on or off together. */
+  serverTools?: readonly string[];
   /** Token total of the group's tools; the Inactive header carries it in its label. */
   tokens: number;
   /** The group's tools are inactive: its tokens are an if-enabled cost. */
@@ -388,6 +403,9 @@ interface ToolRow {
   kind: 'tool';
   /** The tool is in the measured row's inactive list: its tokens are an if-enabled cost. */
   inactive: boolean;
+  /** Pi's tool name. */
+  name: string;
+  /** The name shown: an MCP tool's name without its server, which its group row shows. */
   label: string;
   tokens: number;
   content?: string;
@@ -402,6 +420,30 @@ type ToolsRow = ToolGroupRow | ToolRow;
 
 function isMcpTool(tool: ToolEntry): boolean {
   return tool.name.startsWith(MCP_TOOL_PREFIX);
+}
+
+/**
+ * The MCP server of each `mcp__*` tool from Pi's tool namespaces: the namespace (`mcp__docs`)
+ * and its first alias, the server's own name (`docs`).
+ */
+export function mcpServersOf(
+  tools: readonly { name: string; namespace?: { name: string; aliases?: readonly string[] } }[],
+): ReadonlyMap<string, McpServer> {
+  const servers = new Map<string, McpServer>();
+  for (const { name, namespace } of tools) {
+    if (name.startsWith(MCP_TOOL_PREFIX) && namespace?.name.startsWith(MCP_TOOL_PREFIX)) {
+      const label = namespace.aliases?.[0] ?? namespace.name.slice(MCP_TOOL_PREFIX.length);
+      servers.set(name, { key: namespace.name, label });
+    }
+  }
+  return servers;
+}
+
+/** Read the server from an MCP tool's name when Pi reports no namespace for it. */
+function mcpServerFromName(name: string): McpServer {
+  const end = name.indexOf('__', MCP_TOOL_PREFIX.length);
+  const key = end === -1 ? name : name.slice(0, end);
+  return { key, label: key.slice(MCP_TOOL_PREFIX.length) };
 }
 
 function sumToolTokens(tools: readonly ToolEntry[]): number {
@@ -441,6 +483,11 @@ interface ShowReportOptions {
    * session start) and is marked as such in the Tools view.
    */
   persistedDisabledTools?: readonly string[];
+  /**
+   * The MCP server of each `mcp__*` tool, from Pi's tool namespaces. Tools missing here are
+   * grouped by the server part of their name.
+   */
+  mcpServers?: ReadonlyMap<string, McpServer>;
   /**
    * Pi's tool selection for the measured prompt. It decides whether Pi renders
    * the skill catalog, so skill and tool toggles predict the catalog Pi would
@@ -506,6 +553,7 @@ class BudgetOverlay {
   private readonly traceCache = new SourceTraceReportCache();
   private readonly onRunTrace?: () => Promise<BasePromptTraceResult>;
   private readonly persistedDisabledTools: ReadonlySet<string>;
+  private readonly mcpServers: ReadonlyMap<string, McpServer>;
   private activeToolNames: string[] = [];
   /** Pi's live tools when the overlay opened: a toggle back to them is no pending change. */
   private readonly openedToolNames: ReadonlySet<string>;
@@ -563,6 +611,7 @@ class BudgetOverlay {
     this.onToolToggle = options.onToolToggle;
     this.onRunTrace = options.onRunTrace;
     this.persistedDisabledTools = new Set(options.persistedDisabledTools ?? []);
+    this.mcpServers = options.mcpServers ?? new Map();
     this.activeToolNames = options.activeTools
       ? [...options.activeTools]
       : (parsedWithSkillManagement.sections
@@ -800,18 +849,20 @@ class BudgetOverlay {
       if (!row) {
         return;
       }
-      if (row.kind === 'group') {
-        const expanded = this.state.toolsExpanded;
-        if (!expanded.delete(row.group)) {
-          expanded.add(row.group);
-        }
-        this.invalidate();
+      if (row.kind === 'tool') {
+        // Pi's live tools decide the direction: the row may show the last request's tools.
+        this.toggleTools([row.name], !this.activeToolNames.includes(row.name));
         return;
       }
-      if (!this.onToolToggle) {
+      if (data === ' ' && row.serverTools) {
+        this.toggleServer(row, row.serverTools);
         return;
       }
-      this.toggleSelectedTool();
+      const expanded = this.state.toolsExpanded;
+      if (!expanded.delete(row.group)) {
+        expanded.add(row.group);
+      }
+      this.invalidate();
       return;
     }
 
@@ -828,23 +879,40 @@ class BudgetOverlay {
     return (this.state.toolsSection?.tools?.inactive ?? []).toSorted((a, b) => b.tokens - a.tokens);
   }
 
-  private toggleSelectedTool(): void {
-    const rows = this.getToolsRows();
-    const row = rows[this.state.selectedIndex];
-    if (row?.kind !== 'tool' || !this.onToolToggle) {
+  /**
+   * Turn a server's tools in one section to the other side: off in Active, on in Inactive. When
+   * all of them already changed (pending after a request), turn them back.
+   */
+  private toggleServer(row: ToolGroupRow, names: readonly string[]): void {
+    const enable = row.inactive;
+    const allDone = names.every((name) => this.activeToolNames.includes(name) === enable);
+    this.toggleTools(
+      allDone ? names : names.filter((name) => this.activeToolNames.includes(name) !== enable),
+      allDone ? !enable : enable,
+    );
+  }
+
+  /** Turn tools on (`enable`) or off in Pi's live tools, one handler call per tool. */
+  private toggleTools(names: readonly string[], enable: boolean): void {
+    if (!this.onToolToggle) {
       return;
     }
-
-    // Pi's live tools decide the direction: the row may show the last request's tools.
-    const enable = !this.activeToolNames.includes(row.label);
-    const nextSection = this.onToolToggle(row.label, enable);
+    let nextSection: PromptSection | null = null;
+    let nextActiveNames = this.activeToolNames;
+    for (const name of names) {
+      const section = this.onToolToggle(name, enable);
+      if (!section) {
+        continue;
+      }
+      nextSection = section;
+      this.toggledTools.add(name);
+      nextActiveNames = enable
+        ? [...nextActiveNames.filter((active) => active !== name), name]
+        : nextActiveNames.filter((active) => active !== name);
+    }
     if (!nextSection) {
       return;
     }
-    this.toggledTools.add(row.label);
-    const nextActiveNames = enable
-      ? [...this.activeToolNames, row.label]
-      : this.activeToolNames.filter((name) => name !== row.label);
     this.activeToolNames = nextActiveNames;
     this.skillSession.setSelectedTools([
       ...nextActiveNames,
@@ -911,22 +979,55 @@ class BudgetOverlay {
     return rows;
   }
 
-  /** One row per tool, then Pi's `mcp__*` tools as one collapsible group with their total. */
+  /**
+   * One row per tool, then Pi's `mcp__*` tools as one collapsible group with their total, and
+   * inside it one collapsible group per server.
+   */
   private pushToolRows(
     rows: ToolsRow[],
     tools: readonly ToolEntry[],
     inactive: boolean,
-    mcpGroup: ToolGroup,
+    mcpGroup: McpGroup,
   ): void {
     rows.push(
-      ...tools.filter((tool) => !isMcpTool(tool)).map((tool) => this.toolRow(tool, inactive, 0)),
+      ...tools
+        .filter((tool) => !isMcpTool(tool))
+        .map((tool) => this.toolRow(tool, inactive, 0, tool.name)),
     );
 
     const mcpTools = tools.filter(isMcpTool);
     if (mcpTools.length === 0) {
       return;
     }
-    const mcpRows = mcpTools.map((tool) => this.toolRow(tool, inactive, 1));
+    const servers = new Map<string, { server: McpServer; tools: ToolEntry[] }>();
+    for (const tool of mcpTools) {
+      const server = this.mcpServers.get(tool.name) ?? mcpServerFromName(tool.name);
+      const entry = servers.get(server.key) ?? { server, tools: [] };
+      entry.tools.push(tool);
+      servers.set(server.key, entry);
+    }
+    const serverRows = [...servers.values()]
+      .map(({ server, tools: serverTools }) => {
+        const toolRows = serverTools.map((tool) => {
+          const prefix = `${server.key}__`;
+          const label = tool.name.startsWith(prefix) ? tool.name.slice(prefix.length) : tool.name;
+          return this.toolRow(tool, inactive, 2, label);
+        });
+        const group: ToolGroupRow = {
+          kind: 'group',
+          group: `${mcpGroup}:${server.key}`,
+          label: `${server.label} (${String(serverTools.length)})`,
+          serverTools: serverTools.map((tool) => tool.name),
+          tokens: sumToolTokens(serverTools),
+          inactive,
+          depth: 1,
+          reasserted: toolRows.some((row) => row.reasserted),
+          pendingCount: toolRows.filter((row) => row.pending).length,
+        };
+        return { group, toolRows };
+      })
+      .toSorted((a, b) => b.group.tokens - a.group.tokens);
+
     rows.push({
       kind: 'group',
       group: mcpGroup,
@@ -934,21 +1035,28 @@ class BudgetOverlay {
       tokens: sumToolTokens(mcpTools),
       inactive,
       depth: 0,
-      reasserted: mcpRows.some((row) => row.reasserted),
-      pendingCount: mcpRows.filter((row) => row.pending).length,
+      reasserted: serverRows.some(({ group }) => group.reasserted),
+      pendingCount: serverRows.reduce((sum, { group }) => sum + group.pendingCount, 0),
     });
-    if (this.state.toolsExpanded.has(mcpGroup)) {
-      rows.push(...mcpRows);
+    if (!this.state.toolsExpanded.has(mcpGroup)) {
+      return;
+    }
+    for (const { group, toolRows } of serverRows) {
+      rows.push(group);
+      if (this.state.toolsExpanded.has(group.group)) {
+        rows.push(...toolRows);
+      }
     }
   }
 
-  private toolRow(tool: ToolEntry, inactive: boolean, depth: number): ToolRow {
+  private toolRow(tool: ToolEntry, inactive: boolean, depth: number, label: string): ToolRow {
     const live = this.activeToolNames.includes(tool.name);
     const pending = inactive ? (live ? 'on' : undefined) : live ? undefined : 'off';
     return {
       kind: 'tool',
       inactive,
-      label: tool.name,
+      name: tool.name,
+      label,
       tokens: tool.tokens,
       content: tool.content,
       depth,
@@ -1154,7 +1262,7 @@ class BudgetOverlay {
       return;
     }
 
-    this.openJsonContentInEditor(tool.label, tool.content);
+    this.openJsonContentInEditor(tool.name, tool.content);
   }
 
   private openSectionInEditor(): void {
@@ -1667,10 +1775,13 @@ class BudgetOverlay {
       const selectedTool = this.getToolsRows()[this.state.selectedIndex];
       const viewHint =
         selectedTool?.kind === 'tool' && selectedTool.content ? `  ${italic('e')} view` : '';
-      const enterHint =
+      let enterHint =
         selectedTool?.kind === 'group' || !this.onToolToggle
           ? `  ${italic('enter')} expand/collapse`
           : `  ${italic('enter')} enable/disable`;
+      if (selectedTool?.kind === 'group' && selectedTool.serverTools && this.onToolToggle) {
+        enterHint += `  ${italic('space')} ${selectedTool.inactive ? 'enable' : 'disable'} all`;
+      }
       hints = `${italic('↑↓')} navigate${enterHint}${viewHint}  ${italic('esc')} back`;
     } else if (this.state.mode === 'trace') {
       hints = `${italic('↑↓')} navigate  ${italic('enter')} details  ${italic('e')} open  ${italic('r')} refresh  ${italic('esc')} back`;
