@@ -21,9 +21,10 @@
  * whose place the text cannot decide, is counted as Unattributed prompt text.
  */
 
+import { createRequire } from 'node:module';
 import * as path from 'node:path';
 
-import { encode } from 'gpt-tokenizer/encoding/o200k_base';
+import type * as O200kBase from 'gpt-tokenizer/encoding/o200k_base';
 
 import { ToolEnvelope } from './enums.js';
 import {
@@ -46,9 +47,33 @@ import { getRequiredItem, isRecord } from './utils.js';
 /** Public result shape returned by the Token Budget Pipeline parser. */
 export type { ParsedPrompt };
 
-/** Token count using BPE tokenization (o200k_base encoding). */
+type O200kTokenizer = Pick<typeof O200kBase, 'encode'>;
+
+const TOKENIZER_MODULE = 'gpt-tokenizer/encoding/o200k_base';
+const requireFromHere = createRequire(import.meta.url);
+let tokenizer: O200kTokenizer | undefined;
+
+function isO200kTokenizer(value: unknown): value is O200kTokenizer {
+  return isRecord(value) && typeof value.encode === 'function';
+}
+
+function loadTokenizer(): O200kTokenizer {
+  const loaded: unknown = requireFromHere(TOKENIZER_MODULE);
+  if (!isO200kTokenizer(loaded)) {
+    throw new TypeError(`Cannot count tokens: ${TOKENIZER_MODULE} has no encode function`);
+  }
+  return loaded;
+}
+
+/**
+ * Token count using BPE tokenization (o200k_base encoding).
+ *
+ * The first count loads the tokenizer: its vocabulary takes about 50 MB in every Pi process,
+ * and a session that never opens `/context` counts nothing.
+ */
 export function estimateTokens(text: string): number {
-  return encode(text).length;
+  tokenizer ??= loadTokenizer();
+  return tokenizer.encode(text).length;
 }
 
 interface ChildRow {

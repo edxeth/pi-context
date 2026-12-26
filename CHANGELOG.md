@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Changed the tokenizer to load when `/context` first counts tokens instead of when Pi starts. A session that never opens `/context` uses about 50 MB less memory.
+
 ## [0.9.0] - 2026-12-07
 
 ### Changed
